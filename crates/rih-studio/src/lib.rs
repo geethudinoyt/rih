@@ -111,6 +111,39 @@ impl DesignNode {
         Ok(())
     }
 
+    /// Moves a node under another node, rejecting root moves and moves into its own subtree.
+    pub fn move_node(&mut self, id: &str, new_parent_id: &str) -> Result<(), DesignMutationError> {
+        self.validate()
+            .map_err(DesignMutationError::InvalidExistingTree)?;
+        if self.id == id {
+            return Err(DesignMutationError::RootCannotMove { id: id.to_owned() });
+        }
+        let Some(subtree) = self.find(id) else {
+            return Err(DesignMutationError::NodeNotFound { id: id.to_owned() });
+        };
+        if self.find(new_parent_id).is_none() {
+            return Err(DesignMutationError::ParentNotFound {
+                id: new_parent_id.to_owned(),
+            });
+        }
+        if subtree.find(new_parent_id).is_some() {
+            return Err(DesignMutationError::WouldCreateCycle {
+                id: id.to_owned(),
+                parent_id: new_parent_id.to_owned(),
+            });
+        }
+
+        let subtree = self
+            .remove(id)
+            .expect("tree validated before move")
+            .expect("node existence checked before move");
+        self.find_mut(new_parent_id)
+            .expect("parent existence and cycle checks passed")
+            .children
+            .push(subtree);
+        Ok(())
+    }
+
     /// Removes a non-root node by ID. Returns `None` when the ID is absent or names the root.
     pub fn remove(&mut self, id: &str) -> Result<Option<DesignNode>, DesignValidationError> {
         self.validate()?;
@@ -157,6 +190,9 @@ pub enum DesignMutationError {
     InvalidExistingTree(DesignValidationError),
     InvalidChildTree(DesignValidationError),
     ParentNotFound { id: String },
+    NodeNotFound { id: String },
+    RootCannotMove { id: String },
+    WouldCreateCycle { id: String, parent_id: String },
     DuplicateId { id: String },
 }
 
@@ -170,6 +206,14 @@ impl fmt::Display for DesignMutationError {
                 write!(formatter, "inserted subtree is invalid: {error}")
             }
             Self::ParentNotFound { id } => write!(formatter, "parent node {id:?} was not found"),
+            Self::NodeNotFound { id } => write!(formatter, "node {id:?} was not found"),
+            Self::RootCannotMove { id } => write!(formatter, "root node {id:?} cannot be moved"),
+            Self::WouldCreateCycle { id, parent_id } => {
+                write!(
+                    formatter,
+                    "moving {id:?} under {parent_id:?} would create a cycle"
+                )
+            }
             Self::DuplicateId { id } => {
                 write!(formatter, "inserted subtree duplicates node ID {id:?}")
             }
@@ -264,6 +308,50 @@ mod tests {
         assert_eq!(root.validate(), Ok(()));
         assert!(root.remove("root").unwrap().is_none());
         assert!(root.remove("absent").unwrap().is_none());
+    }
+
+    #[test]
+    fn moves_subtrees_and_rejects_root_or_descendant_moves_atomically() {
+        let mut root = DesignNode::new("root", "Column");
+        let mut panel = DesignNode::new("panel", "Container");
+        panel.children.push(DesignNode::new("button", "Button"));
+        root.children.push(panel);
+        root.children.push(DesignNode::new("footer", "Container"));
+
+        assert_eq!(
+            root.move_node("panel", "button"),
+            Err(DesignMutationError::WouldCreateCycle {
+                id: "panel".to_owned(),
+                parent_id: "button".to_owned()
+            })
+        );
+        assert_eq!(
+            root.move_node("root", "footer"),
+            Err(DesignMutationError::RootCannotMove {
+                id: "root".to_owned()
+            })
+        );
+        assert_eq!(
+            root.move_node("missing", "footer"),
+            Err(DesignMutationError::NodeNotFound {
+                id: "missing".to_owned()
+            })
+        );
+        assert_eq!(
+            root.find("button").map(|node| node.id.as_str()),
+            Some("button")
+        );
+
+        root.move_node("button", "footer").unwrap();
+        assert!(root.find("panel").unwrap().children.is_empty());
+        assert_eq!(
+            root.find("footer")
+                .unwrap()
+                .find("button")
+                .map(|n| n.id.as_str()),
+            Some("button")
+        );
+        assert_eq!(root.validate(), Ok(()));
     }
 
     #[test]
