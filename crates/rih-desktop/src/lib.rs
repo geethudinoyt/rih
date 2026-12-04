@@ -207,11 +207,14 @@ impl DesktopRunner {
             self.surface_size = Some(dimensions);
         }
 
+        let Some(logical_size) = physical_to_logical_size(
+            physical_size.width,
+            physical_size.height,
+            window.scale_factor(),
+        ) else {
+            return;
+        };
         let scale = finite_scale(window.scale_factor());
-        let logical_size = Size::new(
-            (physical_size.width as f64 / scale) as f32,
-            (physical_size.height as f64 / scale) as f32,
-        );
         let frame = self.app.render_frame(logical_size);
         let ime_area = self.app.ime_cursor_area();
         let ime_allowed = self.window_focused && ime_area.is_some();
@@ -298,9 +301,9 @@ impl DesktopRunner {
         let scale = self
             .window
             .as_ref()
-            .map(|window| finite_scale(window.scale_factor()))
+            .map(|window| window.scale_factor())
             .unwrap_or(1.0);
-        Point::new((position.x / scale) as f32, (position.y / scale) as f32)
+        physical_to_logical_position(position, scale)
     }
 
     fn modifiers(&self) -> Modifiers {
@@ -542,17 +545,28 @@ fn logical_key_name(key: &Key) -> String {
 
 fn logical_inner_size(window: &Window) -> Option<Size> {
     let physical = window.inner_size();
-    let scale = finite_scale(window.scale_factor());
-    (physical.width > 0 && physical.height > 0).then(|| {
-        Size::new(
-            (physical.width as f64 / scale) as f32,
-            (physical.height as f64 / scale) as f32,
-        )
-    })
+    physical_to_logical_size(physical.width, physical.height, window.scale_factor())
+}
+
+fn physical_to_logical_position(position: PhysicalPosition<f64>, scale: f64) -> Point {
+    let scale = finite_scale(scale);
+    Point::new((position.x / scale) as f32, (position.y / scale) as f32)
+}
+
+fn physical_to_logical_size(width: u32, height: u32, scale: f64) -> Option<Size> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let scale = finite_scale(scale);
+    Some(Size::new(
+        (f64::from(width) / scale) as f32,
+        (f64::from(height) / scale) as f32,
+    ))
 }
 
 fn finite_scale(scale: f64) -> f64 {
-    if scale.is_finite() && scale > 0.0 && scale <= f32::MAX as f64 {
+    let smallest_useful_scale = f64::from(u32::MAX) / f64::from(f32::MAX);
+    if scale.is_finite() && scale >= smallest_useful_scale && scale <= f32::MAX as f64 {
         scale
     } else {
         1.0
@@ -866,6 +880,31 @@ mod tests {
         assert_eq!(finite_scale(0.0), 1.0);
         assert_eq!(finite_scale(f64::NAN), 1.0);
         assert_eq!(finite_scale(f64::MAX), 1.0);
+        assert_eq!(finite_scale(f64::MIN_POSITIVE), 1.0);
         assert_eq!(finite_scale(2.0), 2.0);
+    }
+
+    #[test]
+    fn physical_input_and_viewport_dimensions_convert_at_common_dpi_scales() {
+        let cases: [(f64, f32, f32); 4] = [
+            (1.0, 100.0, 60.0),
+            (1.25, 80.0, 48.0),
+            (1.5, 66.666_664, 40.0),
+            (2.0, 50.0, 30.0),
+        ];
+        for (scale, expected_x, expected_y) in cases {
+            let position = physical_to_logical_position(PhysicalPosition::new(100.0, 60.0), scale);
+            assert!((position.x - expected_x).abs() < f32::EPSILON);
+            assert!((position.y - expected_y).abs() < f32::EPSILON);
+            let size = physical_to_logical_size(100, 60, scale).unwrap();
+            assert!((size.width - expected_x).abs() < f32::EPSILON);
+            assert!((size.height - expected_y).abs() < f32::EPSILON);
+        }
+
+        let invalid_scale_position =
+            physical_to_logical_position(PhysicalPosition::new(10.0, 20.0), 0.0);
+        assert_eq!(invalid_scale_position, Point::new(10.0, 20.0));
+        assert!(physical_to_logical_size(0, 60, 1.5).is_none());
+        assert!(physical_to_logical_size(100, 0, 1.5).is_none());
     }
 }
