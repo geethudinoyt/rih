@@ -79,28 +79,50 @@ impl Framebuffer {
 
     pub fn clear(&mut self, color: Color) {
         let rgba = color.to_rgba8();
-        for pixel in self.pixels.chunks_mut(4) {
-            pixel.copy_from_slice(&rgba);
+        let (pixels, remainder) = self.pixels.as_chunks_mut::<4>();
+        for pixel in pixels {
+            *pixel = rgba;
+        }
+        for (index, byte) in remainder.iter_mut().enumerate() {
+            *byte = rgba[index];
         }
     }
 
-    pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
-        let idx = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
-        [
-            self.pixels[idx],
-            self.pixels[idx + 1],
-            self.pixels[idx + 2],
-            self.pixels[idx + 3],
-        ]
+    /// Returns the RGBA8 value at `(x, y)`, or `None` for out-of-range/malformed storage.
+    pub fn try_pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        let index = self.pixel_index(x, y)?;
+        let pixel = self.pixels.get(index..index.checked_add(4)?)?;
+        Some([pixel[0], pixel[1], pixel[2], pixel[3]])
     }
 
-    /// Alpha-blends `src` over the existing pixel at `(x, y)`.
+    /// Returns the RGBA8 value at `(x, y)`. Panics if the coordinate is invalid.
+    pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        self.try_pixel(x, y)
+            .expect("framebuffer pixel coordinate is invalid")
+    }
+
+    /// Alpha-blends `src` over the existing pixel at `(x, y)`. Invalid coordinates are ignored.
     pub fn blend_pixel(&mut self, x: u32, y: u32, src: Color) {
-        if x >= self.width || y >= self.height || !src.a.is_finite() || src.a <= 0.0 {
+        if !src.a.is_finite() || src.a <= 0.0 {
             return;
         }
-        let idx = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
-        blend_pixel_at(&mut self.pixels, idx, src);
+        let Some(index) = self.pixel_index(x, y) else {
+            return;
+        };
+        blend_pixel_at(&mut self.pixels, index, src);
+    }
+
+    fn pixel_index(&self, x: u32, y: u32) -> Option<usize> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let width = usize::try_from(self.width).ok()?;
+        let row = usize::try_from(y).ok()?.checked_mul(width)?;
+        let index = row.checked_add(usize::try_from(x).ok()?)?.checked_mul(4)?;
+        index
+            .checked_add(4)
+            .filter(|end| *end <= self.pixels.len())
+            .map(|_| index)
     }
 }
 
@@ -2788,6 +2810,23 @@ mod tests {
         let regions = vec![Some(PixelBounds::full(fb.width, fb.height)); layer_count];
         let mut scratch = RasterScratch::default();
         rasterize_with_regions(list, fb, &mut scratch, &regions);
+    }
+
+    #[test]
+    fn framebuffer_pixel_access_is_checked_for_bounds_and_storage_length() {
+        let framebuffer = Framebuffer::new(1, 1);
+        assert_eq!(framebuffer.try_pixel(0, 0), Some([0, 0, 0, 0]));
+        assert_eq!(framebuffer.try_pixel(1, 0), None);
+
+        let mut malformed = Framebuffer {
+            width: 1,
+            height: 1,
+            pixels: vec![9, 8],
+        };
+        assert_eq!(malformed.try_pixel(0, 0), None);
+        malformed.blend_pixel(0, 0, Color::WHITE);
+        malformed.clear(Color::from_hex(0x123456));
+        assert_eq!(malformed.pixels, [0x12, 0x34]);
     }
 
     #[test]
