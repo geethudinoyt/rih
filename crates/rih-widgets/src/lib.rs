@@ -61,7 +61,11 @@ impl UiApp {
         self.layout_tree = LayoutTree::new();
         self.node_map.clear();
 
-        let root_id = build_layout_nodes(self.root.as_ref(), &mut self.layout_tree, &mut self.node_map);
+        let root_id = build_layout_nodes(
+            self.root.as_ref(),
+            &mut self.layout_tree,
+            &mut self.node_map,
+        );
         self.layout_tree.compute(root_id, viewport);
         self.root_node = Some(root_id);
 

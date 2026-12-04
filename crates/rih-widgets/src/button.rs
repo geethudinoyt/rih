@@ -3,8 +3,8 @@
 use rih_core::{Color, Event, Point, Rect};
 use rih_layout::LayoutStyle;
 use rih_render::{
-    Border, BorderRadius, BoxShadow, Brush, DisplayList, DrawCommand, SemanticAction,
-    SemanticNode, SemanticRole,
+    Border, BorderRadius, BoxShadow, Brush, DisplayList, DrawCommand, SemanticAction, SemanticNode,
+    SemanticRole,
 };
 
 use crate::Widget;

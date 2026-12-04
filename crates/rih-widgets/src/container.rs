@@ -3,8 +3,8 @@
 use rih_core::{Event, Rect};
 use rih_layout::LayoutStyle;
 use rih_render::{
-    BackdropFilter, Border, BorderRadius, BoxShadow, Brush, DisplayList, DrawCommand,
-    SemanticNode, SemanticRole,
+    BackdropFilter, Border, BorderRadius, BoxShadow, Brush, DisplayList, DrawCommand, SemanticNode,
+    SemanticRole,
 };
 
 use crate::Widget;

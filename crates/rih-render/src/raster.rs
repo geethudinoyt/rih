@@ -147,13 +147,7 @@ fn fill_rounded_rect(
     }
 }
 
-fn stroke_rect_border(
-    fb: &mut Framebuffer,
-    rect: Rect,
-    width: f32,
-    color: Color,
-    clip: Rect,
-) {
+fn stroke_rect_border(fb: &mut Framebuffer, rect: Rect, width: f32, color: Color, clip: Rect) {
     if width <= 0.0 {
         return;
     }
