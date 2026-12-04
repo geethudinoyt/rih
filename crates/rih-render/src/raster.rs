@@ -238,7 +238,8 @@ fn composite_layer(source: &Framebuffer, target: &mut Framebuffer, opacity: f32)
     if opacity <= 0.0 || source.width != target.width || source.height != target.height {
         return;
     }
-    for (index, pixel) in source.pixels.chunks_exact(4).enumerate() {
+    let (pixels, _) = source.pixels.as_chunks::<4>();
+    for (index, pixel) in pixels.iter().enumerate() {
         if pixel[3] == 0 {
             continue;
         }
