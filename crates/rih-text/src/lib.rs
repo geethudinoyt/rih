@@ -5,6 +5,7 @@
 //! provide the same contract without becoming a default runtime dependency. The software renderer's
 //! deterministic bitmap text remains available as a fallback.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use rih_core::{Point, Rect, Size};
@@ -69,6 +70,16 @@ pub enum TextDirection {
     Auto,
     LeftToRight,
     RightToLeft,
+}
+
+/// Selects which side of a logical caret boundary supplies its visual position.
+///
+/// `Upstream` attaches to text before the byte boundary; `Downstream` attaches to text after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum CaretAffinity {
+    Upstream,
+    #[default]
+    Downstream,
 }
 
 /// Horizontal alignment within the available line width.
@@ -331,6 +342,150 @@ impl TextLayout {
         self.caret_position_validated(source, byte_index)
     }
 
+    /// Returns a caret point using an explicit logical affinity at a boundary.
+    ///
+    /// Unlike [`Self::caret_position_for`], which chooses one deterministic edge, this method
+    /// distinguishes the position attached to preceding (`Upstream`) and following (`Downstream`)
+    /// text. It returns `None` if the requested side has no exact shaped cluster edge, such as an
+    /// interior byte boundary of a ligature. At a line wrap the two affinities may lie on different
+    /// lines; at a bidi run boundary they may occupy distinct x positions.
+    pub fn caret_position_for_with_affinity(
+        &self,
+        source: &str,
+        byte_index: usize,
+        affinity: CaretAffinity,
+    ) -> Result<Option<Point>, TextError> {
+        self.validate_for(source)?;
+        self.caret_position_with_affinity_validated(source, byte_index, affinity)
+    }
+
+    /// Computes multiple affinity-aware caret points after validating the layout once.
+    pub fn caret_positions_for_with_affinity(
+        &self,
+        source: &str,
+        byte_indices: &[usize],
+        affinity: CaretAffinity,
+    ) -> Result<Vec<Option<Point>>, TextError> {
+        self.validate_for(source)?;
+        let line_edges = self
+            .lines
+            .iter()
+            .map(|line| {
+                let runs = line
+                    .runs
+                    .iter()
+                    .map(|run| {
+                        let mut clusters = BTreeMap::<usize, (f32, f32)>::new();
+                        for glyph in &run.glyphs {
+                            let end = glyph.origin.x + glyph.advance.x;
+                            let extent = clusters
+                                .entry(glyph.cluster)
+                                .or_insert((f32::INFINITY, f32::NEG_INFINITY));
+                            extent.0 = extent.0.min(glyph.origin.x.min(end));
+                            extent.1 = extent.1.max(glyph.origin.x.max(end));
+                        }
+                        let edges = clusters
+                            .into_iter()
+                            .map(|(cluster, (left, right))| {
+                                let (leading, trailing) = match run.direction {
+                                    TextDirection::RightToLeft => (right, left),
+                                    _ => (left, right),
+                                };
+                                (cluster, (leading, trailing))
+                            })
+                            .collect::<BTreeMap<_, _>>();
+                        (run, edges)
+                    })
+                    .collect::<Vec<_>>();
+                (line, runs)
+            })
+            .collect::<Vec<_>>();
+
+        byte_indices
+            .iter()
+            .map(|&byte_index| {
+                if byte_index > source.len() || !source.is_char_boundary(byte_index) {
+                    return Err(TextError::InvalidLayout(
+                        "caret byte index must be a UTF-8 boundary inside the source",
+                    ));
+                }
+                let line = match affinity {
+                    CaretAffinity::Downstream => line_edges.iter().find(|(line, _)| {
+                        byte_index >= line.source_range.start && byte_index < line.source_range.end
+                    }),
+                    CaretAffinity::Upstream => line_edges.iter().find(|(line, _)| {
+                        byte_index > line.source_range.start && byte_index <= line.source_range.end
+                    }),
+                };
+                let Some((line, runs)) = line else {
+                    return Ok(None);
+                };
+                let run = runs.iter().find(|(run, _)| match affinity {
+                    CaretAffinity::Downstream => {
+                        byte_index >= run.source_range.start && byte_index < run.source_range.end
+                    }
+                    CaretAffinity::Upstream => {
+                        byte_index > run.source_range.start && byte_index <= run.source_range.end
+                    }
+                });
+                let Some((run, clusters)) = run else {
+                    return Ok(None);
+                };
+                let x = match affinity {
+                    CaretAffinity::Downstream => {
+                        clusters.get(&byte_index).map(|(leading, _)| *leading)
+                    }
+                    CaretAffinity::Upstream => {
+                        let previous = clusters.range(..byte_index).next_back();
+                        previous.and_then(|(&cluster, &(_, trailing))| {
+                            let next_cluster = clusters
+                                .range((
+                                    std::ops::Bound::Excluded(cluster),
+                                    std::ops::Bound::Unbounded,
+                                ))
+                                .next()
+                                .map(|(&index, _)| index)
+                                .unwrap_or(run.source_range.end);
+                            (next_cluster == byte_index).then_some(trailing)
+                        })
+                    }
+                };
+                Ok(x.filter(|x| x.is_finite())
+                    .map(|x| Point::new(x, line.baseline)))
+            })
+            .collect()
+    }
+
+    fn caret_position_with_affinity_validated(
+        &self,
+        source: &str,
+        byte_index: usize,
+        affinity: CaretAffinity,
+    ) -> Result<Option<Point>, TextError> {
+        if byte_index > source.len() || !source.is_char_boundary(byte_index) {
+            return Err(TextError::InvalidLayout(
+                "caret byte index must be a UTF-8 boundary inside the source",
+            ));
+        }
+        let line = match affinity {
+            CaretAffinity::Downstream => self.lines.iter().find(|line| {
+                byte_index >= line.source_range.start && byte_index < line.source_range.end
+            }),
+            CaretAffinity::Upstream => self.lines.iter().find(|line| {
+                byte_index > line.source_range.start && byte_index <= line.source_range.end
+            }),
+        };
+        let Some(line) = line else {
+            return Ok(None);
+        };
+        let x = match affinity {
+            CaretAffinity::Downstream => downstream_cluster_edge(line, byte_index),
+            CaretAffinity::Upstream => upstream_cluster_edge(line, byte_index),
+        };
+        Ok(x.filter(|x| x.is_finite())
+            .map(|x| Point::new(x, line.baseline)))
+    }
+
     /// Computes multiple caret points after validating the layout once.
     pub fn caret_positions_for(
         &self,
@@ -410,6 +565,85 @@ impl TextLayout {
         };
         Ok(x.filter(|x| x.is_finite())
             .map(|x| Point::new(x, line.baseline)))
+    }
+
+    /// Returns visual selection rectangles for a logical UTF-8 range.
+    ///
+    /// A mixed-direction or multi-line selection may produce multiple rectangles. Selected glyph
+    /// clusters are included as whole visual units, so ligatures remain selectable even when a
+    /// backend does not expose an internal caret edge. Empty and glyph-less ranges return an empty
+    /// vector.
+    pub fn selection_rects_for(
+        &self,
+        source: &str,
+        range: Range<usize>,
+    ) -> Result<Vec<Rect>, TextError> {
+        self.validate_for(source)?;
+        if !valid_source_range(source, &range) {
+            return Err(TextError::InvalidLayout(
+                "selection range must be an ordered UTF-8 range inside the source",
+            ));
+        }
+        if range.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut rectangles = Vec::new();
+        for line in &self.lines {
+            if range.start >= line.source_range.end || range.end <= line.source_range.start {
+                continue;
+            }
+            let top = line.baseline - self.metrics.ascent;
+            let height = self.metrics.ascent + self.metrics.descent;
+            for run in &line.runs {
+                let mut cluster_extents = BTreeMap::<usize, (f32, f32)>::new();
+                for glyph in &run.glyphs {
+                    let end = glyph.origin.x + glyph.advance.x;
+                    let extent = cluster_extents
+                        .entry(glyph.cluster)
+                        .or_insert((f32::INFINITY, f32::NEG_INFINITY));
+                    extent.0 = extent.0.min(glyph.origin.x.min(end));
+                    extent.1 = extent.1.max(glyph.origin.x.max(end));
+                }
+                let clusters = cluster_extents.keys().copied().collect::<Vec<_>>();
+                for (index, &cluster_start) in clusters.iter().enumerate() {
+                    let cluster_end = clusters
+                        .get(index + 1)
+                        .copied()
+                        .unwrap_or(run.source_range.end);
+                    if cluster_start >= range.end || cluster_end <= range.start {
+                        continue;
+                    }
+                    let (x_min, x_max) = cluster_extents[&cluster_start];
+                    if x_min.is_finite() && x_max.is_finite() && x_max > x_min {
+                        rectangles.push(Rect::new(x_min, top, x_max - x_min, height));
+                    }
+                }
+            }
+        }
+        rectangles.sort_by(|left, right| {
+            left.origin
+                .y
+                .total_cmp(&right.origin.y)
+                .then_with(|| left.origin.x.total_cmp(&right.origin.x))
+        });
+        let mut merged: Vec<Rect> = Vec::with_capacity(rectangles.len());
+        for rect in rectangles {
+            if let Some(previous) = merged.last_mut() {
+                let previous_right = previous.origin.x + previous.size.width;
+                if (previous.origin.y - rect.origin.y).abs() <= f32::EPSILON
+                    && (previous.size.height - rect.size.height).abs() <= f32::EPSILON
+                    && rect.origin.x <= previous_right + f32::EPSILON
+                {
+                    previous.size.width = previous
+                        .size
+                        .width
+                        .max(rect.origin.x + rect.size.width - previous.origin.x);
+                    continue;
+                }
+            }
+            merged.push(rect);
+        }
+        Ok(merged)
     }
 
     /// Returns a single-line selection rectangle from shaped cluster caret edges.
@@ -501,6 +735,63 @@ pub enum TextError {
     InvalidLayout(&'static str),
     UnsupportedDirection,
     BackendUnavailable,
+}
+
+fn downstream_cluster_edge(line: &TextLine, byte_index: usize) -> Option<f32> {
+    let run = line
+        .runs
+        .iter()
+        .find(|run| byte_index >= run.source_range.start && byte_index < run.source_range.end)?;
+    let glyphs = run
+        .glyphs
+        .iter()
+        .filter(|glyph| glyph.cluster == byte_index)
+        .collect::<Vec<_>>();
+    if glyphs.is_empty() {
+        return None;
+    }
+    match run.direction {
+        TextDirection::RightToLeft => glyphs
+            .iter()
+            .map(|glyph| glyph.origin.x + glyph.advance.x)
+            .reduce(f32::max),
+        _ => glyphs.iter().map(|glyph| glyph.origin.x).reduce(f32::min),
+    }
+}
+
+fn upstream_cluster_edge(line: &TextLine, byte_index: usize) -> Option<f32> {
+    let run = line
+        .runs
+        .iter()
+        .find(|run| byte_index > run.source_range.start && byte_index <= run.source_range.end)?;
+    let previous_cluster = run
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.cluster)
+        .filter(|&cluster| cluster < byte_index)
+        .max()?;
+    let next_cluster = run
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.cluster)
+        .filter(|&cluster| cluster > previous_cluster)
+        .min()
+        .unwrap_or(run.source_range.end);
+    if next_cluster != byte_index {
+        return None;
+    }
+    let glyphs = run
+        .glyphs
+        .iter()
+        .filter(|glyph| glyph.cluster == previous_cluster)
+        .collect::<Vec<_>>();
+    match run.direction {
+        TextDirection::RightToLeft => glyphs.iter().map(|glyph| glyph.origin.x).reduce(f32::min),
+        _ => glyphs
+            .iter()
+            .map(|glyph| glyph.origin.x + glyph.advance.x)
+            .reduce(f32::max),
+    }
 }
 
 fn valid_metrics(metrics: FontMetrics) -> bool {
@@ -693,6 +984,196 @@ mod tests {
     }
 
     #[test]
+    fn shaped_selection_returns_disjoint_visual_ranges_for_bidi_runs() {
+        let source = "aאb";
+        let layout = TextLayout {
+            size: Size::new(15.0, 12.0),
+            metrics: FontMetrics {
+                ascent: 8.0,
+                descent: 4.0,
+                line_gap: 0.0,
+            },
+            lines: vec![TextLine {
+                source_range: 0..source.len(),
+                baseline: 9.0,
+                advance: 15.0,
+                runs: vec![
+                    GlyphRun {
+                        font: FontId(1),
+                        direction: TextDirection::LeftToRight,
+                        source_range: 0..1,
+                        glyphs: vec![PositionedGlyph {
+                            id: GlyphId(1),
+                            cluster: 0,
+                            origin: Point::new(0.0, 0.0),
+                            advance: Point::new(5.0, 0.0),
+                            raster: None,
+                        }],
+                    },
+                    GlyphRun {
+                        font: FontId(2),
+                        direction: TextDirection::RightToLeft,
+                        source_range: 1..3,
+                        glyphs: vec![PositionedGlyph {
+                            id: GlyphId(2),
+                            cluster: 1,
+                            origin: Point::new(10.0, 0.0),
+                            advance: Point::new(5.0, 0.0),
+                            raster: None,
+                        }],
+                    },
+                    GlyphRun {
+                        font: FontId(1),
+                        direction: TextDirection::LeftToRight,
+                        source_range: 3..4,
+                        glyphs: vec![PositionedGlyph {
+                            id: GlyphId(3),
+                            cluster: 3,
+                            origin: Point::new(5.0, 0.0),
+                            advance: Point::new(5.0, 0.0),
+                            raster: None,
+                        }],
+                    },
+                ],
+            }],
+        };
+        assert_eq!(
+            layout.selection_rects_for(source, 0..3).unwrap(),
+            vec![
+                Rect::new(0.0, 1.0, 5.0, 12.0),
+                Rect::new(10.0, 1.0, 5.0, 12.0)
+            ]
+        );
+        assert!(layout.selection_rects_for(source, 1..1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn caret_affinity_distinguishes_mixed_direction_run_edges() {
+        let source = "aא";
+        let layout = TextLayout {
+            size: Size::new(10.0, 12.0),
+            metrics: FontMetrics {
+                ascent: 8.0,
+                descent: 4.0,
+                line_gap: 0.0,
+            },
+            lines: vec![TextLine {
+                source_range: 0..source.len(),
+                baseline: 9.0,
+                advance: 10.0,
+                runs: vec![
+                    GlyphRun {
+                        font: FontId(1),
+                        direction: TextDirection::LeftToRight,
+                        source_range: 0..1,
+                        glyphs: vec![PositionedGlyph {
+                            id: GlyphId(1),
+                            cluster: 0,
+                            origin: Point::new(0.0, 0.0),
+                            advance: Point::new(5.0, 0.0),
+                            raster: None,
+                        }],
+                    },
+                    GlyphRun {
+                        font: FontId(2),
+                        direction: TextDirection::RightToLeft,
+                        source_range: 1..source.len(),
+                        glyphs: vec![PositionedGlyph {
+                            id: GlyphId(2),
+                            cluster: 1,
+                            origin: Point::new(5.0, 0.0),
+                            advance: Point::new(5.0, 0.0),
+                            raster: None,
+                        }],
+                    },
+                ],
+            }],
+        };
+        assert_eq!(
+            layout
+                .caret_position_for_with_affinity(source, 1, CaretAffinity::Upstream)
+                .unwrap(),
+            Some(Point::new(5.0, 9.0))
+        );
+        assert_eq!(
+            layout
+                .caret_position_for_with_affinity(source, 1, CaretAffinity::Downstream)
+                .unwrap(),
+            Some(Point::new(10.0, 9.0))
+        );
+        assert_eq!(
+            layout
+                .caret_position_for_with_affinity(source, 0, CaretAffinity::Upstream)
+                .unwrap(),
+            None
+        );
+        assert!(matches!(
+            layout.caret_position_for_with_affinity(source, 2, CaretAffinity::Downstream),
+            Err(TextError::InvalidLayout(_))
+        ));
+    }
+
+    #[test]
+    fn caret_affinity_tracks_both_sides_of_wrapped_line_boundaries() {
+        let layout = TextLayout {
+            size: Size::new(7.0, 24.0),
+            metrics: FontMetrics {
+                ascent: 8.0,
+                descent: 4.0,
+                line_gap: 0.0,
+            },
+            lines: vec![
+                TextLine {
+                    source_range: 0..1,
+                    baseline: 9.0,
+                    advance: 5.0,
+                    runs: vec![GlyphRun {
+                        font: FontId(1),
+                        direction: TextDirection::LeftToRight,
+                        source_range: 0..1,
+                        glyphs: vec![PositionedGlyph {
+                            id: GlyphId(1),
+                            cluster: 0,
+                            origin: Point::ZERO,
+                            advance: Point::new(5.0, 0.0),
+                            raster: None,
+                        }],
+                    }],
+                },
+                TextLine {
+                    source_range: 1..2,
+                    baseline: 21.0,
+                    advance: 7.0,
+                    runs: vec![GlyphRun {
+                        font: FontId(1),
+                        direction: TextDirection::LeftToRight,
+                        source_range: 1..2,
+                        glyphs: vec![PositionedGlyph {
+                            id: GlyphId(2),
+                            cluster: 1,
+                            origin: Point::ZERO,
+                            advance: Point::new(7.0, 0.0),
+                            raster: None,
+                        }],
+                    }],
+                },
+            ],
+        };
+        assert_eq!(
+            layout
+                .caret_position_for_with_affinity("ab", 1, CaretAffinity::Upstream)
+                .unwrap(),
+            Some(Point::new(5.0, 9.0))
+        );
+        assert_eq!(
+            layout
+                .caret_position_for_with_affinity("ab", 1, CaretAffinity::Downstream)
+                .unwrap(),
+            Some(Point::new(0.0, 21.0))
+        );
+    }
+
+    #[test]
     fn shaped_caret_falls_back_when_layout_has_no_exact_ligature_edge() {
         let layout = TextLayout {
             size: Size::new(8.0, 10.0),
@@ -720,6 +1201,24 @@ mod tests {
             }],
         };
         assert_eq!(layout.caret_position_for("fi", 1).unwrap(), None);
+        assert_eq!(
+            layout
+                .caret_position_for_with_affinity("fi", 1, CaretAffinity::Upstream)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            layout
+                .caret_position_for_with_affinity("fi", 1, CaretAffinity::Downstream)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            layout
+                .caret_position_for_with_affinity("fi", 2, CaretAffinity::Upstream)
+                .unwrap(),
+            Some(Point::new(8.0, 8.0))
+        );
         assert!(matches!(
             layout.caret_position_for("é", 1),
             Err(TextError::InvalidLayout(_))

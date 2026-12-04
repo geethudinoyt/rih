@@ -9,7 +9,7 @@ use rih_render::{
     Border, BorderRadius, Brush, DisplayList, DrawCommand, PathBuilder, SemanticAction,
     SemanticNode, SemanticRole,
 };
-use rih_text::{TextConstraints, TextLayout, TextShaper, TextStyle, TextWrap};
+use rih_text::{CaretAffinity, TextConstraints, TextLayout, TextShaper, TextStyle, TextWrap};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::Widget;
@@ -20,7 +20,9 @@ type ChangeHandler = Box<dyn FnMut(&str)>;
 struct EditSnapshot {
     value: String,
     cursor: usize,
+    cursor_affinity: CaretAffinity,
     selection_anchor: Option<usize>,
+    selection_anchor_affinity: CaretAffinity,
 }
 
 const MAX_UNDO_STEPS: usize = 100;
@@ -42,7 +44,9 @@ pub struct TextField {
     pub cursor_color: Color,
     pub focused: bool,
     cursor: usize,
+    cursor_affinity: CaretAffinity,
     selection_anchor: Option<usize>,
+    selection_anchor_affinity: CaretAffinity,
     preedit: Option<String>,
     drag_pointer: Option<u64>,
     horizontal_scroll: usize,
@@ -74,7 +78,13 @@ impl TextField {
             cursor_color: Color::from_hex(0x60A5FA),
             focused: false,
             cursor,
+            cursor_affinity: if cursor == 0 {
+                CaretAffinity::Downstream
+            } else {
+                CaretAffinity::Upstream
+            },
             selection_anchor: None,
+            selection_anchor_affinity: CaretAffinity::Downstream,
             preedit: None,
             drag_pointer: None,
             horizontal_scroll: 0,
@@ -136,7 +146,13 @@ impl TextField {
         }
         self.value = value;
         self.cursor = self.value.len();
+        self.cursor_affinity = if self.cursor == 0 {
+            CaretAffinity::Downstream
+        } else {
+            CaretAffinity::Upstream
+        };
         self.selection_anchor = None;
+        self.selection_anchor_affinity = CaretAffinity::Downstream;
         self.preedit = None;
         self.drag_pointer = None;
         self.undo_stack.clear();
@@ -156,7 +172,9 @@ impl TextField {
         EditSnapshot {
             value: self.value.clone(),
             cursor: self.cursor,
+            cursor_affinity: self.cursor_affinity,
             selection_anchor: self.selection_anchor,
+            selection_anchor_affinity: self.selection_anchor_affinity,
         }
     }
 
@@ -171,9 +189,11 @@ impl TextField {
     fn restore_snapshot(&mut self, snapshot: EditSnapshot) {
         self.value = snapshot.value;
         self.cursor = snapshot.cursor.min(self.value.len());
+        self.cursor_affinity = snapshot.cursor_affinity;
         self.selection_anchor = snapshot
             .selection_anchor
             .filter(|&anchor| anchor <= self.value.len());
+        self.selection_anchor_affinity = snapshot.selection_anchor_affinity;
         self.preedit = None;
         self.ensure_cursor_visible(self.configured_visible_chars());
         self.notify_change();
@@ -226,6 +246,14 @@ impl TextField {
         })
     }
 
+    fn visual_cursor_affinity(&self) -> CaretAffinity {
+        if self.preedit.is_some() {
+            CaretAffinity::Upstream
+        } else {
+            self.cursor_affinity
+        }
+    }
+
     fn shaped_layout_for(&self, source: &str) -> Option<Arc<TextLayout>> {
         let shaper = self.text_shaper.as_ref()?;
         {
@@ -271,7 +299,9 @@ impl TextField {
         self.record_undo();
         self.value.replace_range(start..end, "");
         self.cursor = start;
+        self.cursor_affinity = affinity_at_text_end(self.cursor, self.value.len());
         self.selection_anchor = None;
+        self.selection_anchor_affinity = CaretAffinity::Downstream;
         self.notify_change();
         true
     }
@@ -285,18 +315,43 @@ impl TextField {
         self.record_undo();
         self.value.replace_range(start..end, &inserted);
         self.cursor = start + inserted.len();
+        self.cursor_affinity = affinity_at_text_end(self.cursor, self.value.len());
         self.selection_anchor = None;
+        self.selection_anchor_affinity = CaretAffinity::Downstream;
         self.notify_change();
         true
     }
 
-    fn move_cursor(&mut self, next: usize, extend_selection: bool) {
+    fn shaped_cursor_neighbor(&self, visual_right: bool) -> Option<(usize, CaretAffinity)> {
+        let layout = self.shaped_layout_for(&self.value)?;
+        let stops = shaped_caret_stops(&layout, &self.value);
+        let current = stops
+            .iter()
+            .position(|(index, affinity, _)| {
+                *index == self.cursor && *affinity == self.cursor_affinity
+            })
+            .or_else(|| stops.iter().position(|(index, _, _)| *index == self.cursor))?;
+        let next = if visual_right {
+            current
+                .checked_add(1)
+                .filter(|&index| index < stops.len())?
+        } else {
+            current.checked_sub(1)?
+        };
+        Some((stops[next].0, stops[next].1))
+    }
+
+    fn move_cursor(&mut self, next: usize, affinity: CaretAffinity, extend_selection: bool) {
         if extend_selection {
-            self.selection_anchor.get_or_insert(self.cursor);
+            if self.selection_anchor.is_none() {
+                self.selection_anchor = Some(self.cursor);
+                self.selection_anchor_affinity = self.cursor_affinity;
+            }
         } else {
             self.selection_anchor = None;
         }
         self.cursor = next;
+        self.cursor_affinity = affinity;
     }
 
     fn ensure_cursor_visible(&mut self, visible_chars: usize) {
@@ -304,9 +359,19 @@ impl TextField {
         let display_value = self.display_value();
         if let Some(layout) = self.shaped_layout_for(&display_value) {
             if let Some(caret) = layout
-                .caret_position_for(&display_value, self.visual_cursor_byte_index())
+                .caret_position_for_with_affinity(
+                    &display_value,
+                    self.visual_cursor_byte_index(),
+                    self.visual_cursor_affinity(),
+                )
                 .ok()
                 .flatten()
+                .or_else(|| {
+                    layout
+                        .caret_position_for(&display_value, self.visual_cursor_byte_index())
+                        .ok()
+                        .flatten()
+                })
             {
                 let grapheme_count = display_value.graphemes(true).count();
                 let available_width = visible_chars as f32 * TEXT_ADVANCE;
@@ -355,7 +420,9 @@ impl TextField {
         if key.modifiers.ctrl || key.modifiers.meta {
             if name.eq_ignore_ascii_case("a") && key.pressed && !key.repeat {
                 self.selection_anchor = Some(0);
+                self.selection_anchor_affinity = CaretAffinity::Downstream;
                 self.cursor = self.value.len();
+                self.cursor_affinity = affinity_at_text_end(self.cursor, self.value.len());
                 return true;
             }
             let is_undo = name.eq_ignore_ascii_case("z") && !key.modifiers.shift;
@@ -396,6 +463,7 @@ impl TextField {
                     self.record_undo();
                     self.value.replace_range(previous..self.cursor, "");
                     self.cursor = previous;
+                    self.cursor_affinity = affinity_at_text_end(self.cursor, self.value.len());
                     self.notify_change();
                     true
                 } else {
@@ -409,6 +477,7 @@ impl TextField {
                     let next = next_grapheme_boundary(&self.value, self.cursor);
                     self.record_undo();
                     self.value.replace_range(self.cursor..next, "");
+                    self.cursor_affinity = affinity_at_text_end(self.cursor, self.value.len());
                     self.notify_change();
                     true
                 } else {
@@ -416,32 +485,44 @@ impl TextField {
                 }
             }
             "ArrowLeft" | "ArrowRight" => {
-                let next = if !key.modifiers.shift {
+                let visual_right = name == "ArrowRight";
+                let (next, affinity) = if !key.modifiers.shift {
                     if let Some((start, end)) = self.selection() {
-                        if name == "ArrowLeft" {
-                            start
-                        } else {
-                            end
-                        }
-                    } else if name == "ArrowLeft" {
-                        previous_grapheme_boundary(&self.value, self.cursor)
+                        let next = if visual_right { end } else { start };
+                        (next, affinity_at_text_end(next, self.value.len()))
+                    } else if let Some(stop) = self.shaped_cursor_neighbor(visual_right) {
+                        stop
                     } else {
-                        next_grapheme_boundary(&self.value, self.cursor)
+                        let next = if visual_right {
+                            next_grapheme_boundary(&self.value, self.cursor)
+                        } else {
+                            previous_grapheme_boundary(&self.value, self.cursor)
+                        };
+                        (next, affinity_at_text_end(next, self.value.len()))
                     }
-                } else if name == "ArrowLeft" {
-                    previous_grapheme_boundary(&self.value, self.cursor)
+                } else if let Some(stop) = self.shaped_cursor_neighbor(visual_right) {
+                    stop
                 } else {
-                    next_grapheme_boundary(&self.value, self.cursor)
+                    let next = if visual_right {
+                        next_grapheme_boundary(&self.value, self.cursor)
+                    } else {
+                        previous_grapheme_boundary(&self.value, self.cursor)
+                    };
+                    (next, affinity_at_text_end(next, self.value.len()))
                 };
-                self.move_cursor(next, key.modifiers.shift);
+                self.move_cursor(next, affinity, key.modifiers.shift);
                 false
             }
             "Home" => {
-                self.move_cursor(0, key.modifiers.shift);
+                self.move_cursor(0, CaretAffinity::Downstream, key.modifiers.shift);
                 false
             }
             "End" => {
-                self.move_cursor(self.value.len(), key.modifiers.shift);
+                self.move_cursor(
+                    self.value.len(),
+                    affinity_at_text_end(self.value.len(), self.value.len()),
+                    key.modifiers.shift,
+                );
                 false
             }
             _ => false,
@@ -460,33 +541,23 @@ impl TextField {
         true
     }
 
-    fn cursor_at(&self, bounds: Rect, position: Point) -> usize {
+    fn cursor_at(&self, bounds: Rect, position: Point) -> (usize, CaretAffinity) {
         if let Some(layout) = self.shaped_layout_for(&self.value) {
-            let boundaries = self
-                .value
-                .grapheme_indices(true)
-                .map(|(index, _)| index)
-                .chain(std::iter::once(self.value.len()))
-                .collect::<Vec<_>>();
-            let points = layout
-                .caret_positions_for(&self.value, &boundaries)
-                .unwrap_or_default();
+            let stops = shaped_caret_stops(&layout, &self.value);
             let scroll_index = grapheme_to_byte(&self.value, self.horizontal_scroll);
-            let scroll_x = boundaries
-                .iter()
-                .position(|&index| index == scroll_index)
-                .and_then(|position| points.get(position).copied().flatten())
+            let scroll_x = layout
+                .caret_position_for(&self.value, scroll_index)
+                .ok()
+                .flatten()
                 .map_or(self.horizontal_scroll as f32 * TEXT_ADVANCE, |point| {
                     point.x
                 });
             let target_x = position.x - bounds.origin.x - LEFT_INSET + scroll_x;
-            let mut closest = (0, f32::INFINITY);
-            for (index, point) in boundaries.into_iter().zip(points) {
-                if let Some(point) = point {
-                    let distance = (point.x - target_x).abs();
-                    if distance < closest.1 {
-                        closest = (index, distance);
-                    }
+            let mut closest = ((0, CaretAffinity::Downstream), f32::INFINITY);
+            for (index, affinity, point) in stops {
+                let distance = (point.x - target_x).abs();
+                if distance < closest.1 {
+                    closest = ((index, affinity), distance);
                 }
             }
             if closest.1.is_finite() {
@@ -496,10 +567,11 @@ impl TextField {
 
         let clicked_chars =
             ((position.x - bounds.origin.x - LEFT_INSET).max(0.0) / TEXT_ADVANCE).round() as usize;
-        grapheme_to_byte(
+        let index = grapheme_to_byte(
             &self.value,
             self.horizontal_scroll.saturating_add(clicked_chars),
-        )
+        );
+        (index, affinity_at_text_end(index, self.value.len()))
     }
 
     fn visible_chars(bounds: Rect) -> usize {
@@ -625,32 +697,38 @@ impl Widget for TextField {
                             selected_chars as f32 * TEXT_ADVANCE,
                             10.0,
                         );
-                        let selection_rect = shaped_layout
-                            .as_ref()
-                            .zip(shaped_origin)
-                            .and_then(|(layout, origin)| {
+                        let shaped_rects = shaped_layout.as_ref().zip(shaped_origin).and_then(
+                            |(layout, origin)| {
                                 layout
-                                    .selection_rect_for(&display_value, start..end)
+                                    .selection_rects_for(&display_value, start..end)
                                     .ok()
-                                    .flatten()
-                                    .map(|rect| {
-                                        Rect::new(
-                                            origin.x + rect.origin.x,
-                                            origin.y + rect.origin.y,
-                                            rect.size.width,
-                                            rect.size.height,
-                                        )
+                                    .filter(|rects| !rects.is_empty())
+                                    .map(|rects| {
+                                        rects
+                                            .into_iter()
+                                            .map(|rect| {
+                                                Rect::new(
+                                                    origin.x + rect.origin.x,
+                                                    origin.y + rect.origin.y,
+                                                    rect.size.width,
+                                                    rect.size.height,
+                                                )
+                                            })
+                                            .collect::<Vec<_>>()
                                     })
-                            })
-                            .unwrap_or(fallback_rect);
-                        list.push(DrawCommand::FillRect {
-                            rect: selection_rect,
-                            brush: Brush::Solid(Color::rgba(0.20, 0.45, 0.85, 0.45)),
-                            radius: BorderRadius::ZERO,
-                            border: None,
-                            shadows: Vec::new(),
-                            backdrop: None,
-                        });
+                            },
+                        );
+                        let selection_rects = shaped_rects.unwrap_or_else(|| vec![fallback_rect]);
+                        for selection_rect in selection_rects {
+                            list.push(DrawCommand::FillRect {
+                                rect: selection_rect,
+                                brush: Brush::Solid(Color::rgba(0.20, 0.45, 0.85, 0.45)),
+                                radius: BorderRadius::ZERO,
+                                border: None,
+                                shadows: Vec::new(),
+                                backdrop: None,
+                            });
+                        }
                         push_text_display_command(
                             list,
                             shaped_layout.as_deref(),
@@ -700,8 +778,21 @@ impl Widget for TextField {
                     .zip(shaped_origin)
                     .and_then(|(layout, origin)| {
                         let point = layout
-                            .caret_position_for(&display_value, self.visual_cursor_byte_index())
-                            .ok()??;
+                            .caret_position_for_with_affinity(
+                                &display_value,
+                                self.visual_cursor_byte_index(),
+                                self.visual_cursor_affinity(),
+                            )
+                            .ok()?
+                            .or_else(|| {
+                                layout
+                                    .caret_position_for(
+                                        &display_value,
+                                        self.visual_cursor_byte_index(),
+                                    )
+                                    .ok()
+                                    .flatten()
+                            })?;
                         Some((
                             origin.x + point.x,
                             origin.y + point.y - layout.metrics.ascent,
@@ -735,19 +826,24 @@ impl Widget for TextField {
                     && bounds.contains(pointer.position) =>
             {
                 self.preedit = None;
-                let target = self.cursor_at(bounds, pointer.position);
+                let (target, affinity) = self.cursor_at(bounds, pointer.position);
                 if pointer.modifiers.shift {
-                    self.selection_anchor.get_or_insert(self.cursor);
+                    if self.selection_anchor.is_none() {
+                        self.selection_anchor = Some(self.cursor);
+                        self.selection_anchor_affinity = self.cursor_affinity;
+                    }
                 } else {
                     self.selection_anchor = Some(target);
+                    self.selection_anchor_affinity = affinity;
                 }
                 self.cursor = target;
+                self.cursor_affinity = affinity;
                 self.drag_pointer = Some(pointer.id);
                 self.ensure_cursor_visible(Self::visible_chars(bounds));
                 true
             }
             Event::PointerMove(pointer) if self.drag_pointer == Some(pointer.id) => {
-                self.cursor = self.cursor_at(bounds, pointer.position);
+                (self.cursor, self.cursor_affinity) = self.cursor_at(bounds, pointer.position);
                 self.ensure_cursor_visible(Self::visible_chars(bounds));
                 true
             }
@@ -755,7 +851,7 @@ impl Widget for TextField {
                 if pointer.button == Some(PointerButton::Primary)
                     && self.drag_pointer == Some(pointer.id) =>
             {
-                self.cursor = self.cursor_at(bounds, pointer.position);
+                (self.cursor, self.cursor_affinity) = self.cursor_at(bounds, pointer.position);
                 self.drag_pointer = None;
                 if self.selection().is_none() {
                     self.selection_anchor = None;
@@ -811,9 +907,19 @@ impl Widget for TextField {
         let display_value = self.display_value();
         if let Some(layout) = self.shaped_layout_for(&display_value) {
             if let Some(point) = layout
-                .caret_position_for(&display_value, self.visual_cursor_byte_index())
+                .caret_position_for_with_affinity(
+                    &display_value,
+                    self.visual_cursor_byte_index(),
+                    self.visual_cursor_affinity(),
+                )
                 .ok()
                 .flatten()
+                .or_else(|| {
+                    layout
+                        .caret_position_for(&display_value, self.visual_cursor_byte_index())
+                        .ok()
+                        .flatten()
+                })
             {
                 let scroll_byte = grapheme_to_byte(&display_value, self.horizontal_scroll);
                 let scroll_x = layout
@@ -878,6 +984,55 @@ impl Widget for TextField {
     }
 }
 
+fn shaped_caret_stops(layout: &TextLayout, source: &str) -> Vec<(usize, CaretAffinity, Point)> {
+    let boundaries = source
+        .grapheme_indices(true)
+        .map(|(index, _)| index)
+        .chain(std::iter::once(source.len()))
+        .collect::<Vec<_>>();
+    let mut stops = Vec::new();
+    for affinity in [CaretAffinity::Downstream, CaretAffinity::Upstream] {
+        let points = layout
+            .caret_positions_for_with_affinity(source, &boundaries, affinity)
+            .unwrap_or_default();
+        for (&index, point) in boundaries.iter().zip(points) {
+            let Some(point) = point else {
+                continue;
+            };
+            if stops.iter().any(
+                |(existing_index, _, existing): &(usize, CaretAffinity, Point)| {
+                    *existing_index == index
+                        && (existing.x - point.x).abs() <= f32::EPSILON
+                        && (existing.y - point.y).abs() <= f32::EPSILON
+                },
+            ) {
+                continue;
+            }
+            stops.push((index, affinity, point));
+        }
+    }
+    stops.sort_by(
+        |(left_index, left_affinity, left), (right_index, right_affinity, right)| {
+            left.x
+                .total_cmp(&right.x)
+                .then_with(|| left.y.total_cmp(&right.y))
+                .then_with(|| left_index.cmp(right_index))
+                .then_with(|| left_affinity.cmp(right_affinity))
+        },
+    );
+    stops
+}
+
+fn affinity_at_text_end(index: usize, text_len: usize) -> CaretAffinity {
+    if index == 0 {
+        CaretAffinity::Downstream
+    } else if index == text_len {
+        CaretAffinity::Upstream
+    } else {
+        CaretAffinity::Downstream
+    }
+}
+
 fn single_line_value(value: &str) -> String {
     value
         .chars()
@@ -910,10 +1065,83 @@ fn grapheme_to_byte(value: &str, grapheme_index: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rih_core::Modifiers;
+    use rih_core::{Modifiers, PointerEvent, PointerKind};
     use rih_text::{
         FontId, FontMetrics, GlyphId, GlyphRun, PositionedGlyph, TextDirection, TextLine,
     };
+
+    struct MixedDirectionShaper;
+
+    impl TextShaper for MixedDirectionShaper {
+        fn shape(
+            &self,
+            source: &str,
+            _style: &TextStyle,
+            _constraints: TextConstraints,
+        ) -> Result<TextLayout, rih_text::TextError> {
+            let split = "a".len();
+            let hebrew_end = split + "א".len();
+            let mut runs = vec![
+                GlyphRun {
+                    font: FontId(1),
+                    direction: TextDirection::LeftToRight,
+                    source_range: 0..split,
+                    glyphs: vec![PositionedGlyph {
+                        id: GlyphId(1),
+                        cluster: 0,
+                        origin: Point::ZERO,
+                        advance: Point::new(5.0, 0.0),
+                        raster: None,
+                    }],
+                },
+                GlyphRun {
+                    font: FontId(2),
+                    direction: TextDirection::RightToLeft,
+                    source_range: split..hebrew_end,
+                    glyphs: vec![PositionedGlyph {
+                        id: GlyphId(2),
+                        cluster: split,
+                        origin: Point::new(if source.len() > hebrew_end { 10.0 } else { 5.0 }, 0.0),
+                        advance: Point::new(5.0, 0.0),
+                        raster: None,
+                    }],
+                },
+            ];
+            if source.len() > hebrew_end {
+                runs.push(GlyphRun {
+                    font: FontId(1),
+                    direction: TextDirection::LeftToRight,
+                    source_range: hebrew_end..source.len(),
+                    glyphs: vec![PositionedGlyph {
+                        id: GlyphId(3),
+                        cluster: hebrew_end,
+                        origin: Point::new(5.0, 0.0),
+                        advance: Point::new(5.0, 0.0),
+                        raster: None,
+                    }],
+                });
+            }
+            let width = if source.len() > hebrew_end {
+                15.0
+            } else {
+                10.0
+            };
+            Ok(TextLayout {
+                size: rih_core::Size::new(width, 16.0),
+                metrics: FontMetrics {
+                    ascent: 12.0,
+                    descent: 4.0,
+                    line_gap: 0.0,
+                },
+                lines: vec![TextLine {
+                    source_range: 0..source.len(),
+                    baseline: 12.0,
+                    advance: width,
+                    runs,
+                }],
+            })
+        }
+    }
 
     struct VariableAdvanceShaper;
 
@@ -1077,6 +1305,72 @@ mod tests {
         assert!(field.on_event(&key("Home", true, Modifiers::default()), bounds));
         assert!(field.on_event(&key("Delete", true, Modifiers::default()), bounds));
         assert!(field.value.is_empty(), "Delete split an emoji grapheme");
+    }
+
+    #[test]
+    fn mixed_direction_text_field_preserves_caret_affinity_for_pointer_and_arrows() {
+        let bounds = Rect::new(0.0, 0.0, 100.0, 40.0);
+        let mut field = TextField::new("field", "aא").with_shaper(MixedDirectionShaper);
+        field.set_focused(true);
+        assert_eq!(field.ime_cursor_area(bounds).unwrap().origin.x, 15.0);
+
+        assert!(field.on_event(&key("ArrowRight", true, Modifiers::default()), bounds));
+        assert_eq!(field.cursor, 1);
+        assert_eq!(field.cursor_affinity, CaretAffinity::Downstream);
+        assert_eq!(field.ime_cursor_area(bounds).unwrap().origin.x, 20.0);
+        assert!(field.on_event(&key("ArrowLeft", true, Modifiers::default()), bounds));
+        assert_eq!(field.cursor, "aא".len());
+        assert_eq!(field.cursor_affinity, CaretAffinity::Upstream);
+        assert!(field.on_event(&key("ArrowLeft", true, Modifiers::default()), bounds));
+        assert_eq!(field.cursor, 1);
+        assert_eq!(field.cursor_affinity, CaretAffinity::Upstream);
+
+        let pointer = PointerEvent {
+            id: 1,
+            kind: PointerKind::Mouse,
+            position: Point::new(20.0, 20.0),
+            button: Some(PointerButton::Primary),
+            modifiers: Modifiers::default(),
+        };
+        assert!(field.on_event(&Event::PointerDown(pointer), bounds));
+        assert_eq!(field.cursor, 1);
+        assert_eq!(field.cursor_affinity, CaretAffinity::Downstream);
+        let pointer = PointerEvent {
+            id: 2,
+            position: Point::new(15.0, 20.0),
+            ..pointer
+        };
+        assert!(field.on_event(&Event::PointerDown(pointer), bounds));
+        assert_eq!(field.cursor, 1);
+        assert_eq!(field.cursor_affinity, CaretAffinity::Upstream);
+    }
+
+    #[test]
+    fn mixed_direction_selection_paints_each_visual_segment() {
+        let bounds = Rect::new(0.0, 0.0, 120.0, 40.0);
+        let mut field = TextField::new("field", "aאb").with_shaper(MixedDirectionShaper);
+        field.set_focused(true);
+        field.selection_anchor = Some(0);
+        field.cursor = "aא".len();
+        field.cursor_affinity = CaretAffinity::Upstream;
+        let mut list = DisplayList::new();
+        field.paint(bounds, &mut list);
+
+        let mut highlights = list
+            .commands()
+            .iter()
+            .filter_map(|command| match command {
+                DrawCommand::FillRect { rect, .. }
+                    if (rect.size.width - 5.0).abs() < f32::EPSILON
+                        && (rect.size.height - 16.0).abs() < f32::EPSILON =>
+                {
+                    Some(rect.origin.x)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        highlights.sort_by(f32::total_cmp);
+        assert_eq!(highlights, vec![10.0, 20.0]);
     }
 
     #[test]

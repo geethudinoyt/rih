@@ -297,6 +297,7 @@ fn source_line_starts(source: &str) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CaretAffinity;
 
     #[test]
     fn cosmic_shaper_returns_valid_utf8_clustered_layout() {
@@ -325,6 +326,49 @@ mod tests {
             .selection_rect_for(source, 0..source.len())
             .unwrap()
             .is_some());
+    }
+
+    #[test]
+    fn cosmic_shaper_exposes_caret_affinity_for_mixed_scripts() {
+        let shaper = CosmicTextShaper::new();
+        let source = "abc אבג xyz";
+        let layout = shaper
+            .shape(source, &TextStyle::default(), TextConstraints::default())
+            .unwrap();
+        let boundaries = source
+            .char_indices()
+            .map(|(index, _)| index)
+            .chain(std::iter::once(source.len()))
+            .collect::<Vec<_>>();
+        let upstream = layout
+            .caret_positions_for_with_affinity(source, &boundaries, CaretAffinity::Upstream)
+            .unwrap();
+        let downstream = layout
+            .caret_positions_for_with_affinity(source, &boundaries, CaretAffinity::Downstream)
+            .unwrap();
+        for positions in [&upstream, &downstream] {
+            assert_eq!(positions.len(), boundaries.len());
+            assert!(positions
+                .iter()
+                .flatten()
+                .all(|point| point.x.is_finite() && point.y.is_finite()));
+        }
+        assert!(
+            upstream
+                .iter()
+                .zip(&downstream)
+                .any(|(upstream, downstream)| {
+                    matches!((upstream, downstream), (Some(upstream), Some(downstream))
+                if (upstream.x - downstream.x).abs() > f32::EPSILON
+                    || (upstream.y - downstream.y).abs() > f32::EPSILON)
+                }),
+            "mixed-direction text should expose distinct affinity positions"
+        );
+        let hebrew_start = source.find("אבג").unwrap();
+        assert!(!layout
+            .selection_rects_for(source, hebrew_start..hebrew_start + "אבג".len())
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
