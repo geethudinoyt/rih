@@ -380,12 +380,23 @@ mod tests {
         .validate()
         .is_ok());
 
-        let mut style = TextStyle::default();
-        style.font_size = f32::INFINITY;
-        assert!(matches!(style.validate(), Err(TextError::InvalidStyle(_))));
-        style.font_size = 16.0;
-        style.line_height = Some(0.0);
-        assert!(matches!(style.validate(), Err(TextError::InvalidStyle(_))));
+        let infinite_size = TextStyle {
+            font_size: f32::INFINITY,
+            ..Default::default()
+        };
+        assert!(matches!(
+            infinite_size.validate(),
+            Err(TextError::InvalidStyle(_))
+        ));
+        let zero_line_height = TextStyle {
+            font_size: 16.0,
+            line_height: Some(0.0),
+            ..Default::default()
+        };
+        assert!(matches!(
+            zero_line_height.validate(),
+            Err(TextError::InvalidStyle(_))
+        ));
         assert!(matches!(
             TextConstraints {
                 max_width: Some(f32::NAN),
