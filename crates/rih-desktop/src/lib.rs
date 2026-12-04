@@ -586,6 +586,7 @@ mod tests {
     struct ResizeProbe {
         observed_sizes: Arc<Mutex<Vec<Size>>>,
         observed_focus_loss: Arc<Mutex<bool>>,
+        observed_focus_gain: Arc<Mutex<bool>>,
     }
 
     fn smoke_scale_factor() -> f64 {
@@ -690,6 +691,14 @@ mod tests {
             return Err("xdotool could not focus the X11 root window".to_string());
         }
         std::thread::sleep(Duration::from_millis(100));
+        let regain_focus = Command::new("xdotool")
+            .args(["windowfocus", "--sync", &window_id])
+            .status()
+            .map_err(|error| format!("could not restore focus to the RIH window: {error}"))?;
+        if !regain_focus.success() {
+            return Err("xdotool could not restore focus to the RIH window".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(100));
         Ok(())
     }
 
@@ -712,6 +721,12 @@ mod tests {
                 }
                 Event::FocusChanged(false) => {
                     *self.observed_focus_loss.lock().unwrap() = true;
+                    true
+                }
+                Event::FocusChanged(true) => {
+                    if *self.observed_focus_loss.lock().unwrap() {
+                        *self.observed_focus_gain.lock().unwrap() = true;
+                    }
                     true
                 }
                 _ => false,
@@ -745,6 +760,7 @@ mod tests {
         let logical_resize = physical_to_logical_size(resize_to.0, resize_to.1, scale).unwrap();
         let observed_sizes = Arc::new(Mutex::new(Vec::new()));
         let observed_focus_loss = Arc::new(Mutex::new(false));
+        let observed_focus_gain = Arc::new(Mutex::new(false));
         let input_value = Arc::new(Mutex::new(String::new()));
         let input_value_for_callback = Arc::clone(&input_value);
         let button_clicked = Arc::new(Mutex::new(false));
@@ -760,6 +776,7 @@ mod tests {
             .with_child(ResizeProbe {
                 observed_sizes: Arc::clone(&observed_sizes),
                 observed_focus_loss: Arc::clone(&observed_focus_loss),
+                observed_focus_gain: Arc::clone(&observed_focus_gain),
             });
         let mut runner = DesktopRunner::new(
             UiApp::new(root),
@@ -810,6 +827,10 @@ mod tests {
         assert!(
             *observed_focus_loss.lock().unwrap(),
             "native focus loss was not dispatched to the widget tree"
+        );
+        assert!(
+            *observed_focus_gain.lock().unwrap(),
+            "native focus regain was not dispatched to the widget tree"
         );
 
         assert!(

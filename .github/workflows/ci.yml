@@ -59,9 +59,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
       - name: Install Xvfb and X11 keyboard runtime
         run: sudo apt-get update && sudo apt-get install --yes xvfb libxkbcommon-x11-0 xdotool x11-utils
-      - name: Test native input, clipboard, resize, and presentation at 100% scale
+      - name: Test native keyboard, pointer, clipboard, focus, and resize at 100% scale
         run: xvfb-run -a cargo test -p rih-desktop native_window_smoke_exercises_keyboard_pointer_focus_resize_and_presents -- --ignored --nocapture
-      - name: Test native input, clipboard, resize, and presentation at 150% scale
+      - name: Test native keyboard, pointer, clipboard, focus, and resize at 150% scale
         env:
           WINIT_X11_SCALE_FACTOR: "1.5"
         run: xvfb-run -a cargo test -p rih-desktop native_window_smoke_exercises_keyboard_pointer_focus_resize_and_presents -- --ignored --nocapture
