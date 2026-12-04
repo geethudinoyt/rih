@@ -328,6 +328,27 @@ impl TextLayout {
         byte_index: usize,
     ) -> Result<Option<Point>, TextError> {
         self.validate_for(source)?;
+        self.caret_position_validated(source, byte_index)
+    }
+
+    /// Computes multiple caret points after validating the layout once.
+    pub fn caret_positions_for(
+        &self,
+        source: &str,
+        byte_indices: &[usize],
+    ) -> Result<Vec<Option<Point>>, TextError> {
+        self.validate_for(source)?;
+        byte_indices
+            .iter()
+            .map(|&byte_index| self.caret_position_validated(source, byte_index))
+            .collect()
+    }
+
+    fn caret_position_validated(
+        &self,
+        source: &str,
+        byte_index: usize,
+    ) -> Result<Option<Point>, TextError> {
         if byte_index > source.len() || !source.is_char_boundary(byte_index) {
             return Err(TextError::InvalidLayout(
                 "caret byte index must be a UTF-8 boundary inside the source",
@@ -387,7 +408,8 @@ impl TextLayout {
         } else {
             None
         };
-        Ok(x.map(|x| Point::new(x, line.baseline)))
+        Ok(x.filter(|x| x.is_finite())
+            .map(|x| Point::new(x, line.baseline)))
     }
 
     /// Returns a single-line selection rectangle from shaped cluster caret edges.
@@ -397,15 +419,16 @@ impl TextLayout {
         source: &str,
         range: Range<usize>,
     ) -> Result<Option<Rect>, TextError> {
+        self.validate_for(source)?;
         if !valid_source_range(source, &range) {
             return Err(TextError::InvalidLayout(
                 "selection range must be an ordered UTF-8 range inside the source",
             ));
         }
-        let Some(start) = self.caret_position_for(source, range.start)? else {
+        let Some(start) = self.caret_position_validated(source, range.start)? else {
             return Ok(None);
         };
-        let Some(end) = self.caret_position_for(source, range.end)? else {
+        let Some(end) = self.caret_position_validated(source, range.end)? else {
             return Ok(None);
         };
         if (start.y - end.y).abs() > f32::EPSILON {
