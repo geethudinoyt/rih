@@ -41,7 +41,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
-      - name: Install Xvfb
-        run: sudo apt-get update && sudo apt-get install --yes xvfb
+      - name: Install Xvfb and X11 keyboard runtime
+        run: sudo apt-get update && sudo apt-get install --yes xvfb libxkbcommon-x11-0
       - name: Create and present a native window under Xvfb
         run: xvfb-run -a cargo test -p rih-desktop native_window_smoke_presents_a_frame_and_exits_cleanly -- --ignored --nocapture
