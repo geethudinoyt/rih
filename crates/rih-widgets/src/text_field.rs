@@ -30,6 +30,7 @@ pub struct TextField {
     pub focused: bool,
     cursor: usize,
     selection_anchor: Option<usize>,
+    drag_pointer: Option<u64>,
     horizontal_scroll: usize,
     on_change: Option<ChangeHandler>,
 }
@@ -55,6 +56,7 @@ impl TextField {
             focused: false,
             cursor,
             selection_anchor: None,
+            drag_pointer: None,
             horizontal_scroll: 0,
             on_change: None,
         }
@@ -84,6 +86,7 @@ impl TextField {
         self.value = value;
         self.cursor = self.value.len();
         self.selection_anchor = None;
+        self.drag_pointer = None;
         self.ensure_cursor_visible(self.configured_visible_chars());
         self.notify_change();
         true
@@ -242,6 +245,15 @@ impl TextField {
         true
     }
 
+    fn cursor_at(&self, bounds: Rect, position: Point) -> usize {
+        let clicked_chars =
+            ((position.x - bounds.origin.x - LEFT_INSET).max(0.0) / TEXT_ADVANCE).round() as usize;
+        char_to_byte(
+            &self.value,
+            self.horizontal_scroll.saturating_add(clicked_chars),
+        )
+    }
+
     fn visible_chars(bounds: Rect) -> usize {
         ((bounds.size.width - LEFT_INSET * 2.0).max(TEXT_ADVANCE) / TEXT_ADVANCE).floor() as usize
     }
@@ -355,13 +367,39 @@ impl Widget for TextField {
                 if pointer.button == Some(PointerButton::Primary)
                     && bounds.contains(pointer.position) =>
             {
-                let clicked_chars = ((pointer.position.x - bounds.origin.x - LEFT_INSET).max(0.0)
-                    / TEXT_ADVANCE)
-                    .round() as usize;
-                let target_chars = self.horizontal_scroll.saturating_add(clicked_chars);
-                self.cursor = char_to_byte(&self.value, target_chars);
-                self.selection_anchor = None;
+                let target = self.cursor_at(bounds, pointer.position);
+                if pointer.modifiers.shift {
+                    self.selection_anchor.get_or_insert(self.cursor);
+                } else {
+                    self.selection_anchor = Some(target);
+                }
+                self.cursor = target;
+                self.drag_pointer = Some(pointer.id);
                 self.ensure_cursor_visible(Self::visible_chars(bounds));
+                true
+            }
+            Event::PointerMove(pointer) if self.drag_pointer == Some(pointer.id) => {
+                self.cursor = self.cursor_at(bounds, pointer.position);
+                self.ensure_cursor_visible(Self::visible_chars(bounds));
+                true
+            }
+            Event::PointerUp(pointer)
+                if pointer.button == Some(PointerButton::Primary)
+                    && self.drag_pointer == Some(pointer.id) =>
+            {
+                self.cursor = self.cursor_at(bounds, pointer.position);
+                self.drag_pointer = None;
+                if self.selection().is_none() {
+                    self.selection_anchor = None;
+                }
+                self.ensure_cursor_visible(Self::visible_chars(bounds));
+                true
+            }
+            Event::PointerCancel(pointer) if self.drag_pointer == Some(pointer.id) => {
+                self.drag_pointer = None;
+                if self.selection().is_none() {
+                    self.selection_anchor = None;
+                }
                 true
             }
             Event::TextInput(text) if self.focused => {
@@ -370,6 +408,7 @@ impl Widget for TextField {
             Event::Key(key) if self.focused => self.handle_key(key, Self::visible_chars(bounds)),
             Event::FocusChanged(false) => {
                 self.selection_anchor = None;
+                self.drag_pointer = None;
                 false
             }
             _ => false,
@@ -384,6 +423,7 @@ impl Widget for TextField {
         self.focused = focused;
         if !focused {
             self.selection_anchor = None;
+            self.drag_pointer = None;
         }
     }
 

@@ -516,6 +516,36 @@ mod tests {
     }
 
     #[test]
+    fn text_field_mouse_drag_selects_text_for_replacement() {
+        let root = Container::new("root").with_child(TextField::new("editor", "abcd"));
+        let mut app = UiApp::new(root);
+        app.render_frame(Size::new(300.0, 60.0));
+        let pointer = |x, button| PointerEvent {
+            id: 42,
+            kind: PointerKind::Mouse,
+            position: Point::new(x, 15.0),
+            button,
+            modifiers: Modifiers::default(),
+        };
+
+        assert!(app.dispatch_event(&Event::PointerDown(pointer(
+            16.0,
+            Some(PointerButton::Primary),
+        ))));
+        assert!(app.dispatch_event(&Event::PointerMove(pointer(28.0, None))));
+        assert!(app.dispatch_event(&Event::PointerUp(pointer(
+            28.0,
+            Some(PointerButton::Primary),
+        ))));
+        assert!(app.dispatch_event(&Event::TextInput("X".into())));
+        let edited = app.render_frame(Size::new(300.0, 60.0));
+        assert_eq!(
+            edited.semantic_root.children[0].value.as_deref(),
+            Some("aXd")
+        );
+    }
+
+    #[test]
     fn overlapping_pointer_events_only_reach_the_topmost_child() {
         let first_clicked = Signal::new(false);
         let second_clicked = Signal::new(false);

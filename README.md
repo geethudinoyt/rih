@@ -50,7 +50,7 @@ Not implemented yet: GPU acceleration, platform accessibility bridges, advanced 
 
 ## Native desktop preview
 
-The optional-at-the-framework-boundary `rih-desktop` crate provides a Winit window/event loop and presents RIH's software-rendered framebuffer with Softbuffer. It translates mouse, touch, wheel, keyboard, modifiers, focus, resize, and IME commit events into `rih-core::Event`; UI coordinates are DPI-independent, with the display list scaled at presentation. The starter `TextField` supports single-line text entry, Unicode-scalar-safe deletion/navigation, selection replacement, and semantic value updates. Try the runnable example with `cargo run -p rih-desktop --example basic`. Native windows are not opened by headless tests; CI compiles the backend and tests its event/key mapping helpers.
+The optional-at-the-framework-boundary `rih-desktop` crate provides a Winit window/event loop and presents RIH's software-rendered framebuffer with Softbuffer. It translates mouse, touch, wheel, keyboard, modifiers, focus, resize, and IME commit events into `rih-core::Event`; UI coordinates are DPI-independent, with the display list scaled at presentation. The starter `TextField` supports single-line text entry, Unicode-scalar-safe deletion/navigation, mouse-drag selection and replacement, and semantic value updates. Try the runnable example with `cargo run -p rih-desktop --example basic`. Native windows are not opened by headless tests; CI compiles the backend and tests its event/key mapping helpers.
 
 ## Development checks
 
