@@ -92,6 +92,11 @@ impl WebSurface {
         if canvas.height() != self.framebuffer.height {
             canvas.set_height(self.framebuffer.height);
         }
+        // The Canvas 2D ImageData constructor rejects zero-sized images; the resized canvas is
+        // already empty, so there is nothing to upload in this case.
+        if self.framebuffer.width == 0 || self.framebuffer.height == 0 {
+            return Ok(());
+        }
 
         let image = ImageData::new_with_u8_clamped_array_and_sh(
             Clamped(self.framebuffer.pixels.as_slice()),
