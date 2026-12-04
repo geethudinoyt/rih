@@ -13,3 +13,6 @@ rih-render.workspace = true
 rih-widgets.workspace = true
 softbuffer = "0.4"
 winit = "0.30"
+
+[dev-dependencies]
+rih-layout.workspace = true

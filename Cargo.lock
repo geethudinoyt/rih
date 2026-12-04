@@ -1313,6 +1313,7 @@ name = "rih-desktop"
 version = "0.1.0"
 dependencies = [
  "rih-core",
+ "rih-layout",
  "rih-render",
  "rih-widgets",
  "softbuffer",

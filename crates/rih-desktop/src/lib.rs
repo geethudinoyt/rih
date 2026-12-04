@@ -16,7 +16,7 @@ use rih_render::{DisplayList, DrawCommand, Framebuffer, Rasterizer, Transform2D}
 use rih_widgets::UiApp;
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -76,7 +76,11 @@ pub fn run(app: UiApp, options: DesktopOptions) -> Result<(), DesktopError> {
     }
 }
 
-struct DesktopUserEvent;
+struct DesktopUserEvent {
+    resize_to: Option<(u32, u32)>,
+    exit_after_frame: bool,
+    force_exit: bool,
+}
 
 struct DesktopRunner {
     app: UiApp,
@@ -87,6 +91,8 @@ struct DesktopRunner {
     rasterizer: Rasterizer,
     framebuffer: Option<Framebuffer>,
     surface_size: Option<(u32, u32)>,
+    pending_resize: Option<(u32, u32)>,
+    exit_after_size: Option<(u32, u32)>,
     exit_after_frame: bool,
     modifiers: ModifiersState,
     ime_composing: bool,
@@ -105,6 +111,8 @@ impl DesktopRunner {
             rasterizer: Rasterizer::new(),
             framebuffer: None,
             surface_size: None,
+            pending_resize: None,
+            exit_after_size: None,
             exit_after_frame: false,
             modifiers: ModifiersState::empty(),
             ime_composing: false,
@@ -130,6 +138,9 @@ impl DesktopRunner {
         self.window = Some(Arc::clone(&window));
         self.context = Some(context);
         self.surface = Some(surface);
+        if let Some((width, height)) = self.pending_resize.take() {
+            let _ = window.request_inner_size(PhysicalSize::new(width, height));
+        }
         window.request_redraw();
         Ok(())
     }
@@ -229,7 +240,11 @@ impl DesktopRunner {
                 event_loop,
                 format!("failed to present desktop frame: {error}"),
             );
-        } else if self.exit_after_frame {
+        } else if self.exit_after_frame
+            && self
+                .exit_after_size
+                .is_none_or(|expected_size| self.surface_size == Some(expected_size))
+        {
             event_loop.exit();
         }
     }
@@ -271,9 +286,25 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
         }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: DesktopUserEvent) {
-        self.exit_after_frame = true;
-        if self.framebuffer.is_some() {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: DesktopUserEvent) {
+        if event.force_exit {
+            event_loop.exit();
+            return;
+        }
+        if let Some((width, height)) = event.resize_to {
+            self.exit_after_size = Some((width, height));
+            if let Some(window) = &self.window {
+                let _ = window.request_inner_size(PhysicalSize::new(width, height));
+            } else {
+                self.pending_resize = Some((width, height));
+            }
+        }
+        self.exit_after_frame |= event.exit_after_frame;
+        if self.exit_after_frame
+            && self
+                .exit_after_size
+                .is_none_or(|expected_size| self.surface_size == Some(expected_size))
+        {
             event_loop.exit();
         } else if let Some(window) = &self.window {
             window.request_redraw();
@@ -474,13 +505,47 @@ fn finite_scale(scale: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
-    use rih_widgets::Container;
+    use rih_core::{Rect, Size};
+    use rih_layout::LayoutStyle;
+    use rih_render::{DisplayList, SemanticNode, SemanticRole};
+    use rih_widgets::{Container, Widget};
+
+    struct ResizeProbe {
+        observed_sizes: Arc<Mutex<Vec<Size>>>,
+    }
+
+    impl Widget for ResizeProbe {
+        fn id(&self) -> &str {
+            "resize-probe"
+        }
+
+        fn layout_style(&self) -> LayoutStyle {
+            LayoutStyle::default()
+        }
+
+        fn paint(&self, _bounds: Rect, _list: &mut DisplayList) {}
+
+        fn on_event(&mut self, event: &Event, _bounds: Rect) -> bool {
+            if let Event::Resized(size) = event {
+                self.observed_sizes.lock().unwrap().push(*size);
+                true
+            } else {
+                false
+            }
+        }
+
+        fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
+            SemanticNode::new(self.id(), SemanticRole::Container, bounds)
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires an X11 display; CI executes this under Xvfb"]
-    fn native_window_smoke_presents_a_frame_and_exits_cleanly() {
+    fn native_window_smoke_resizes_presents_and_exits_cleanly() {
         use std::time::Duration;
         use winit::platform::x11::EventLoopBuilderExtX11;
 
@@ -490,22 +555,44 @@ mod tests {
             .build()
             .expect("Xvfb should provide an X11 event loop");
         let proxy = event_loop.create_proxy();
+        let observed_sizes = Arc::new(Mutex::new(Vec::new()));
+        let root = Container::new("smoke-root")
+            .with_background(Color::from_hex(0x123456))
+            .with_child(ResizeProbe {
+                observed_sizes: Arc::clone(&observed_sizes),
+            });
         let mut runner = DesktopRunner::new(
-            UiApp::new(Container::new("smoke-root").with_background(Color::from_hex(0x123456))),
+            UiApp::new(root),
             DesktopOptions {
                 title: "RIH native smoke test".to_string(),
                 width: 320,
                 height: 200,
             },
         );
+        let (finished_sender, finished_receiver) = std::sync::mpsc::channel();
         let exit_thread = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
-            let _ = proxy.send_event(DesktopUserEvent);
+            let _ = proxy.send_event(DesktopUserEvent {
+                resize_to: Some((480, 300)),
+                exit_after_frame: true,
+                force_exit: false,
+            });
+            if finished_receiver
+                .recv_timeout(Duration::from_secs(5))
+                .is_err()
+            {
+                let _ = proxy.send_event(DesktopUserEvent {
+                    resize_to: None,
+                    exit_after_frame: false,
+                    force_exit: true,
+                });
+            }
         });
 
         event_loop
             .run_app(&mut runner)
             .expect("native event loop should exit cleanly");
+        let _ = finished_sender.send(());
         exit_thread
             .join()
             .expect("smoke-test exit thread should finish");
@@ -515,16 +602,24 @@ mod tests {
             "desktop runner reported a failure"
         );
         assert!(runner.window.is_some(), "native window was not created");
-        assert!(
-            runner
-                .framebuffer
-                .as_ref()
-                .is_some_and(|framebuffer| framebuffer.width > 0 && framebuffer.height > 0),
-            "native window never presented a framebuffer"
+        let framebuffer = runner
+            .framebuffer
+            .as_ref()
+            .expect("native window never presented a framebuffer");
+        assert_eq!((framebuffer.width, framebuffer.height), (480, 300));
+        assert_eq!(
+            framebuffer.pixel(240, 150),
+            Color::from_hex(0x123456).to_rgba8(),
+            "presented framebuffer did not contain the RIH scene background"
         );
+        assert_eq!(runner.surface_size, Some((480, 300)));
         assert!(
-            runner.surface_size.is_some(),
-            "Softbuffer surface was not resized"
+            observed_sizes
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|size| (size.width - 480.0).abs() < 0.1 && (size.height - 300.0).abs() < 0.1),
+            "resized window dimensions were not dispatched to the widget tree"
         );
     }
 
