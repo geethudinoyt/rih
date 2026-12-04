@@ -435,8 +435,7 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
                 let (delta_x, delta_y) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (x, y),
                     MouseScrollDelta::PixelDelta(position) => {
-                        let scale = finite_scale(window.scale_factor());
-                        ((position.x / scale) as f32, (position.y / scale) as f32)
+                        physical_to_logical_scroll_delta(position, window.scale_factor())
                     }
                 };
                 self.handle_input(Event::Scroll { delta_x, delta_y });
@@ -550,6 +549,11 @@ fn logical_key_name(key: &Key) -> String {
 fn physical_to_logical_position(position: PhysicalPosition<f64>, scale: f64) -> Point {
     let scale = finite_scale(scale);
     Point::new((position.x / scale) as f32, (position.y / scale) as f32)
+}
+
+fn physical_to_logical_scroll_delta(delta: PhysicalPosition<f64>, scale: f64) -> (f32, f32) {
+    let scale = finite_scale(scale);
+    ((delta.x / scale) as f32, (delta.y / scale) as f32)
 }
 
 fn physical_to_logical_size(width: u32, height: u32, scale: f64) -> Option<Size> {
@@ -956,6 +960,23 @@ mod tests {
             "a monitor scale transition should keep the logical viewport stable"
         );
         assert_eq!(runner.last_resize_event, Some(Size::new(800.0, 600.0)));
+    }
+
+    #[test]
+    fn physical_pixel_scroll_deltas_convert_to_logical_units() {
+        let physical_delta = PhysicalPosition::new(150.0, -75.0);
+        assert_eq!(
+            physical_to_logical_scroll_delta(physical_delta, 1.0),
+            (150.0, -75.0)
+        );
+        assert_eq!(
+            physical_to_logical_scroll_delta(physical_delta, 1.5),
+            (100.0, -50.0)
+        );
+        assert_eq!(
+            physical_to_logical_scroll_delta(physical_delta, 0.0),
+            (150.0, -75.0)
+        );
     }
 
     #[test]
