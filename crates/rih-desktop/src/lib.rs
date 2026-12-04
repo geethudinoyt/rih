@@ -533,7 +533,7 @@ mod tests {
         observed_sizes: Arc<Mutex<Vec<Size>>>,
     }
 
-    fn type_native_text(window_title: &str, text: &str) -> Result<(), String> {
+    fn drive_native_input(window_title: &str, text: &str) -> Result<(), String> {
         use std::process::Command;
         use std::time::Duration;
 
@@ -578,6 +578,20 @@ mod tests {
                 return Err("xdotool failed to send keyboard input".to_string());
             }
         }
+        let move_pointer = Command::new("xdotool")
+            .args(["mousemove", "--sync", "--window", &window_id, "260", "20"])
+            .status()
+            .map_err(|error| format!("could not move the native pointer: {error}"))?;
+        if !move_pointer.success() {
+            return Err("xdotool failed to move the native pointer".to_string());
+        }
+        let click = Command::new("xdotool")
+            .args(["click", "1"])
+            .status()
+            .map_err(|error| format!("could not click the native window: {error}"))?;
+        if !click.success() {
+            return Err("xdotool failed to click the native window".to_string());
+        }
         std::thread::sleep(Duration::from_millis(100));
         Ok(())
     }
@@ -610,7 +624,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires an X11 display; CI executes this under Xvfb"]
-    fn native_window_smoke_handles_keyboard_resize_and_presents() {
+    fn native_window_smoke_exercises_keyboard_pointer_resize_and_presents() {
+        use rih_widgets::Button;
         use std::time::Duration;
         use winit::platform::x11::EventLoopBuilderExtX11;
 
@@ -623,10 +638,15 @@ mod tests {
         let observed_sizes = Arc::new(Mutex::new(Vec::new()));
         let input_value = Arc::new(Mutex::new(String::new()));
         let input_value_for_callback = Arc::clone(&input_value);
+        let button_clicked = Arc::new(Mutex::new(false));
+        let button_clicked_for_callback = Arc::clone(&button_clicked);
         let root = Container::new("smoke-root")
             .with_background(Color::from_hex(0x123456))
             .with_child(TextField::new("input", "").on_change(move |value| {
                 *input_value_for_callback.lock().unwrap() = value.to_string();
+            }))
+            .with_child(Button::new("action", "Click").on_click(move || {
+                *button_clicked_for_callback.lock().unwrap() = true;
             }))
             .with_child(ResizeProbe {
                 observed_sizes: Arc::clone(&observed_sizes),
@@ -642,7 +662,7 @@ mod tests {
         let (finished_sender, finished_receiver) = std::sync::mpsc::channel();
         let (input_result_sender, input_result_receiver) = std::sync::mpsc::channel();
         let exit_thread = std::thread::spawn(move || {
-            let input_result = type_native_text("RIH native smoke test", "x");
+            let input_result = drive_native_input("RIH native smoke test", "x");
             let _ = input_result_sender.send(input_result);
             let _ = proxy.send_event(DesktopUserEvent {
                 resize_to: Some((480, 300)),
@@ -673,6 +693,10 @@ mod tests {
             .expect("keyboard driver did not report its result")
             .expect("xdotool should deliver keyboard input to the native window");
         assert_eq!(*input_value.lock().unwrap(), "x");
+        assert!(
+            *button_clicked.lock().unwrap(),
+            "native pointer click did not activate the Button"
+        );
 
         assert!(
             runner.failure.is_none(),
