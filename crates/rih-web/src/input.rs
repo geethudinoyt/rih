@@ -162,6 +162,26 @@ pub fn map_keyboard_event(key: String, pressed: bool, repeat: bool, modifiers: M
     })
 }
 
+/// Maps a committed browser input event, suppressing provisional IME updates.
+pub fn map_text_input(data: Option<String>, is_composing: bool) -> Option<Event> {
+    if is_composing {
+        return None;
+    }
+    data.map(Event::TextInput)
+}
+
+/// Maps a browser composition phase into the core preedit event.
+///
+/// Commit text is delivered separately by the corresponding non-composing `input` event.
+pub fn map_composition_event(event_type: &str, data: Option<String>) -> Option<Event> {
+    match event_type {
+        "compositionstart" => Some(Event::ImePreedit(String::new())),
+        "compositionupdate" => Some(Event::ImePreedit(data.unwrap_or_default())),
+        "compositionend" => Some(Event::ImePreedit(String::new())),
+        _ => None,
+    }
+}
+
 /// Converts DOM modifier flags to the common event representation.
 pub fn map_modifiers(shift: bool, ctrl: bool, alt: bool, meta: bool) -> Modifiers {
     Modifiers {
@@ -238,6 +258,21 @@ pub fn keyboard_event_to_rih(event: &web_sys::KeyboardEvent) -> Option<Event> {
             event.meta_key(),
         ),
     ))
+}
+
+/// Converts a browser `input` event into committed text, ignoring ongoing composition.
+#[cfg(target_arch = "wasm32")]
+pub fn text_input_event_to_rih(event: &web_sys::InputEvent) -> Option<Event> {
+    map_text_input(event.data(), event.is_composing())
+}
+
+/// Converts a browser composition event into the current preedit state.
+#[cfg(target_arch = "wasm32")]
+pub fn composition_event_to_rih(event: &web_sys::CompositionEvent) -> Option<Event> {
+    use wasm_bindgen::JsCast;
+
+    let event_base: &web_sys::Event = event.unchecked_ref();
+    map_composition_event(&event_base.type_(), event.data())
 }
 
 /// Maps a browser focus event name to the core focus state event.
@@ -373,6 +408,86 @@ impl Drop for CanvasInputListeners {
     }
 }
 
+/// Owns browser text-input and IME composition listeners on a textarea.
+///
+/// The embedding application is responsible for focusing and synchronizing the textarea's value,
+/// selection, and caret with the active RIH text widget.
+#[cfg(target_arch = "wasm32")]
+pub struct TextInputListeners {
+    target: web_sys::EventTarget,
+    handlers: Vec<DomListener>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl TextInputListeners {
+    /// Installs committed-input and composition listeners on the supplied textarea.
+    pub fn attach<F>(
+        textarea: &web_sys::HtmlTextAreaElement,
+        on_event: F,
+    ) -> Result<Self, wasm_bindgen::JsValue>
+    where
+        F: FnMut(Event) + 'static,
+    {
+        use std::{cell::RefCell, rc::Rc};
+        use wasm_bindgen::{closure::Closure, JsCast};
+
+        let target: web_sys::EventTarget = textarea.clone().unchecked_into();
+        let on_event: EventCallback = Rc::new(RefCell::new(Box::new(on_event)));
+        let event_names = [
+            "input",
+            "compositionstart",
+            "compositionupdate",
+            "compositionend",
+        ];
+        let mut handlers: Vec<DomListener> = Vec::with_capacity(event_names.len());
+
+        for event_name in event_names {
+            let callback = Rc::clone(&on_event);
+            let closure =
+                Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+                    let translated = match event_name {
+                        "input" => event
+                            .dyn_ref::<web_sys::InputEvent>()
+                            .and_then(text_input_event_to_rih),
+                        "compositionstart" | "compositionupdate" | "compositionend" => event
+                            .dyn_ref::<web_sys::CompositionEvent>()
+                            .and_then(composition_event_to_rih),
+                        _ => None,
+                    };
+                    if let Some(translated) = translated {
+                        (callback.borrow_mut())(translated);
+                    }
+                });
+            if let Err(error) = target
+                .add_event_listener_with_callback(event_name, closure.as_ref().unchecked_ref())
+            {
+                for (registered_name, registered) in &handlers {
+                    let _ = target.remove_event_listener_with_callback(
+                        registered_name,
+                        registered.as_ref().unchecked_ref(),
+                    );
+                }
+                return Err(error);
+            }
+            handlers.push((event_name, closure));
+        }
+        Ok(Self { target, handlers })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for TextInputListeners {
+    fn drop(&mut self) {
+        use wasm_bindgen::JsCast;
+
+        for (event_name, handler) in &self.handlers {
+            let _ = self
+                .target
+                .remove_event_listener_with_callback(event_name, handler.as_ref().unchecked_ref());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -496,6 +611,33 @@ mod tests {
                 kind: PointerKind::Mouse
             })
         );
+    }
+
+    #[test]
+    fn maps_committed_text_and_suppresses_composition_input_duplicates() {
+        assert_eq!(
+            map_text_input(Some("hello".to_owned()), false),
+            Some(Event::TextInput("hello".to_owned()))
+        );
+        assert_eq!(map_text_input(Some("仮".to_owned()), true), None);
+        assert_eq!(map_text_input(None, false), None);
+    }
+
+    #[test]
+    fn maps_composition_preedit_updates_and_clears_on_end() {
+        assert_eq!(
+            map_composition_event("compositionupdate", Some("にほん".to_owned())),
+            Some(Event::ImePreedit("にほん".to_owned()))
+        );
+        assert_eq!(
+            map_composition_event("compositionend", Some("日本".to_owned())),
+            Some(Event::ImePreedit(String::new()))
+        );
+        assert_eq!(
+            map_composition_event("compositionstart", None),
+            Some(Event::ImePreedit(String::new()))
+        );
+        assert_eq!(map_composition_event("input", Some("x".to_owned())), None);
     }
 
     #[test]
