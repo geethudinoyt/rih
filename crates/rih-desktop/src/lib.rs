@@ -482,8 +482,11 @@ mod tests {
     #[ignore = "requires an X11 display; CI executes this under Xvfb"]
     fn native_window_smoke_presents_a_frame_and_exits_cleanly() {
         use std::time::Duration;
+        use winit::platform::x11::EventLoopBuilderExtX11;
 
-        let event_loop = EventLoop::<DesktopUserEvent>::with_user_event()
+        let mut builder = EventLoop::<DesktopUserEvent>::with_user_event();
+        builder.with_any_thread(true).with_x11();
+        let event_loop = builder
             .build()
             .expect("Xvfb should provide an X11 event loop");
         let proxy = event_loop.create_proxy();

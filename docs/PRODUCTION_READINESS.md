@@ -9,14 +9,14 @@ The repository's stated direction is a Rust UI framework for desktop (Windows, m
 | Area | Current repository state | Production status |
 | --- | --- | --- |
 | Core, layout, software renderer, widget runtime | Foundational prototypes with unit tests and pixel-level renderer tests | Not yet proven as a stable public toolkit |
-| Native desktop | Initial Winit event loop and Softbuffer software-presentation adapter | Helper tests plus a new Linux/Xvfb native-window smoke job; first remote run is pending, and a supported-OS matrix is still needed |
+| Native desktop | Initial Winit event loop and Softbuffer software-presentation adapter | Helper tests plus a Linux/Xvfb native-window smoke job; its first run exposed a test-thread constraint, now fixed in the test setup, and rerun is pending; a supported-OS matrix is still needed |
 | Text shaping | Backend-neutral contract, validation, optional Cosmic Text provider, and rasterized glyph masks | Text editing, IME composition UI, and shaped caret/selection integration are incomplete |
 | Accessibility | Internal semantic tree and a small set of operable semantic actions | No platform accessibility bridges or screen-reader acceptance tests |
 | WebAssembly | `rih-web` stub | Not implemented |
 | Android and iOS | No native mobile backend | Not implemented |
 | Studio | Schema/designer prototype | Interactive editor and live preview are not implemented |
 
-The current desktop adapter is not evidence of support for every desktop operating system or compositor. This development environment has no display server, so the native window has not been smoke-tested locally. CI now contains a Linux/Xvfb smoke test that creates a Winit window, renders and presents a framebuffer through Softbuffer, and shuts the event loop down; its first remote run must pass before counting this gate as verified. Other desktop OSes and compositors remain unverified.
+The current desktop adapter is not evidence of support for every desktop operating system or compositor. This development environment has no display server, so the native window has not been smoke-tested locally. CI contains a Linux/Xvfb smoke test that creates a Winit window, renders and presents a framebuffer through Softbuffer, and shuts the event loop down. Its first run failed before window creation because Rust's test harness runs the test on a worker thread while Winit requires the Linux event loop on the main thread by default. The test now opts into X11's `with_any_thread(true)` extension only for this isolated Xvfb test; production event-loop behavior remains unchanged. The corrected CI rerun must pass before counting this gate as verified. Other desktop OSes and compositors remain unverified.
 
 ## Release acceptance criteria
 
@@ -76,5 +76,5 @@ This sequence is a recommendation for reducing risk, not a change to the reposit
 
 ## Progress log
 
-- **2026-12-04 — Native desktop smoke-test gate:** Added an ignored Linux-only smoke test that starts a Winit window, verifies a framebuffer was rendered and presented through Softbuffer, and exits cleanly. Added a dedicated GitHub Actions job to run it under Xvfb. Local execution is not possible without a display server; the CI result is still pending, so this is **implemented, not yet verified**. The test does not claim input, DPI, accessibility, other operating systems, or compositor coverage.
-- **Next:** Verify the first Xvfb run, fix any environment/runtime failures, then extend native tests to resize/focus/input and add a separately tracked OS matrix. Do not mark desktop production-supported until the documented support matrix has passed.
+- **2026-12-04 — Native desktop smoke-test gate:** Added an ignored Linux-only smoke test that starts a Winit window, verifies a framebuffer was rendered and presented through Softbuffer, and exits cleanly. Added a dedicated GitHub Actions job to run it under Xvfb. The first CI run failed before window creation because the Rust test harness runs tests off the main thread; the test-only X11 `with_any_thread(true)` setup now addresses that Winit constraint without changing production defaults. Local execution is not possible without a display server; the corrected CI rerun is pending, so this is **implemented, not yet verified**. The test does not claim input, DPI, accessibility, other operating systems, or compositor coverage.
+- **Next:** Verify the corrected Xvfb run, fix any remaining environment/runtime failures, then extend native tests to resize/focus/input and add a separately tracked OS matrix. Do not mark desktop production-supported until the documented support matrix has passed.
