@@ -29,6 +29,7 @@ name = "rih-render"
 version = "0.1.0"
 dependencies = [
  "rih-core",
+ "rih-text",
 ]
 
 [[package]]
@@ -62,4 +63,5 @@ dependencies = [
  "rih-core",
  "rih-layout",
  "rih-render",
+ "rih-text",
 ]

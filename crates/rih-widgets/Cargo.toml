@@ -11,3 +11,4 @@ description = "Batteries-included standard widget library for RIH"
 rih-core.workspace = true
 rih-layout.workspace = true
 rih-render.workspace = true
+rih-text.workspace = true

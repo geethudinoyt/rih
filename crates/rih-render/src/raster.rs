@@ -5,6 +5,7 @@
 //! bitmap fallback; platform backends can provide shaped text using native facilities.
 
 use rih_core::{Color, Point, Rect};
+use rih_text::TextLayout;
 
 use crate::{
     BackdropFilter, BorderRadius, BoxShadow, Brush, DisplayList, DrawCommand, LinearGradient, Path,
@@ -334,6 +335,28 @@ fn rasterize_with_regions(
                     active_clip,
                 );
             }
+            DrawCommand::DrawTextLayout {
+                origin,
+                text,
+                layout,
+                color,
+                fallback_font_size,
+            } => {
+                if should_skip_layer_paint(&layers) {
+                    continue;
+                }
+                let mut target = active_target(&mut layers, fb, scratch);
+                draw_text_layout(
+                    &mut target,
+                    *origin,
+                    text,
+                    layout,
+                    *color,
+                    *fallback_font_size,
+                    transform,
+                    active_clip,
+                );
+            }
             DrawCommand::PushClip { rect, radius } => {
                 let next = active_clip.push(*rect, *radius, transform);
                 clip_stack.push(next);
@@ -598,7 +621,8 @@ fn analyze_layer_regions(
             DrawCommand::FillRect { .. }
             | DrawCommand::FillPath { .. }
             | DrawCommand::StrokePath { .. }
-            | DrawCommand::DrawText { .. } => {
+            | DrawCommand::DrawText { .. }
+            | DrawCommand::DrawTextLayout { .. } => {
                 if layer_stack.is_empty() || layer_stack.iter().any(|(_, opacity)| *opacity <= 0.0)
                 {
                     continue;
@@ -710,6 +734,38 @@ fn command_layer_bounds(
         } => {
             include(
                 text_local_bounds(*origin, text, *font_size, clip.bounds)
+                    .and_then(|bounds| transform_rect_bounds(bounds, transform))
+                    .and_then(|bounds| pixel_bounds_for_rect(bounds, clip.bounds, viewport)),
+            );
+        }
+        DrawCommand::DrawTextLayout {
+            origin,
+            text,
+            layout,
+            fallback_font_size,
+            ..
+        } => {
+            let layout_bounds = if layout.validate_for(text).is_ok()
+                && (!layout.lines.is_empty() || text.is_empty())
+            {
+                Some(Rect::new(
+                    origin.x,
+                    origin.y,
+                    layout.size.width,
+                    layout.size.height,
+                ))
+            } else {
+                None
+            };
+            let fallback_bounds =
+                text_local_bounds(*origin, text, *fallback_font_size, clip.bounds);
+            let bounds = match (layout_bounds, fallback_bounds) {
+                (Some(layout), Some(fallback)) => Some(union_rect(layout, fallback)),
+                (Some(layout), None) => Some(layout),
+                (None, fallback) => fallback,
+            };
+            include(
+                bounds
                     .and_then(|bounds| transform_rect_bounds(bounds, transform))
                     .and_then(|bounds| pixel_bounds_for_rect(bounds, clip.bounds, viewport)),
             );
@@ -2201,6 +2257,61 @@ fn draw_text(
     }
 }
 
+/// Renders a shaped layout using the deterministic 5×7 source-text fallback.
+///
+/// This consumes the provider's logical line ranges and baselines, but intentionally does not
+/// pretend the fallback bitmap font can render arbitrary backend glyph IDs. A renderer with a
+/// font backend can consume the positioned glyph runs directly from the same display-list command.
+fn draw_text_layout(
+    fb: &mut RasterTarget<'_>,
+    origin: Point,
+    source: &str,
+    layout: &TextLayout,
+    color: Color,
+    fallback_font_size: f32,
+    transform: Transform2D,
+    clip: &ClipState,
+) {
+    if layout.validate_for(source).is_err() || (layout.lines.is_empty() && !source.is_empty()) {
+        draw_text(
+            fb,
+            origin,
+            source,
+            color,
+            fallback_font_size,
+            transform,
+            clip,
+        );
+        return;
+    }
+
+    for line in &layout.lines {
+        let Some(line_source) = source.get(line.source_range.clone()) else {
+            draw_text(
+                fb,
+                origin,
+                source,
+                color,
+                fallback_font_size,
+                transform,
+                clip,
+            );
+            return;
+        };
+        let line_text = line_source.trim_end_matches(['\r', '\n']);
+        let top = origin.y + line.baseline - layout.metrics.ascent;
+        draw_text(
+            fb,
+            Point::new(origin.x, top),
+            line_text,
+            color,
+            fallback_font_size,
+            transform,
+            clip,
+        );
+    }
+}
+
 /// Compact 5x7 fallback font. Lowercase Latin letters use their uppercase glyph;
 /// unsupported characters map to a question mark. Bits are ordered left-to-right.
 fn glyph_rows(character: char) -> [u8; 7] {
@@ -2496,6 +2607,7 @@ fn sample_stops(stops: &[crate::GradientStop], t: f32) -> Color {
 mod tests {
     use super::*;
     use crate::{GradientStop, PathBuilder};
+    use rih_text::{FontMetrics, TextLine};
 
     fn blend_pixel_reference(pixels: &mut [u8], idx: usize, src: Color) {
         if !src.a.is_finite() || src.a <= 0.0 {
@@ -3704,6 +3816,98 @@ mod tests {
         let contours = flatten_path(&path);
         assert!(contours[0].points.len() > 10);
         assert!(contours_bounds(&contours).is_some());
+    }
+
+    #[test]
+    fn shaped_text_uses_layout_lines_with_deterministic_fallback_pixels() {
+        let source = "A\nB";
+        let layout = TextLayout {
+            size: rih_core::Size::new(6.0, 18.0),
+            metrics: FontMetrics {
+                ascent: 7.0,
+                descent: 2.0,
+                line_gap: 0.0,
+            },
+            lines: vec![
+                TextLine {
+                    source_range: 0..2,
+                    baseline: 7.0,
+                    advance: 6.0,
+                    runs: Vec::new(),
+                },
+                TextLine {
+                    source_range: 2..3,
+                    baseline: 16.0,
+                    advance: 6.0,
+                    runs: Vec::new(),
+                },
+            ],
+        };
+
+        let mut shaped_fb = Framebuffer::new(24, 24);
+        let mut fallback_fb = Framebuffer::new(24, 24);
+        let mut shaped_list = DisplayList::new();
+        shaped_list.push(DrawCommand::DrawTextLayout {
+            origin: Point::new(2.0, 3.0),
+            text: source.to_string(),
+            layout,
+            color: Color::WHITE,
+            fallback_font_size: 7.0,
+        });
+        let mut fallback_list = DisplayList::new();
+        fallback_list.push(DrawCommand::DrawText {
+            origin: Point::new(2.0, 3.0),
+            text: source.to_string(),
+            color: Color::WHITE,
+            font_size: 7.0,
+        });
+
+        rasterize(&shaped_list, &mut shaped_fb);
+        rasterize(&fallback_list, &mut fallback_fb);
+
+        assert_eq!(shaped_fb.pixels, fallback_fb.pixels);
+    }
+
+    #[test]
+    fn malformed_shaped_text_falls_back_to_legacy_draw_text() {
+        let source = "A";
+        let malformed_layout = TextLayout {
+            size: rih_core::Size::new(5.0, 7.0),
+            metrics: FontMetrics {
+                ascent: 7.0,
+                descent: 0.0,
+                line_gap: 0.0,
+            },
+            lines: vec![TextLine {
+                source_range: 0..2,
+                baseline: 7.0,
+                advance: 5.0,
+                runs: Vec::new(),
+            }],
+        };
+
+        let mut shaped_fb = Framebuffer::new(12, 12);
+        let mut fallback_fb = Framebuffer::new(12, 12);
+        let mut shaped_list = DisplayList::new();
+        shaped_list.push(DrawCommand::DrawTextLayout {
+            origin: Point::new(1.0, 1.0),
+            text: source.to_string(),
+            layout: malformed_layout,
+            color: Color::WHITE,
+            fallback_font_size: 7.0,
+        });
+        let mut fallback_list = DisplayList::new();
+        fallback_list.push(DrawCommand::DrawText {
+            origin: Point::new(1.0, 1.0),
+            text: source.to_string(),
+            color: Color::WHITE,
+            font_size: 7.0,
+        });
+
+        rasterize(&shaped_list, &mut shaped_fb);
+        rasterize(&fallback_list, &mut fallback_fb);
+
+        assert_eq!(shaped_fb.pixels, fallback_fb.pixels);
     }
 
     #[test]

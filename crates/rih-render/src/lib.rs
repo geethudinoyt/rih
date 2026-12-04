@@ -15,6 +15,7 @@ pub use style::{
 };
 
 use rih_core::{Color, Point, Rect};
+use rih_text::TextLayout;
 
 /// A single 2D drawing command.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +42,15 @@ pub enum DrawCommand {
         text: String,
         color: Color,
         font_size: f32,
+    },
+    /// Text plus a backend-neutral shaped layout. Software rendering uses `text` as a
+    /// deterministic glyph fallback while honoring the layout's line ranges and metrics.
+    DrawTextLayout {
+        origin: Point,
+        text: String,
+        layout: TextLayout,
+        color: Color,
+        fallback_font_size: f32,
     },
     PushClip {
         rect: Rect,

@@ -71,7 +71,8 @@ The local sandbox is intentionally kept light; CI is the source of truth for wor
 - [x] Fast-path premultiplication of fully opaque backdrop-filter samples with exact parity tests
 - [ ] Further optimize the measured soft-shadow and mixed-dashboard hotspots
 - [x] Add zero-dependency text style/layout types and a backend-neutral `TextShaper` contract; keep the deterministic fallback
-- [ ] Integrate shaped layouts into the Text widget/display list and implement the first shaper backend
+- [x] Thread caller-supplied shaped layouts through `Text` and the display list while preserving bitmap fallback
+- [ ] Add a first shaping/font backend and render positioned glyphs rather than fallback characters
 - [ ] Native desktop window and input backend
 - [ ] Expand widgets, accessibility, keyboard/focus, IME, and automated visual tests
 - [ ] Interactive `rih-studio` with live preview and code/schema synchronization
