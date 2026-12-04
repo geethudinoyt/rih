@@ -88,4 +88,4 @@ The local sandbox is intentionally kept light; CI is the source of truth for wor
 - [ ] Interactive `rih-studio` with live preview and code/schema synchronization
 - [ ] Web/WASM and then Android/iOS platform backends
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the design blueprint and implementation boundaries.
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the design blueprint and implementation boundaries. See [`docs/PRODUCTION_READINESS.md`](docs/PRODUCTION_READINESS.md) for the distinction between project goals and current backend status, plus proposed release acceptance criteria.
