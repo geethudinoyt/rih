@@ -1,0 +1,11 @@
+[package]
+name = "rih-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Platform-agnostic 2D scene graph and draw command list for RIH"
+
+[dependencies]
+rih-core.workspace = true

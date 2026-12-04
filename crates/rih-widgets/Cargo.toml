@@ -1,0 +1,13 @@
+[package]
+name = "rih-widgets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Batteries-included standard widget library for RIH"
+
+[dependencies]
+rih-core.workspace = true
+rih-layout.workspace = true
+rih-render.workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "rih-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "WebAssembly (WASM) backend for RIH"
+
+[dependencies]
+rih-core.workspace = true
+rih-render.workspace = true

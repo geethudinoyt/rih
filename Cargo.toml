@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rih",
+    "crates/rih-core",
+    "crates/rih-layout",
+    "crates/rih-render",
+    "crates/rih-widgets",
+    "crates/rih-studio",
+    "crates/rih-web",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/geethudinoyt/rih"
+authors = ["Ruthvik <geethudinoyt@users.noreply.github.com>"]
+
+[workspace.dependencies]
+rih-core = { path = "crates/rih-core" }
+rih-layout = { path = "crates/rih-layout" }
+rih-render = { path = "crates/rih-render" }
+rih-widgets = { path = "crates/rih-widgets" }
+rih-studio = { path = "crates/rih-studio" }
+rih-web = { path = "crates/rih-web" }

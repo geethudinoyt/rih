@@ -1,0 +1,17 @@
+# Target & build artifacts
+/target
+**/*.rs.bk
+*.pdb
+
+# Local secrets / env
+.env
+.env.*
+.github_token
+*.pem
+*.key
+
+# Editor / OS files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

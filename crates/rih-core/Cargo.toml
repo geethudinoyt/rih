@@ -1,0 +1,10 @@
+[package]
+name = "rih-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Core reactive state, geometry, events, and theme primitives for RIH"
+
+[dependencies]

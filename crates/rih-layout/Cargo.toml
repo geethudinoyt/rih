@@ -1,0 +1,11 @@
+[package]
+name = "rih-layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Custom Flexbox and Grid layout engine for RIH"
+
+[dependencies]
+rih-core.workspace = true
