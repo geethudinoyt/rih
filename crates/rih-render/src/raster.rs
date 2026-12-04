@@ -92,9 +92,14 @@ fn finite_channel(value: f32) -> u8 {
 ///
 /// Fills, vector paths, strokes, the built-in text fallback, shadows, backdrop
 /// filters, and layers (group opacity and affine transforms) are rendered.
-/// Backdrop blur uses a separable box-kernel approximation capped at 128 pixels;
-/// non-unit-opacity layers use full-size transparent offscreen buffers.
+/// Backdrop blur uses a separable box-kernel approximation capped at 128 pixels.
+/// Opacity layers lazily allocate full-size buffers and recycle them within a frame.
 pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
+    let mut scratch = RasterScratch::default();
+    rasterize_with_scratch(list, fb, &mut scratch);
+}
+
+fn rasterize_with_scratch(list: &DisplayList, fb: &mut Framebuffer, scratch: &mut RasterScratch) {
     if fb.width == 0 || fb.height == 0 {
         return;
     }
@@ -116,12 +121,23 @@ pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
                 shadows,
                 backdrop,
             } => {
-                let target = active_target(&mut layers, fb);
+                if layers.iter().any(|layer| layer.opacity <= 0.0) {
+                    continue;
+                }
+                let target = active_target(&mut layers, fb, scratch);
                 for shadow in shadows {
                     draw_box_shadow(target, *rect, *radius, *shadow, transform, active_clip);
                 }
                 if let Some(filter) = backdrop {
-                    apply_backdrop_blur(target, *rect, *radius, *filter, transform, active_clip);
+                    apply_backdrop_blur(
+                        target,
+                        *rect,
+                        *radius,
+                        *filter,
+                        transform,
+                        active_clip,
+                        scratch,
+                    );
                 }
                 fill_rounded_rect_transformed(
                     target,
@@ -143,35 +159,50 @@ pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
                     );
                 }
             }
-            DrawCommand::FillPath { path, brush } => fill_path(
-                active_target(&mut layers, fb),
-                path,
-                brush,
-                transform,
-                active_clip,
-            ),
-            DrawCommand::StrokePath { path, color, width } => stroke_path(
-                active_target(&mut layers, fb),
-                path,
-                *color,
-                *width,
-                transform,
-                active_clip,
-            ),
+            DrawCommand::FillPath { path, brush } => {
+                if layers.iter().any(|layer| layer.opacity <= 0.0) {
+                    continue;
+                }
+                fill_path(
+                    active_target(&mut layers, fb, scratch),
+                    path,
+                    brush,
+                    transform,
+                    active_clip,
+                );
+            }
+            DrawCommand::StrokePath { path, color, width } => {
+                if layers.iter().any(|layer| layer.opacity <= 0.0) {
+                    continue;
+                }
+                stroke_path(
+                    active_target(&mut layers, fb, scratch),
+                    path,
+                    *color,
+                    *width,
+                    transform,
+                    active_clip,
+                );
+            }
             DrawCommand::DrawText {
                 origin,
                 text,
                 color,
                 font_size,
-            } => draw_text(
-                active_target(&mut layers, fb),
-                *origin,
-                text,
-                *color,
-                *font_size,
-                transform,
-                active_clip,
-            ),
+            } => {
+                if layers.iter().any(|layer| layer.opacity <= 0.0) {
+                    continue;
+                }
+                draw_text(
+                    active_target(&mut layers, fb, scratch),
+                    *origin,
+                    text,
+                    *color,
+                    *font_size,
+                    transform,
+                    active_clip,
+                );
+            }
             DrawCommand::PushClip { rect, radius } => {
                 let next = active_clip.push(*rect, *radius, transform);
                 clip_stack.push(next);
@@ -190,11 +221,7 @@ pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
                     0.0
                 };
                 layers.push(LayerBuffer {
-                    framebuffer: if opacity < 1.0 {
-                        Some(Framebuffer::new(fb.width, fb.height))
-                    } else {
-                        None
-                    },
+                    framebuffer: None,
                     opacity,
                 });
             }
@@ -204,7 +231,12 @@ pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
                         transform_stack.pop();
                     }
                     if let Some(source) = layer.framebuffer {
-                        composite_layer(&source, active_target(&mut layers, fb), layer.opacity);
+                        composite_layer(
+                            &source,
+                            active_target(&mut layers, fb, scratch),
+                            layer.opacity,
+                        );
+                        scratch.recycle_layer_buffer(source);
                     }
                 }
             }
@@ -216,7 +248,12 @@ pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
             transform_stack.pop();
         }
         if let Some(source) = layer.framebuffer {
-            composite_layer(&source, active_target(&mut layers, fb), layer.opacity);
+            composite_layer(
+                &source,
+                active_target(&mut layers, fb, scratch),
+                layer.opacity,
+            );
+            scratch.recycle_layer_buffer(source);
         }
     }
 }
@@ -224,6 +261,41 @@ pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
 struct LayerBuffer {
     framebuffer: Option<Framebuffer>,
     opacity: f32,
+}
+
+#[derive(Default)]
+struct RasterScratch {
+    horizontal_blur: Vec<[u8; 4]>,
+    blurred: Vec<[u8; 4]>,
+    recycled_layers: Vec<Framebuffer>,
+}
+
+impl RasterScratch {
+    fn acquire_layer_buffer(&mut self, width: u32, height: u32) -> Framebuffer {
+        if let Some(index) = self
+            .recycled_layers
+            .iter()
+            .rposition(|buffer| buffer.width == width && buffer.height == height)
+        {
+            let mut buffer = self.recycled_layers.swap_remove(index);
+            buffer.pixels.fill(0);
+            buffer
+        } else {
+            Framebuffer::new(width, height)
+        }
+    }
+
+    fn recycle_layer_buffer(&mut self, buffer: Framebuffer) {
+        self.recycled_layers.push(buffer);
+    }
+}
+
+fn prepare_blur_buffer(buffer: &mut Vec<[u8; 4]>, length: usize) -> bool {
+    if length > buffer.len() && buffer.try_reserve_exact(length - buffer.len()).is_err() {
+        return false;
+    }
+    buffer.resize(length, [0; 4]);
+    true
 }
 
 #[derive(Clone, Copy)]
@@ -314,8 +386,14 @@ impl ClipState {
 fn active_target<'a>(
     layers: &'a mut [LayerBuffer],
     root: &'a mut Framebuffer,
+    scratch: &mut RasterScratch,
 ) -> &'a mut Framebuffer {
+    let width = root.width;
+    let height = root.height;
     for layer in layers.iter_mut().rev() {
+        if layer.framebuffer.is_none() && layer.opacity < 1.0 {
+            layer.framebuffer = Some(scratch.acquire_layer_buffer(width, height));
+        }
         if let Some(framebuffer) = layer.framebuffer.as_mut() {
             return framebuffer;
         }
@@ -590,6 +668,7 @@ fn apply_backdrop_blur(
     filter: BackdropFilter,
     transform: Transform2D,
     clip: &ClipState,
+    scratch: &mut RasterScratch,
 ) {
     if !filter.blur_radius.is_finite() || filter.blur_radius <= 0.0 {
         return;
@@ -640,9 +719,18 @@ fn apply_backdrop_blur(
     };
     let horizontal_radius = blur_radius.min(width.saturating_sub(1));
     let vertical_radius = blur_radius.min(height.saturating_sub(1));
-    // Store intermediate samples as premultiplied RGBA8 to keep filter memory bounded.
-    let mut horizontal = vec![[0_u8; 4]; pixel_count];
-    let mut blurred = vec![[0_u8; 4]; pixel_count];
+    if !prepare_blur_buffer(&mut scratch.horizontal_blur, pixel_count)
+        || !prepare_blur_buffer(&mut scratch.blurred, pixel_count)
+    {
+        return;
+    }
+    let RasterScratch {
+        horizontal_blur,
+        blurred,
+        ..
+    } = scratch;
+    let horizontal = &mut horizontal_blur[..pixel_count];
+    let blurred = &mut blurred[..pixel_count];
     horizontal_box_blur_framebuffer(
         fb,
         source_x0,
@@ -650,9 +738,9 @@ fn apply_backdrop_blur(
         width,
         height,
         horizontal_radius,
-        &mut horizontal,
+        horizontal,
     );
-    vertical_box_blur(&horizontal, width, height, vertical_radius, &mut blurred);
+    vertical_box_blur(horizontal, width, height, vertical_radius, blurred);
 
     let half_w = rect.size.width * 0.5;
     let half_h = rect.size.height * 0.5;
@@ -1672,6 +1760,173 @@ mod tests {
         let blurred = fb.pixel(9, 5);
         assert!(blurred[0] < 255, "red should blend with neighboring blue");
         assert!(blurred[2] > 0, "blue should bleed into the blurred region");
+    }
+
+    #[test]
+    fn backdrop_blur_matches_small_rgba8_golden() {
+        let mut fb = Framebuffer::new(6, 1);
+        let mut background = DisplayList::new();
+        background.push(DrawCommand::FillRect {
+            rect: Rect::new(0.0, 0.0, 3.0, 1.0),
+            brush: Brush::Solid(Color::from_hex(0xFF0000)),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        background.push(DrawCommand::FillRect {
+            rect: Rect::new(3.0, 0.0, 3.0, 1.0),
+            brush: Brush::Solid(Color::from_hex(0x0000FF)),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        rasterize(&background, &mut fb);
+
+        let mut glass = DisplayList::new();
+        glass.push(DrawCommand::FillRect {
+            rect: Rect::new(0.0, 0.0, 6.0, 1.0),
+            brush: Brush::Solid(Color::TRANSPARENT),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: Some(BackdropFilter { blur_radius: 2.0 }),
+        });
+        rasterize(&glass, &mut fb);
+
+        assert_eq!(
+            (0..6).map(|x| fb.pixel(x, 0)).collect::<Vec<_>>(),
+            vec![
+                [255, 0, 0, 255],
+                [204, 0, 51, 255],
+                [153, 0, 102, 255],
+                [102, 0, 153, 255],
+                [51, 0, 204, 255],
+                [0, 0, 255, 255],
+            ]
+        );
+    }
+
+    #[test]
+    fn reuses_filter_scratch_across_blurs_of_different_sizes() {
+        let mut initial = Framebuffer::new(24, 8);
+        initial.clear(Color::from_hex(0x202020));
+        for x in 0..24 {
+            let color = if x < 12 {
+                Color::from_hex(0xE11D48)
+            } else {
+                Color::from_hex(0x2563EB)
+            };
+            for y in 0..8 {
+                initial.blend_pixel(x, y, color);
+            }
+        }
+
+        let mut combined = DisplayList::new();
+        combined.push(DrawCommand::FillRect {
+            rect: Rect::new(4.0, 0.0, 16.0, 8.0),
+            brush: Brush::Solid(Color::TRANSPARENT),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: Some(BackdropFilter { blur_radius: 4.0 }),
+        });
+        combined.push(DrawCommand::FillRect {
+            rect: Rect::new(10.0, 2.0, 4.0, 4.0),
+            brush: Brush::Solid(Color::TRANSPARENT),
+            radius: BorderRadius::all(1.0),
+            border: None,
+            shadows: Vec::new(),
+            backdrop: Some(BackdropFilter { blur_radius: 1.5 }),
+        });
+
+        let mut rendered_together = initial.clone();
+        rasterize(&combined, &mut rendered_together);
+
+        let mut rendered_separately = initial;
+        for command in combined.commands() {
+            let mut one_filter = DisplayList::new();
+            one_filter.push(command.clone());
+            rasterize(&one_filter, &mut rendered_separately);
+        }
+        assert_eq!(rendered_together.pixels, rendered_separately.pixels);
+    }
+
+    #[test]
+    fn opacity_layers_lazily_allocate_and_reuse_cleared_buffers() {
+        let mut fb = Framebuffer::new(12, 5);
+        fb.clear(Color::BLACK);
+        let mut scratch = RasterScratch::default();
+
+        let mut empty = DisplayList::new();
+        empty.push(DrawCommand::PushLayer {
+            opacity: 0.5,
+            transform: Transform2D::IDENTITY,
+        });
+        empty.push(DrawCommand::PopLayer);
+        empty.push(DrawCommand::PushLayer {
+            opacity: 0.0,
+            transform: Transform2D::IDENTITY,
+        });
+        empty.push(DrawCommand::FillRect {
+            rect: Rect::new(0.0, 0.0, 12.0, 5.0),
+            brush: Brush::Solid(Color::from_hex(0x00FF00)),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: Some(BackdropFilter { blur_radius: 8.0 }),
+        });
+        empty.push(DrawCommand::PopLayer);
+        rasterize_with_scratch(&empty, &mut fb, &mut scratch);
+        assert!(scratch.recycled_layers.is_empty());
+
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::PushLayer {
+            opacity: 0.5,
+            transform: Transform2D::IDENTITY,
+        });
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(1.0, 1.0, 2.0, 2.0),
+            brush: Brush::Solid(Color::from_hex(0xFF0000)),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        list.push(DrawCommand::PopLayer);
+        list.push(DrawCommand::PushLayer {
+            opacity: 0.5,
+            transform: Transform2D::IDENTITY,
+        });
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(6.0, 1.0, 2.0, 2.0),
+            brush: Brush::Solid(Color::from_hex(0x0000FF)),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        list.push(DrawCommand::PopLayer);
+        list.push(DrawCommand::PushLayer {
+            opacity: 0.0,
+            transform: Transform2D::IDENTITY,
+        });
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(0.0, 0.0, 12.0, 5.0),
+            brush: Brush::Solid(Color::from_hex(0x00FF00)),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: Some(BackdropFilter { blur_radius: 8.0 }),
+        });
+        list.push(DrawCommand::PopLayer);
+        rasterize_with_scratch(&list, &mut fb, &mut scratch);
+
+        assert_eq!(scratch.recycled_layers.len(), 1);
+        assert_eq!(fb.pixel(1, 1), [128, 0, 0, 255]);
+        assert_eq!(fb.pixel(6, 1), [0, 0, 128, 255]);
+        assert_eq!(fb.pixel(0, 0), Color::BLACK.to_rgba8());
     }
 
     #[test]

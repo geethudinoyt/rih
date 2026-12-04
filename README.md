@@ -24,7 +24,7 @@
 
 ## Current renderer support
 
-The software rasterizer currently draws rounded rectangles, solid/linear/radial fills, soft box shadows, rounded borders, per-corner rounded clipping, vector path fills/strokes (including flattened quadratic/cubic curves and circular arcs), nested layer group opacity and affine transforms, backdrop filters, and a deterministic built-in 5×7 text fallback. Non-unit-opacity layers use full-viewport offscreen RGBA buffers; transformed rounded clips are evaluated in local coordinates with axis-aligned bounds used only for culling. Backdrop blur is a separable box-filter approximation capped at 128 raster pixels and samples the active render target; inside an isolated opacity layer it does not yet blur the parent surface. The fallback maps lowercase Latin letters to uppercase glyphs and unsupported characters to `?`; it is intended for demos/tests, not production typography.
+The software rasterizer currently draws rounded rectangles, solid/linear/radial fills, soft box shadows, rounded borders, per-corner rounded clipping, vector path fills/strokes (including flattened quadratic/cubic curves and circular arcs), nested layer group opacity and affine transforms, backdrop filters, and a deterministic built-in 5×7 text fallback. Non-unit-opacity layers allocate full-viewport RGBA buffers only when first painted and recycle them among sibling layers within a render call; active layer surfaces are still full-viewport. Filter scratch is reused between backdrop passes. Transformed rounded clips are evaluated in local coordinates with axis-aligned bounds used only for culling. Backdrop blur is a separable box-filter approximation capped at 128 raster pixels and samples the active render target; inside an isolated opacity layer it does not yet blur the parent surface. The fallback maps lowercase Latin letters to uppercase glyphs and unsupported characters to `?`; it is intended for demos/tests, not production typography.
 
 Not implemented yet: native text shaping, OS/window surfaces, GPU acceleration, accessibility bridges, and the interactive Studio. These are planned milestones, not current features.
 
@@ -45,7 +45,8 @@ The local sandbox is intentionally kept light; CI is the source of truth for wor
 - [x] Workspace foundation and GitHub Actions CI
 - [x] Core geometry, colors, reactive signals, unified input events, and initial Flexbox tree
 - [x] Initial DisplayList, style primitives, semantic nodes, software rasterizer, and widget runtime
-- [ ] Optimize filter passes, reduce layer memory costs, and add golden-image renderer tests
+- [x] Reuse backdrop-filter scratch, lazily allocate/recycle opacity-layer buffers, and add deterministic pixel goldens
+- [ ] Bound opacity-layer surfaces to dirty regions and profile remaining renderer hotspots
 - [ ] Production text pipeline and native desktop window/input backend
 - [ ] Expand widgets, accessibility, keyboard/focus, IME, and automated visual tests
 - [ ] Interactive `rih-studio` with live preview and code/schema synchronization
