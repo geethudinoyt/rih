@@ -194,6 +194,106 @@ struct LayoutNode {
     computed: Rect,
 }
 
+fn main_axis_size(style: LayoutStyle, is_row: bool) -> f32 {
+    if is_row {
+        style.clamp_width(style.width.unwrap_or(style.min_width))
+    } else {
+        style.clamp_height(style.height.unwrap_or(style.min_height))
+    }
+}
+
+fn main_axis_margin(style: LayoutStyle, is_row: bool) -> f32 {
+    if is_row {
+        style.margin.horizontal()
+    } else {
+        style.margin.vertical()
+    }
+}
+
+fn main_axis_max(style: LayoutStyle, is_row: bool) -> Option<f32> {
+    if is_row {
+        style.max_width
+    } else {
+        style.max_height
+    }
+}
+
+fn allocate_main_sizes(
+    styles: &[LayoutStyle],
+    is_row: bool,
+    available: f32,
+    total_gap: f32,
+) -> (Vec<f32>, f32) {
+    let mut sizes = Vec::with_capacity(styles.len());
+    let mut base_sum = 0.0;
+    let mut active = Vec::with_capacity(styles.len());
+
+    for style in styles {
+        let base = main_axis_size(*style, is_row);
+        base_sum = layout_add(base_sum, layout_add(base, main_axis_margin(*style, is_row)));
+        sizes.push(base);
+        active.push(
+            style.flex_grow > 0.0
+                && main_axis_max(*style, is_row).is_none_or(|max_size| max_size > base),
+        );
+    }
+
+    let mut remaining = layout_sub(layout_sub(available, base_sum), total_gap).max(0.0);
+    loop {
+        let total_weight: f64 = styles
+            .iter()
+            .zip(&active)
+            .filter(|(_, is_active)| **is_active)
+            .map(|(style, _)| f64::from(style.flex_grow))
+            .sum();
+        if remaining <= 0.0 || total_weight <= 0.0 {
+            break;
+        }
+
+        let shares: Vec<f64> = styles
+            .iter()
+            .zip(&active)
+            .map(|(style, is_active)| {
+                if *is_active {
+                    f64::from(remaining) * (f64::from(style.flex_grow) / total_weight)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+
+        let mut capped_any = false;
+        for (index, share) in shares.iter().enumerate() {
+            if !active[index] {
+                continue;
+            }
+            if let Some(max_size) = main_axis_max(styles[index], is_row) {
+                let capacity = layout_sub(max_size, sizes[index]).max(0.0);
+                if *share >= f64::from(capacity) {
+                    sizes[index] = max_size;
+                    active[index] = false;
+                    remaining = layout_sub(remaining, capacity).max(0.0);
+                    capped_any = true;
+                }
+            }
+        }
+
+        if capped_any {
+            continue;
+        }
+
+        for (index, share) in shares.iter().enumerate() {
+            if active[index] {
+                sizes[index] = layout_add(sizes[index], bounded_f32(*share));
+            }
+        }
+        remaining = 0.0;
+        break;
+    }
+
+    (sizes, remaining)
+}
+
 /// Arena-backed layout tree for fast, cycle-free layout computation.
 #[derive(Debug, Default)]
 pub struct LayoutTree {
@@ -269,29 +369,12 @@ impl LayoutTree {
         let count = children.len();
         let total_gap = layout_mul(style.gap, count.saturating_sub(1) as f32);
 
-        let mut base_main_sum = 0.0_f32;
-        let mut total_grow = 0.0_f64;
-        let mut child_styles = Vec::with_capacity(count);
-
-        for &child_id in &children {
-            let cs = self.nodes[child_id.0].style;
-            let main_margin = if is_row {
-                cs.margin.horizontal()
-            } else {
-                cs.margin.vertical()
-            };
-            let base_main = if is_row {
-                cs.width.unwrap_or(cs.min_width)
-            } else {
-                cs.height.unwrap_or(cs.min_height)
-            };
-            base_main_sum = layout_add(base_main_sum, layout_add(base_main, main_margin));
-            total_grow += f64::from(cs.flex_grow.max(0.0));
-            child_styles.push(cs);
-        }
-
-        let free_space = layout_sub(layout_sub(main_available, base_main_sum), total_gap).max(0.0);
-        let remaining_after_grow = if total_grow > 0.0 { 0.0 } else { free_space };
+        let child_styles: Vec<_> = children
+            .iter()
+            .map(|child_id| self.nodes[child_id.0].style)
+            .collect();
+        let (main_sizes, remaining_after_grow) =
+            allocate_main_sizes(&child_styles, is_row, main_available, total_gap);
 
         let (leading_offset, extra_gap) = match style.justify_content {
             JustifyContent::Start => (0.0, 0.0),
@@ -322,14 +405,8 @@ impl LayoutTree {
                 cursor_main = layout_add(cursor_main, layout_add(style.gap, extra_gap));
             }
 
-            let grow_share = if total_grow > 0.0 {
-                bounded_f32(f64::from(free_space) * (f64::from(cs.flex_grow.max(0.0)) / total_grow))
-            } else {
-                0.0
-            };
-
             let (child_w, child_h, child_x, child_y) = if is_row {
-                let w = cs.clamp_width(layout_add(cs.width.unwrap_or(cs.min_width), grow_share));
+                let w = main_sizes[index];
                 let cross_margin = cs.margin.vertical();
                 let h = match (cs.height, style.align_items) {
                     (Some(explicit), _) => cs.clamp_height(explicit),
@@ -352,7 +429,7 @@ impl LayoutTree {
                 cursor_main = layout_add(cursor_main, layout_add(w, cs.margin.horizontal()));
                 (w, h, x, y)
             } else {
-                let h = cs.clamp_height(layout_add(cs.height.unwrap_or(cs.min_height), grow_share));
+                let h = main_sizes[index];
                 let cross_margin = cs.margin.horizontal();
                 let w = match (cs.width, style.align_items) {
                     (Some(explicit), _) => cs.clamp_width(explicit),
@@ -411,6 +488,87 @@ mod tests {
 
         assert_eq!(tree.layout(left), Rect::new(10.0, 10.0, 100.0, 180.0));
         assert_eq!(tree.layout(right), Rect::new(120.0, 10.0, 270.0, 180.0));
+    }
+
+    #[test]
+    fn flex_growth_redistributes_space_after_a_child_hits_its_maximum() {
+        let mut tree = LayoutTree::new();
+        let capped = tree.new_leaf(LayoutStyle {
+            flex_grow: 1.0,
+            max_width: Some(50.0),
+            ..Default::default()
+        });
+        let flexible = tree.new_leaf(LayoutStyle {
+            flex_grow: 1.0,
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                ..Default::default()
+            },
+            vec![capped, flexible],
+        );
+
+        tree.compute(root, Size::new(300.0, 100.0));
+
+        assert_eq!(tree.layout(capped).size.width, 50.0);
+        assert_eq!(tree.layout(flexible).size.width, 250.0);
+    }
+
+    #[test]
+    fn column_flex_growth_respects_max_height() {
+        let mut tree = LayoutTree::new();
+        let capped = tree.new_leaf(LayoutStyle {
+            flex_grow: 1.0,
+            max_height: Some(40.0),
+            ..Default::default()
+        });
+        let flexible = tree.new_leaf(LayoutStyle {
+            flex_grow: 1.0,
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Column,
+                ..Default::default()
+            },
+            vec![capped, flexible],
+        );
+
+        tree.compute(root, Size::new(100.0, 200.0));
+
+        assert_eq!(tree.layout(capped).size.height, 40.0);
+        assert_eq!(tree.layout(flexible).size.height, 160.0);
+    }
+
+    #[test]
+    fn leftover_space_is_justified_when_all_growing_children_hit_maximum() {
+        let mut tree = LayoutTree::new();
+        let first = tree.new_leaf(LayoutStyle {
+            flex_grow: 1.0,
+            max_width: Some(50.0),
+            ..Default::default()
+        });
+        let second = tree.new_leaf(LayoutStyle {
+            flex_grow: 1.0,
+            max_width: Some(50.0),
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                justify_content: JustifyContent::SpaceBetween,
+                ..Default::default()
+            },
+            vec![first, second],
+        );
+
+        tree.compute(root, Size::new(300.0, 100.0));
+
+        assert_eq!(tree.layout(first).size.width, 50.0);
+        assert_eq!(tree.layout(second).size.width, 50.0);
+        assert_eq!(tree.layout(second).origin.x, 250.0);
     }
 
     #[test]
