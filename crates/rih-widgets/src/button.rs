@@ -23,6 +23,9 @@ pub struct Button {
     pub shadows: Vec<BoxShadow>,
     pub hovered: bool,
     pub pressed: bool,
+    pub focused: bool,
+    pressed_pointer: Option<u64>,
+    pressed_by_keyboard: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -49,6 +52,9 @@ impl Button {
             }],
             hovered: false,
             pressed: false,
+            focused: false,
+            pressed_pointer: None,
+            pressed_by_keyboard: false,
             on_click: None,
         }
     }
@@ -83,6 +89,19 @@ impl Widget for Button {
             color: self.text_color,
             font_size: 14.0,
         });
+        if self.focused {
+            list.push(DrawCommand::FillRect {
+                rect: bounds,
+                brush: Brush::Solid(Color::TRANSPARENT),
+                radius: self.radius,
+                border: Some(Border {
+                    width: 2.0,
+                    color: Color::from_hex(0xBFDBFE),
+                }),
+                shadows: Vec::new(),
+                backdrop: None,
+            });
+        }
     }
 
     fn on_event(&mut self, event: &Event, bounds: Rect) -> bool {
@@ -91,22 +110,61 @@ impl Widget for Button {
                 self.hovered = bounds.contains(pe.position);
                 false
             }
-            Event::PointerDown(pe) if bounds.contains(pe.position) => {
+            Event::PointerDown(pe)
+                if pe.button == Some(rih_core::PointerButton::Primary)
+                    && bounds.contains(pe.position) =>
+            {
+                self.pressed_pointer = Some(pe.id);
                 self.pressed = true;
                 true
             }
-            Event::PointerUp(pe) => {
-                let was_pressed = self.pressed;
-                self.pressed = false;
-                if was_pressed && bounds.contains(pe.position) {
-                    if let Some(cb) = &mut self.on_click {
-                        cb();
-                    }
+            Event::PointerUp(pe) if self.pressed_pointer == Some(pe.id) => {
+                self.pressed_pointer = None;
+                self.pressed = self.pressed_by_keyboard;
+                if bounds.contains(pe.position) {
+                    self.activate();
+                }
+                true
+            }
+            Event::Key(key) if self.focused && is_activation_key(&key.key) => {
+                if key.repeat {
                     return true;
                 }
-                false
+                if key.pressed {
+                    self.pressed_by_keyboard = true;
+                    self.pressed = true;
+                } else {
+                    let was_pressed = self.pressed_by_keyboard;
+                    self.pressed_by_keyboard = false;
+                    self.pressed = self.pressed_pointer.is_some();
+                    if was_pressed {
+                        self.activate();
+                    }
+                }
+                true
             }
             _ => false,
+        }
+    }
+
+    fn is_focusable(&self) -> bool {
+        true
+    }
+
+    fn set_focused(&mut self, focused: bool) {
+        if self.focused && !focused {
+            self.pressed_by_keyboard = false;
+            self.pressed = self.pressed_pointer.is_some();
+        }
+        self.focused = focused;
+    }
+
+    fn perform_action(&mut self, action: SemanticAction) -> bool {
+        if action == SemanticAction::Click {
+            self.activate();
+            true
+        } else {
+            false
         }
     }
 
@@ -114,6 +172,20 @@ impl Widget for Button {
         let mut node = SemanticNode::new(&self.id, SemanticRole::Button, bounds);
         node.label = Some(self.label.clone());
         node.actions.push(SemanticAction::Click);
+        node.actions.push(SemanticAction::Focus);
+        node.focused = self.focused;
         node
+    }
+}
+
+fn is_activation_key(key: &str) -> bool {
+    matches!(key, "Enter" | " " | "Space")
+}
+
+impl Button {
+    fn activate(&mut self) {
+        if let Some(callback) = &mut self.on_click {
+            callback();
+        }
     }
 }

@@ -33,6 +33,7 @@ pub struct SemanticNode {
     pub value: Option<String>,
     pub bounds: Rect,
     pub actions: Vec<SemanticAction>,
+    pub focused: bool,
     pub children: Vec<SemanticNode>,
 }
 
@@ -45,6 +46,7 @@ impl SemanticNode {
             value: None,
             bounds,
             actions: Vec::new(),
+            focused: false,
             children: Vec::new(),
         }
     }

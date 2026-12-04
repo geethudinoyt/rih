@@ -12,7 +12,7 @@ pub use text::Text;
 
 use rih_core::{Event, Rect, Size};
 use rih_layout::{LayoutStyle, LayoutTree, NodeId};
-use rih_render::{DisplayList, SemanticNode};
+use rih_render::{DisplayList, SemanticAction, SemanticNode};
 
 /// Core trait implemented by all RIH widgets.
 pub trait Widget {
@@ -21,6 +21,16 @@ pub trait Widget {
     fn paint(&self, bounds: Rect, list: &mut DisplayList);
     fn on_event(&mut self, event: &Event, bounds: Rect) -> bool;
     fn semantic(&self, bounds: Rect, children: Vec<SemanticNode>) -> SemanticNode;
+
+    fn is_focusable(&self) -> bool {
+        false
+    }
+
+    fn set_focused(&mut self, _focused: bool) {}
+
+    fn perform_action(&mut self, _action: SemanticAction) -> bool {
+        false
+    }
 
     fn children(&self) -> &[Box<dyn Widget>] {
         &[]
@@ -44,6 +54,8 @@ pub struct UiApp {
     layout_tree: LayoutTree,
     root_node: Option<NodeId>,
     node_map: Vec<NodeId>,
+    node_subtree_sizes: Vec<usize>,
+    focused_path: Option<Vec<usize>>,
 }
 
 impl UiApp {
@@ -53,6 +65,8 @@ impl UiApp {
             layout_tree: LayoutTree::new(),
             root_node: None,
             node_map: Vec::new(),
+            node_subtree_sizes: Vec::new(),
+            focused_path: None,
         }
     }
 
@@ -60,14 +74,26 @@ impl UiApp {
     pub fn render_frame(&mut self, viewport: Size) -> FrameOutput {
         self.layout_tree = LayoutTree::new();
         self.node_map.clear();
+        self.node_subtree_sizes.clear();
 
         let root_id = build_layout_nodes(
             self.root.as_ref(),
             &mut self.layout_tree,
             &mut self.node_map,
+            &mut self.node_subtree_sizes,
         );
         self.layout_tree.compute(root_id, viewport);
         self.root_node = Some(root_id);
+
+        let focus_targets =
+            collect_focus_targets(self.root.as_ref(), &self.layout_tree, &self.node_map);
+        if self
+            .focused_path
+            .as_ref()
+            .is_some_and(|focused| !focus_targets.iter().any(|(path, _)| path == focused))
+        {
+            self.set_focus_path(None);
+        }
 
         let mut display_list = DisplayList::new();
         let mut cursor = 0;
@@ -85,19 +111,170 @@ impl UiApp {
         }
     }
 
-    /// Dispatches a platform [`Event`] through the laid-out widget tree (children first).
+    /// Dispatches a platform [`Event`] through the laid-out widget tree. Pointer events are
+    /// offered to children in reverse paint order; pointer moves broadcast for hover updates.
     pub fn dispatch_event(&mut self, event: &Event) -> bool {
         if self.root_node.is_none() {
             return false;
         }
-        let mut cursor = 0;
+
+        if let Event::Key(key) = event {
+            if key.key == "Tab" && !key.modifiers.ctrl && !key.modifiers.alt && !key.modifiers.meta
+            {
+                if key.pressed && !key.repeat {
+                    self.advance_focus(key.modifiers.shift);
+                }
+                return true;
+            }
+        }
+
+        if let Event::PointerDown(pointer) = event {
+            if pointer.button == Some(rih_core::PointerButton::Primary) {
+                let target =
+                    collect_focus_targets(self.root.as_ref(), &self.layout_tree, &self.node_map)
+                        .into_iter()
+                        .rev()
+                        .find(|(_, bounds)| bounds.contains(pointer.position))
+                        .map(|(path, _)| path);
+                self.set_focus_path(target);
+            }
+        }
+
         dispatch_recursive(
             self.root.as_mut(),
             event,
             &self.layout_tree,
             &self.node_map,
-            &mut cursor,
+            &self.node_subtree_sizes,
+            0,
         )
+    }
+
+    /// Invokes a widget action exposed by its semantic node. IDs should be unique in a tree.
+    /// `Focus` is handled by the runtime; other actions are delegated to the target widget.
+    pub fn perform_action(&mut self, widget_id: &str, action: SemanticAction) -> bool {
+        if self.root_node.is_none() {
+            return false;
+        }
+        let Some(path) = find_widget_path(self.root.as_ref(), widget_id) else {
+            return false;
+        };
+        if action == SemanticAction::Focus {
+            if !widget_is_focusable_at(self.root.as_ref(), &path) {
+                return false;
+            }
+            self.set_focus_path(Some(path));
+            true
+        } else {
+            perform_widget_action_at(self.root.as_mut(), &path, action)
+        }
+    }
+
+    fn advance_focus(&mut self, reverse: bool) {
+        let targets = collect_focus_targets(self.root.as_ref(), &self.layout_tree, &self.node_map);
+        if targets.is_empty() {
+            self.set_focus_path(None);
+            return;
+        }
+
+        let current = self
+            .focused_path
+            .as_ref()
+            .and_then(|focused| targets.iter().position(|(path, _)| path == focused));
+        let next = match (current, reverse) {
+            (Some(index), false) => (index + 1) % targets.len(),
+            (Some(index), true) => (index + targets.len() - 1) % targets.len(),
+            (None, false) => 0,
+            (None, true) => targets.len() - 1,
+        };
+        self.set_focus_path(Some(targets[next].0.clone()));
+    }
+
+    fn set_focus_path(&mut self, target: Option<Vec<usize>>) {
+        apply_focus_path(self.root.as_mut(), &mut Vec::new(), target.as_deref());
+        self.focused_path = target;
+    }
+}
+
+fn find_widget_path(root: &dyn Widget, target_id: &str) -> Option<Vec<usize>> {
+    fn find(widget: &dyn Widget, target_id: &str, path: &mut Vec<usize>) -> Option<Vec<usize>> {
+        if widget.id() == target_id {
+            return Some(path.clone());
+        }
+        for (index, child) in widget.children().iter().enumerate() {
+            path.push(index);
+            if let Some(found) = find(child.as_ref(), target_id, path) {
+                return Some(found);
+            }
+            path.pop();
+        }
+        None
+    }
+    find(root, target_id, &mut Vec::new())
+}
+
+fn widget_is_focusable_at(root: &dyn Widget, path: &[usize]) -> bool {
+    let Some((&index, remainder)) = path.split_first() else {
+        return root.is_focusable();
+    };
+    root.children()
+        .get(index)
+        .is_some_and(|child| widget_is_focusable_at(child.as_ref(), remainder))
+}
+
+fn perform_widget_action_at(root: &mut dyn Widget, path: &[usize], action: SemanticAction) -> bool {
+    let Some((&index, remainder)) = path.split_first() else {
+        return root.perform_action(action);
+    };
+    root.children_mut()
+        .get_mut(index)
+        .is_some_and(|child| perform_widget_action_at(child.as_mut(), remainder, action))
+}
+
+fn collect_focus_targets(
+    root: &dyn Widget,
+    tree: &LayoutTree,
+    node_map: &[NodeId],
+) -> Vec<(Vec<usize>, Rect)> {
+    let mut targets = Vec::new();
+    let mut cursor = 0;
+    collect_focus_targets_recursive(
+        root,
+        tree,
+        node_map,
+        &mut cursor,
+        &mut Vec::new(),
+        &mut targets,
+    );
+    targets
+}
+
+fn collect_focus_targets_recursive(
+    widget: &dyn Widget,
+    tree: &LayoutTree,
+    node_map: &[NodeId],
+    cursor: &mut usize,
+    path: &mut Vec<usize>,
+    targets: &mut Vec<(Vec<usize>, Rect)>,
+) {
+    let node_index = *cursor;
+    *cursor += 1;
+    if widget.is_focusable() {
+        targets.push((path.clone(), tree.layout(node_map[node_index])));
+    }
+    for (index, child) in widget.children().iter().enumerate() {
+        path.push(index);
+        collect_focus_targets_recursive(child.as_ref(), tree, node_map, cursor, path, targets);
+        path.pop();
+    }
+}
+
+fn apply_focus_path(widget: &mut dyn Widget, path: &mut Vec<usize>, target: Option<&[usize]>) {
+    widget.set_focused(target == Some(path.as_slice()));
+    for (index, child) in widget.children_mut().iter_mut().enumerate() {
+        path.push(index);
+        apply_focus_path(child.as_mut(), path, target);
+        path.pop();
     }
 }
 
@@ -105,17 +282,25 @@ fn build_layout_nodes(
     widget: &dyn Widget,
     tree: &mut LayoutTree,
     node_map: &mut Vec<NodeId>,
+    subtree_sizes: &mut Vec<usize>,
 ) -> NodeId {
     let my_index = node_map.len();
     node_map.push(NodeId(0));
+    subtree_sizes.push(0);
 
     let mut child_ids = Vec::with_capacity(widget.children().len());
     for child in widget.children() {
-        child_ids.push(build_layout_nodes(child.as_ref(), tree, node_map));
+        child_ids.push(build_layout_nodes(
+            child.as_ref(),
+            tree,
+            node_map,
+            subtree_sizes,
+        ));
     }
 
     let id = tree.new_with_children(widget.layout_style(), child_ids);
     node_map[my_index] = id;
+    subtree_sizes[my_index] = node_map.len() - my_index;
     id
 }
 
@@ -151,32 +336,53 @@ fn dispatch_recursive(
     event: &Event,
     tree: &LayoutTree,
     node_map: &[NodeId],
-    cursor: &mut usize,
+    subtree_sizes: &[usize],
+    node_index: usize,
 ) -> bool {
-    let node_id = node_map[*cursor];
-    *cursor += 1;
-    let bounds = tree.layout(node_id);
+    let bounds = tree.layout(node_map[node_index]);
+    let mut next = node_index + 1;
+    let child_starts = widget
+        .children()
+        .iter()
+        .map(|_| {
+            let start = next;
+            next += subtree_sizes[start];
+            start
+        })
+        .collect::<Vec<_>>();
 
+    let broadcast = matches!(event, Event::PointerMove(_));
     let mut handled = false;
-    for child in widget.children_mut() {
-        if dispatch_recursive(child.as_mut(), event, tree, node_map, cursor) {
+    for index in (0..child_starts.len()).rev() {
+        if dispatch_recursive(
+            widget.children_mut()[index].as_mut(),
+            event,
+            tree,
+            node_map,
+            subtree_sizes,
+            child_starts[index],
+        ) {
             handled = true;
+            if !broadcast {
+                return true;
+            }
         }
     }
 
     if handled {
         return true;
     }
-
     widget.on_event(event, bounds)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rih_core::{Color, Modifiers, Point, PointerButton, PointerEvent, PointerKind, Signal};
+    use rih_core::{
+        Color, KeyEvent, Modifiers, Point, PointerButton, PointerEvent, PointerKind, Signal,
+    };
     use rih_layout::{Edges, FlexDirection};
-    use rih_render::{rasterize, Framebuffer, SemanticRole};
+    use rih_render::{rasterize, DrawCommand, Framebuffer, SemanticAction, SemanticRole};
 
     #[test]
     fn full_pipeline_layout_event_paint_raster_and_semantics() {
@@ -227,5 +433,127 @@ mod tests {
         assert!(app.dispatch_event(&down));
         assert!(app.dispatch_event(&up));
         assert!(clicked.get());
+    }
+
+    #[test]
+    fn semantic_focus_and_click_actions_are_operable() {
+        let activated = Signal::new(false);
+        let activated_clone = activated.clone();
+        let root = Container::new("root").with_child(Button::new("action_button", "Run").on_click(
+            move || {
+                activated_clone.set(true);
+            },
+        ));
+        let mut app = UiApp::new(root);
+        app.render_frame(Size::new(160.0, 60.0));
+
+        assert!(app.perform_action("action_button", SemanticAction::Focus));
+        let focused = app.render_frame(Size::new(160.0, 60.0));
+        assert!(focused.semantic_root.children[0].focused);
+        assert!(app.perform_action("action_button", SemanticAction::Click));
+        assert!(activated.get());
+        assert!(!app.perform_action("missing", SemanticAction::Click));
+        assert!(!app.perform_action("root", SemanticAction::Focus));
+    }
+
+    #[test]
+    fn overlapping_pointer_events_only_reach_the_topmost_child() {
+        let first_clicked = Signal::new(false);
+        let second_clicked = Signal::new(false);
+        let first_signal = first_clicked.clone();
+        let second_signal = second_clicked.clone();
+        let first = Button::new("first", "First").on_click(move || first_signal.set(true));
+        let mut second = Button::new("second", "Second").on_click(move || second_signal.set(true));
+        second.style.margin.left = -120.0;
+        let root = Container::new("root").with_child(first).with_child(second);
+        let mut app = UiApp::new(root);
+        app.render_frame(Size::new(200.0, 60.0));
+
+        for event in [
+            Event::PointerDown(PointerEvent {
+                id: 4,
+                kind: PointerKind::Mouse,
+                position: Point::new(10.0, 10.0),
+                button: Some(PointerButton::Primary),
+                modifiers: Modifiers::default(),
+            }),
+            Event::PointerUp(PointerEvent {
+                id: 4,
+                kind: PointerKind::Mouse,
+                position: Point::new(10.0, 10.0),
+                button: Some(PointerButton::Primary),
+                modifiers: Modifiers::default(),
+            }),
+        ] {
+            assert!(app.dispatch_event(&event));
+        }
+
+        assert!(!first_clicked.get());
+        assert!(second_clicked.get());
+    }
+
+    #[test]
+    fn tab_focus_and_keyboard_activation_work_through_the_ui_tree() {
+        let activated = Signal::new(false);
+        let activated_clone = activated.clone();
+        let root = Container::new("root")
+            .with_child(Button::new("first", "First").on_click(move || {
+                activated_clone.set(true);
+            }))
+            .with_child(Button::new("second", "Second"));
+        let mut app = UiApp::new(root);
+
+        let initial = app.render_frame(Size::new(300.0, 60.0));
+        assert!(!initial.semantic_root.children[0].focused);
+        assert!(!initial.semantic_root.children[1].focused);
+
+        let tab = Event::Key(KeyEvent {
+            key: "Tab".into(),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        });
+        assert!(app.dispatch_event(&tab));
+        let focused = app.render_frame(Size::new(300.0, 60.0));
+        assert!(focused.semantic_root.children[0].focused);
+        assert!(!focused.semantic_root.children[1].focused);
+        assert!(focused
+            .display_list
+            .commands()
+            .iter()
+            .any(|command| matches!(
+                command,
+                DrawCommand::FillRect {
+                    border: Some(_),
+                    ..
+                }
+            )));
+        assert!(focused.semantic_root.children[0]
+            .actions
+            .contains(&SemanticAction::Focus));
+
+        for pressed in [true, false] {
+            let enter = Event::Key(KeyEvent {
+                key: "Enter".into(),
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::default(),
+            });
+            assert!(app.dispatch_event(&enter));
+        }
+        assert!(activated.get());
+
+        let shift_tab = Event::Key(KeyEvent {
+            key: "Tab".into(),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        });
+        assert!(app.dispatch_event(&shift_tab));
+        let wrapped = app.render_frame(Size::new(300.0, 60.0));
+        assert!(wrapped.semantic_root.children[1].focused);
     }
 }
