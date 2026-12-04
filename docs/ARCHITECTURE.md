@@ -25,7 +25,7 @@ This is an engine prototype, **not a production GUI toolkit**. Native windows, G
 
 ## Text Shaping Boundary
 
-`rih-text` is the zero-dependency home for text style, constraints, font/glyph identifiers, positioned glyph runs, line metrics, and the `TextShaper` contract. Shapers return glyph cluster offsets as UTF-8 byte positions and logical-pixel advances; `TextLayout::validate_for` checks ranges and finite geometry before a layout is consumed. Platform-native or optional pure-Rust providers can implement the trait without coupling the core model to one font engine. No shaping provider is bundled yet: `DrawText` and the deterministic 5×7 software fallback remain unchanged. The next integration step is to route shaped layouts through the widget/display-list pipeline and add a backend provider.
+`rih-text` is the default-dependency-light home for text style, constraints, font/glyph identifiers, positioned glyph runs, line metrics, and the `TextShaper` contract. Shapers return glyph cluster offsets as UTF-8 byte positions and logical-pixel advances; `TextLayout::validate_for` checks ranges and finite geometry before a layout is consumed. `ValidatedTextShaper` wraps any provider to validate both requests and returned layouts at the boundary. Platform-native or optional pure-Rust providers can implement the trait without coupling the core model to one font engine. No font shaping provider is bundled yet: `DrawText` and the deterministic 5×7 software fallback remain unchanged. The next integration step is to route shaped layouts through the widget/display-list pipeline and add a backend provider.
 
 ## Frame Pipeline
 

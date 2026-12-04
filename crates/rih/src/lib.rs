@@ -24,7 +24,7 @@ pub mod prelude {
     pub use rih_text::{
         FontId, FontMetrics, FontSlant, FontWeight, GlyphId, GlyphRun, PositionedGlyph,
         TextAlignment, TextConstraints, TextDirection, TextError, TextLayout, TextLine, TextShaper,
-        TextStyle, TextWrap,
+        TextStyle, TextWrap, ValidatedTextShaper,
     };
     pub use rih_widgets::{Button, Container, CustomCanvas, FrameOutput, Text, UiApp, Widget};
 }

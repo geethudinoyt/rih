@@ -20,7 +20,7 @@
 | --- | --- |
 | `rih` | Umbrella SDK and prelude re-exports |
 | `rih-core` | Geometry, color, reactive signals, and unified input events |
-| `rih-text` | Backend-neutral text style, shaped-glyph, and layout contracts (no shaper bundled yet) |
+| `rih-text` | Backend-neutral text style, shaped-glyph, and layout contracts with a validating shaper adapter (no font backend bundled yet) |
 | `rih-layout` | Arena-backed Flexbox-style layout engine |
 | `rih-render` | Display list, style primitives, vector paths, AI semantic nodes, and pure-Rust software rasterizer |
 | `rih-widgets` | Initial widget tree/runtime with Container, Button, Text, and CustomCanvas |

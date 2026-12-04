@@ -295,6 +295,45 @@ pub trait TextShaper {
     ) -> Result<TextLayout, TextError>;
 }
 
+/// Decorates a [`TextShaper`] with input and output contract validation.
+///
+/// Use this at backend boundaries when the provider is external or otherwise not fully trusted.
+/// Valid inputs are passed to the wrapped shaper; its result is checked against the original
+/// source before it is returned to layout or rendering code.
+#[derive(Debug, Clone)]
+pub struct ValidatedTextShaper<S> {
+    inner: S,
+}
+
+impl<S> ValidatedTextShaper<S> {
+    pub const fn new(inner: S) -> Self {
+        Self { inner }
+    }
+
+    pub const fn inner(&self) -> &S {
+        &self.inner
+    }
+
+    pub fn into_inner(self) -> S {
+        self.inner
+    }
+}
+
+impl<S: TextShaper> TextShaper for ValidatedTextShaper<S> {
+    fn shape(
+        &self,
+        source: &str,
+        style: &TextStyle,
+        constraints: TextConstraints,
+    ) -> Result<TextLayout, TextError> {
+        style.validate()?;
+        constraints.validate()?;
+        let layout = self.inner.shape(source, style, constraints)?;
+        layout.validate_for(source)?;
+        Ok(layout)
+    }
+}
+
 /// Input or backend-produced text-layout error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextError {
@@ -423,6 +462,74 @@ mod tests {
         assert!(matches!(
             invalid.validate_for(source),
             Err(TextError::InvalidLayout(_))
+        ));
+    }
+
+    struct InvalidLayoutShaper;
+
+    impl TextShaper for InvalidLayoutShaper {
+        fn shape(
+            &self,
+            _source: &str,
+            _style: &TextStyle,
+            _constraints: TextConstraints,
+        ) -> Result<TextLayout, TextError> {
+            Ok(TextLayout {
+                size: Size::new(1.0, 1.0),
+                metrics: FontMetrics::default(),
+                lines: vec![TextLine {
+                    source_range: 0..2,
+                    baseline: 1.0,
+                    advance: 1.0,
+                    runs: Vec::new(),
+                }],
+            })
+        }
+    }
+
+    struct MustNotBeCalled;
+
+    impl TextShaper for MustNotBeCalled {
+        fn shape(
+            &self,
+            _source: &str,
+            _style: &TextStyle,
+            _constraints: TextConstraints,
+        ) -> Result<TextLayout, TextError> {
+            panic!("invalid input must be rejected before calling the backend");
+        }
+    }
+
+    #[test]
+    fn validated_shaper_rejects_invalid_backend_layouts() {
+        let shaper = ValidatedTextShaper::new(InvalidLayoutShaper);
+        assert!(matches!(
+            shaper.shape("x", &TextStyle::default(), TextConstraints::default()),
+            Err(TextError::InvalidLayout(_))
+        ));
+    }
+
+    #[test]
+    fn validated_shaper_rejects_invalid_inputs_before_backend_call() {
+        let shaper = ValidatedTextShaper::new(MustNotBeCalled);
+        let bad_style = TextStyle {
+            font_size: f32::NAN,
+            ..Default::default()
+        };
+        assert!(matches!(
+            shaper.shape("x", &bad_style, TextConstraints::default()),
+            Err(TextError::InvalidStyle(_))
+        ));
+        assert!(matches!(
+            shaper.shape(
+                "x",
+                &TextStyle::default(),
+                TextConstraints {
+                    max_width: Some(f32::INFINITY),
+                    max_height: None,
+                }
+            ),
+            Err(TextError::InvalidConstraints(_))
         ));
     }
 
