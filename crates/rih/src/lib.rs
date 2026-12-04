@@ -5,6 +5,7 @@
 pub use rih_core as core;
 pub use rih_layout as layout;
 pub use rih_render as render;
+pub use rih_text as text;
 pub use rih_widgets as widgets;
 
 pub mod prelude {
@@ -19,6 +20,11 @@ pub mod prelude {
         rasterize, BackdropFilter, Border, BorderRadius, BoxShadow, Brush, DisplayList,
         DrawCommand, Framebuffer, GradientStop, LinearGradient, Path, PathBuilder, RadialGradient,
         Rasterizer, SemanticAction, SemanticNode, SemanticRole, Transform2D,
+    };
+    pub use rih_text::{
+        FontId, FontMetrics, FontSlant, FontWeight, GlyphId, GlyphRun, PositionedGlyph,
+        TextAlignment, TextConstraints, TextDirection, TextError, TextLayout, TextLine, TextShaper,
+        TextStyle, TextWrap,
     };
     pub use rih_widgets::{Button, Container, CustomCanvas, FrameOutput, Text, UiApp, Widget};
 }

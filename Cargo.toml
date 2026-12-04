@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/rih",
     "crates/rih-core",
+    "crates/rih-text",
     "crates/rih-layout",
     "crates/rih-render",
     "crates/rih-widgets",
@@ -19,6 +20,7 @@ authors = ["Ruthvik <geethudinoyt@users.noreply.github.com>"]
 
 [workspace.dependencies]
 rih-core = { path = "crates/rih-core" }
+rih-text = { path = "crates/rih-text" }
 rih-layout = { path = "crates/rih-layout" }
 rih-render = { path = "crates/rih-render" }
 rih-widgets = { path = "crates/rih-widgets" }

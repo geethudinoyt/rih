@@ -16,6 +16,7 @@
 | --- | --- |
 | `rih` | Umbrella SDK and prelude re-exports |
 | `rih-core` | Geometry, color, reactive signals, and unified input events |
+| `rih-text` | Backend-neutral text style, shaped-glyph, and layout contracts (no shaper bundled yet) |
 | `rih-layout` | Arena-backed Flexbox-style layout engine |
 | `rih-render` | Display list, style primitives, vector paths, AI semantic nodes, and pure-Rust software rasterizer |
 | `rih-widgets` | Initial widget tree/runtime with Container, Button, Text, and CustomCanvas |
@@ -65,7 +66,8 @@ The local sandbox is intentionally kept light; CI is the source of truth for wor
 - [x] Add representative renderer benchmark scenes for gradients, nested clips, shadows, fallback text, backdrop filters, and a mixed dashboard
 - [x] Fast-path premultiplication of fully opaque backdrop-filter samples with exact parity tests
 - [ ] Further optimize the measured soft-shadow and mixed-dashboard hotspots
-- [ ] Introduce backend-neutral text layout/shaping primitives while keeping the deterministic fallback
+- [x] Add zero-dependency text style/layout types and a backend-neutral `TextShaper` contract; keep the deterministic fallback
+- [ ] Integrate shaped layouts into the Text widget/display list and implement the first shaper backend
 - [ ] Native desktop window and input backend
 - [ ] Expand widgets, accessibility, keyboard/focus, IME, and automated visual tests
 - [ ] Interactive `rih-studio` with live preview and code/schema synchronization

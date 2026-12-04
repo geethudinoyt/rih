@@ -1,0 +1,11 @@
+[package]
+name = "rih-text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Backend-neutral text styles, shaping, and layout contracts for RIH"
+
+[dependencies]
+rih-core.workspace = true

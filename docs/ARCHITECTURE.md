@@ -23,6 +23,10 @@ Antialiased even-odd path fills preserve the renderer's 4×4 subpixel sampling a
 
 This is an engine prototype, **not a production GUI toolkit**. Native windows, GPU acceleration, OS text shaping, accessibility bridges, full focus/keyboard/IME behavior, the interactive Studio, and working platform backends remain unimplemented. The tiny built-in font deliberately maps lowercase to uppercase and unsupported code points to `?`; it is only for deterministic demos/tests until platform text backends are built. GitHub Actions checks formatting, Clippy, and unit tests, but do not imply cross-platform or production readiness.
 
+## Text Shaping Boundary
+
+`rih-text` is the zero-dependency home for text style, constraints, font/glyph identifiers, positioned glyph runs, line metrics, and the `TextShaper` contract. Shapers return glyph cluster offsets as UTF-8 byte positions and logical-pixel advances; `TextLayout::validate_for` checks ranges and finite geometry before a layout is consumed. Platform-native or optional pure-Rust providers can implement the trait without coupling the core model to one font engine. No shaping provider is bundled yet: `DrawText` and the deterministic 5×7 software fallback remain unchanged. The next integration step is to route shaped layouts through the widget/display-list pipeline and add a backend provider.
+
 ## Frame Pipeline
 
 ```text

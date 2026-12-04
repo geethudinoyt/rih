@@ -9,6 +9,7 @@ description = "RIH (Rust Interface Harness) — Batteries-included cross-platfor
 
 [dependencies]
 rih-core.workspace = true
+rih-text.workspace = true
 rih-layout.workspace = true
 rih-render.workspace = true
 rih-widgets.workspace = true
