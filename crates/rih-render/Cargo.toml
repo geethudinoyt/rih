@@ -25,3 +25,7 @@ harness = false
 [[bench]]
 name = "rasterizer_reuse"
 harness = false
+
+[[bench]]
+name = "renderer_primitives"
+harness = false

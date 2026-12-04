@@ -1,0 +1,270 @@
+use std::hint::black_box;
+use std::time::Instant;
+
+use rih_core::{Color, Point, Rect};
+use rih_render::{
+    BackdropFilter, Border, BorderRadius, BoxShadow, Brush, DisplayList, DrawCommand, Framebuffer,
+    GradientStop, LinearGradient, RadialGradient, Rasterizer,
+};
+
+const BACKGROUND: Color = Color::rgb(0.035, 0.055, 0.09);
+
+fn main() {
+    let frames = std::env::args()
+        .nth(1)
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|frames| *frames > 0)
+        .unwrap_or(120);
+    let cases = [
+        ("linear_gradient_tiles", make_gradient_tiles(false)),
+        ("radial_gradient_tiles", make_gradient_tiles(true)),
+        ("nested_rounded_clips", make_nested_clip_scene()),
+        ("soft_shadow_cards", make_shadow_scene()),
+        ("fallback_text", make_text_scene()),
+        ("backdrop_filter_panels", make_backdrop_scene()),
+        ("mixed_dashboard", make_dashboard_scene()),
+    ];
+
+    for (label, scene) in &cases {
+        run(label, scene, frames);
+    }
+}
+
+fn make_gradient_tiles(radial: bool) -> DisplayList {
+    let mut list = DisplayList::new();
+    for row in 0..3 {
+        for column in 0..4 {
+            let rect = Rect::new(
+                8.0 + column as f32 * 76.0,
+                8.0 + row as f32 * 76.0,
+                68.0,
+                68.0,
+            );
+            let brush = if radial {
+                Brush::RadialGradient(RadialGradient {
+                    center: Point::new(0.5, 0.45),
+                    radius: 0.78,
+                    stops: vec![
+                        GradientStop::new(0.0, Color::from_hex(0xFDE68A)),
+                        GradientStop::new(1.0, Color::from_hex(0x7C3AED)),
+                    ],
+                })
+            } else {
+                Brush::LinearGradient(LinearGradient {
+                    start: Point::new(0.0, 0.0),
+                    end: Point::new(1.0, 1.0),
+                    stops: vec![
+                        GradientStop::new(0.0, Color::from_hex(0x14B8A6)),
+                        GradientStop::new(0.5, Color::from_hex(0x2563EB)),
+                        GradientStop::new(1.0, Color::from_hex(0xA855F7)),
+                    ],
+                })
+            };
+            list.push(DrawCommand::FillRect {
+                rect,
+                brush,
+                radius: BorderRadius::all(14.0),
+                border: None,
+                shadows: Vec::new(),
+                backdrop: None,
+            });
+        }
+    }
+    list
+}
+
+fn make_nested_clip_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    let clips = [
+        (Rect::new(4.0, 4.0, 312.0, 232.0), BorderRadius::all(34.0)),
+        (Rect::new(18.0, 12.0, 284.0, 216.0), BorderRadius::all(26.0)),
+        (Rect::new(34.0, 22.0, 252.0, 196.0), BorderRadius::all(18.0)),
+        (Rect::new(52.0, 34.0, 216.0, 172.0), BorderRadius::all(12.0)),
+    ];
+    for (rect, radius) in clips {
+        list.push(DrawCommand::PushClip { rect, radius });
+    }
+    list.push(DrawCommand::FillRect {
+        rect: Rect::new(0.0, 0.0, 320.0, 240.0),
+        brush: Brush::LinearGradient(LinearGradient {
+            start: Point::new(0.0, 0.0),
+            end: Point::new(1.0, 1.0),
+            stops: vec![
+                GradientStop::new(0.0, Color::from_hex(0xF97316)),
+                GradientStop::new(1.0, Color::from_hex(0x7C3AED)),
+            ],
+        }),
+        radius: BorderRadius::ZERO,
+        border: None,
+        shadows: Vec::new(),
+        backdrop: None,
+    });
+    for _ in clips {
+        list.push(DrawCommand::PopClip);
+    }
+    list
+}
+
+fn make_shadow_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    for row in 0..2 {
+        for column in 0..4 {
+            let rect = Rect::new(
+                14.0 + column as f32 * 76.0,
+                28.0 + row as f32 * 100.0,
+                58.0,
+                64.0,
+            );
+            list.push(DrawCommand::FillRect {
+                rect,
+                brush: Brush::Solid(Color::from_hex(0x1E293B)),
+                radius: BorderRadius::all(12.0),
+                border: Some(Border {
+                    width: 1.0,
+                    color: Color::from_hex(0x475569),
+                }),
+                shadows: vec![BoxShadow {
+                    offset_x: 1.0,
+                    offset_y: 4.0,
+                    blur_radius: 12.0,
+                    spread: 1.0,
+                    color: Color::rgba(0.0, 0.0, 0.0, 0.55),
+                }],
+                backdrop: None,
+            });
+        }
+    }
+    list
+}
+
+fn make_text_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    for row in 0..10 {
+        for column in 0..4 {
+            let origin = Point::new(8.0 + column as f32 * 78.0, 10.0 + row as f32 * 22.0);
+            list.push(DrawCommand::DrawText {
+                origin,
+                text: format!("Rih UI {row}-{column}"),
+                color: Color::from_hex(0xE2E8F0),
+                font_size: if row % 2 == 0 { 10.0 } else { 13.0 },
+            });
+        }
+    }
+    list
+}
+
+fn make_backdrop_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push(DrawCommand::FillRect {
+        rect: Rect::new(0.0, 0.0, 160.0, 240.0),
+        brush: Brush::Solid(Color::from_hex(0xE11D48)),
+        radius: BorderRadius::ZERO,
+        border: None,
+        shadows: Vec::new(),
+        backdrop: None,
+    });
+    list.push(DrawCommand::FillRect {
+        rect: Rect::new(160.0, 0.0, 160.0, 240.0),
+        brush: Brush::Solid(Color::from_hex(0x2563EB)),
+        radius: BorderRadius::ZERO,
+        border: None,
+        shadows: Vec::new(),
+        backdrop: None,
+    });
+    for rect in [
+        Rect::new(48.0, 28.0, 96.0, 184.0),
+        Rect::new(176.0, 28.0, 96.0, 184.0),
+    ] {
+        list.push(DrawCommand::FillRect {
+            rect,
+            brush: Brush::Solid(Color::rgba(1.0, 1.0, 1.0, 0.08)),
+            radius: BorderRadius::all(22.0),
+            border: Some(Border {
+                width: 1.0,
+                color: Color::rgba(1.0, 1.0, 1.0, 0.35),
+            }),
+            shadows: Vec::new(),
+            backdrop: Some(BackdropFilter { blur_radius: 14.0 }),
+        });
+    }
+    list
+}
+
+fn make_dashboard_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    for row in 0..2 {
+        for column in 0..3 {
+            let x = 12.0 + column as f32 * 100.0;
+            let y = 14.0 + row as f32 * 108.0;
+            list.push(DrawCommand::PushLayer {
+                opacity: 0.92,
+                transform: rih_render::Transform2D::IDENTITY,
+            });
+            list.push(DrawCommand::PushClip {
+                rect: Rect::new(x, y, 88.0, 96.0),
+                radius: BorderRadius::all(14.0),
+            });
+            list.push(DrawCommand::FillRect {
+                rect: Rect::new(x, y, 88.0, 96.0),
+                brush: Brush::LinearGradient(LinearGradient {
+                    start: Point::new(0.0, 0.0),
+                    end: Point::new(1.0, 1.0),
+                    stops: vec![
+                        GradientStop::new(0.0, Color::from_hex(0x0F172A)),
+                        GradientStop::new(1.0, Color::from_hex(0x334155)),
+                    ],
+                }),
+                radius: BorderRadius::all(14.0),
+                border: Some(Border {
+                    width: 1.0,
+                    color: Color::from_hex(0x64748B),
+                }),
+                shadows: vec![BoxShadow {
+                    offset_x: 0.0,
+                    offset_y: 2.0,
+                    blur_radius: 8.0,
+                    spread: 0.0,
+                    color: Color::rgba(0.0, 0.0, 0.0, 0.5),
+                }],
+                backdrop: None,
+            });
+            list.push(DrawCommand::DrawText {
+                origin: Point::new(x + 8.0, y + 12.0),
+                text: format!("Metric {column}"),
+                color: Color::from_hex(0xF8FAFC),
+                font_size: 11.0,
+            });
+            list.push(DrawCommand::DrawText {
+                origin: Point::new(x + 8.0, y + 42.0),
+                text: format!("{:>3}%", 72 + row * 9 + column * 4),
+                color: Color::from_hex(0x38BDF8),
+                font_size: 20.0,
+            });
+            list.push(DrawCommand::PopClip);
+            list.push(DrawCommand::PopLayer);
+        }
+    }
+    list
+}
+
+fn run(label: &str, list: &DisplayList, frames: usize) {
+    let mut framebuffer = Framebuffer::new(320, 240);
+    let mut rasterizer = Rasterizer::new();
+    for _ in 0..8 {
+        framebuffer.clear(BACKGROUND);
+        rasterizer.rasterize(list, &mut framebuffer);
+        black_box(&framebuffer.pixels);
+    }
+
+    let start = Instant::now();
+    for _ in 0..frames {
+        framebuffer.clear(BACKGROUND);
+        rasterizer.rasterize(list, &mut framebuffer);
+        black_box(&framebuffer.pixels);
+    }
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "{label}: frames={frames} total_ms={elapsed_ms:.3} ms_per_frame={:.3}",
+        elapsed_ms / frames as f64
+    );
+}
