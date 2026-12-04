@@ -12,9 +12,16 @@ pub use container::Container;
 pub use text::Text;
 pub use text_field::TextField;
 
-use rih_core::{Event, Rect, Size};
+use rih_core::{Event, KeyEvent, Rect, Size};
 use rih_layout::{LayoutStyle, LayoutTree, NodeId};
 use rih_render::{DisplayList, SemanticAction, SemanticNode};
+
+/// Platform-neutral text clipboard service. A missing value or `false` signals an unavailable
+/// clipboard operation; editing remains usable without a system clipboard.
+pub trait Clipboard {
+    fn read_text(&mut self) -> Option<String>;
+    fn write_text(&mut self, text: &str) -> bool;
+}
 
 /// Core trait implemented by all RIH widgets.
 pub trait Widget {
@@ -43,6 +50,22 @@ pub trait Widget {
         false
     }
 
+    fn supports_clipboard(&self) -> bool {
+        false
+    }
+
+    fn clipboard_selection(&self) -> Option<String> {
+        None
+    }
+
+    fn clipboard_delete_selection(&mut self) -> bool {
+        false
+    }
+
+    fn clipboard_paste_text(&mut self, _text: &str) -> bool {
+        false
+    }
+
     fn children(&self) -> &[Box<dyn Widget>] {
         &[]
     }
@@ -67,6 +90,7 @@ pub struct UiApp {
     node_map: Vec<NodeId>,
     node_subtree_sizes: Vec<usize>,
     focused_path: Option<Vec<usize>>,
+    clipboard: Option<Box<dyn Clipboard>>,
 }
 
 impl UiApp {
@@ -78,6 +102,25 @@ impl UiApp {
             node_map: Vec::new(),
             node_subtree_sizes: Vec::new(),
             focused_path: None,
+            clipboard: None,
+        }
+    }
+
+    /// Installs a platform clipboard provider for focused widgets that implement text selection.
+    pub fn with_clipboard(mut self, clipboard: impl Clipboard + 'static) -> Self {
+        self.set_clipboard(clipboard);
+        self
+    }
+
+    /// Replaces the platform clipboard provider. Providers may fail gracefully when unavailable.
+    pub fn set_clipboard(&mut self, clipboard: impl Clipboard + 'static) {
+        self.clipboard = Some(Box::new(clipboard));
+    }
+
+    /// Installs a provider only when the application has not supplied one already.
+    pub fn set_clipboard_if_absent(&mut self, clipboard: impl Clipboard + 'static) {
+        if self.clipboard.is_none() {
+            self.set_clipboard(clipboard);
         }
     }
 
@@ -134,6 +177,55 @@ impl UiApp {
         )
     }
 
+    fn dispatch_clipboard_shortcut(&mut self, key: &KeyEvent) -> bool {
+        if !key.pressed
+            || key.repeat
+            || key.modifiers.alt
+            || !(key.modifiers.ctrl || key.modifiers.meta)
+        {
+            return false;
+        }
+        let command = match key.key.to_ascii_lowercase().as_str() {
+            "c" => 'c',
+            "x" => 'x',
+            "v" => 'v',
+            _ => return false,
+        };
+        let Some(path) = self.focused_path.clone() else {
+            return false;
+        };
+        let Some(clipboard) = self.clipboard.as_mut() else {
+            return false;
+        };
+        let Some(widget) = widget_at_path_mut(self.root.as_mut(), &path) else {
+            return false;
+        };
+        if !widget.supports_clipboard() {
+            return false;
+        }
+        match command {
+            'c' => {
+                if let Some(text) = widget.clipboard_selection() {
+                    clipboard.write_text(&text);
+                }
+            }
+            'x' => {
+                if let Some(text) = widget.clipboard_selection() {
+                    if clipboard.write_text(&text) {
+                        widget.clipboard_delete_selection();
+                    }
+                }
+            }
+            'v' => {
+                if let Some(text) = clipboard.read_text() {
+                    widget.clipboard_paste_text(&text);
+                }
+            }
+            _ => unreachable!(),
+        }
+        true
+    }
+
     /// Dispatches a platform [`Event`] through the laid-out widget tree. Pointer events are
     /// offered to children in reverse paint order; pointer moves broadcast for hover updates.
     pub fn dispatch_event(&mut self, event: &Event) -> bool {
@@ -142,6 +234,9 @@ impl UiApp {
         }
 
         if let Event::Key(key) = event {
+            if self.dispatch_clipboard_shortcut(key) {
+                return true;
+            }
             if key.key == "Tab" && !key.modifiers.ctrl && !key.modifiers.alt && !key.modifiers.meta
             {
                 if key.pressed && !key.repeat {
@@ -371,6 +466,17 @@ fn paint_and_build_semantics(
     widget.semantic(bounds, child_semantics)
 }
 
+fn widget_at_path_mut<'a>(
+    widget: &'a mut dyn Widget,
+    path: &[usize],
+) -> Option<&'a mut dyn Widget> {
+    let Some((&index, remaining)) = path.split_first() else {
+        return Some(widget);
+    };
+    let child = widget.children_mut().get_mut(index)?;
+    widget_at_path_mut(child.as_mut(), remaining)
+}
+
 fn find_ime_cursor_area(
     widget: &dyn Widget,
     tree: &LayoutTree,
@@ -449,6 +555,36 @@ mod tests {
     };
     use rih_layout::{Edges, FlexDirection};
     use rih_render::{rasterize, DrawCommand, Framebuffer, SemanticAction, SemanticRole};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct MemoryClipboard {
+        text: Rc<RefCell<String>>,
+        writable: bool,
+    }
+
+    impl Clipboard for MemoryClipboard {
+        fn read_text(&mut self) -> Option<String> {
+            Some(self.text.borrow().clone())
+        }
+
+        fn write_text(&mut self, text: &str) -> bool {
+            if !self.writable {
+                return false;
+            }
+            *self.text.borrow_mut() = text.to_owned();
+            true
+        }
+    }
+
+    fn shortcut(key: &str, modifiers: Modifiers) -> Event {
+        Event::Key(KeyEvent {
+            key: key.into(),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        })
+    }
 
     #[test]
     fn full_pipeline_layout_event_paint_raster_and_semantics() {
@@ -573,6 +709,83 @@ mod tests {
             Some("replacement")
         );
         assert!(!app.set_value("missing", "value"));
+    }
+
+    #[test]
+    fn clipboard_shortcuts_copy_cut_paste_and_obey_failed_writes() {
+        let text = Rc::new(RefCell::new(String::new()));
+        let clipboard = MemoryClipboard {
+            text: Rc::clone(&text),
+            writable: true,
+        };
+        let root = Container::new("root").with_child(TextField::new("edit", "a🌏"));
+        let mut app = UiApp::new(root).with_clipboard(clipboard);
+        app.render_frame(Size::new(240.0, 60.0));
+        assert!(app.perform_action("edit", SemanticAction::Focus));
+        let command = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        assert!(app.dispatch_event(&shortcut("a", command)));
+        assert!(app.dispatch_event(&shortcut("c", command)));
+        assert_eq!(&*text.borrow(), "a🌏");
+        assert!(app.dispatch_event(&shortcut("x", command)));
+        assert_eq!(
+            app.render_frame(Size::new(240.0, 60.0))
+                .semantic_root
+                .children[0]
+                .value
+                .as_deref(),
+            Some("")
+        );
+
+        *text.borrow_mut() = "pasted\nline".into();
+        assert!(app.dispatch_event(&shortcut("v", command)));
+        assert_eq!(
+            app.render_frame(Size::new(240.0, 60.0))
+                .semantic_root
+                .children[0]
+                .value
+                .as_deref(),
+            Some("pastedline")
+        );
+        assert!(app.dispatch_event(&shortcut("z", command)));
+        assert_eq!(
+            app.render_frame(Size::new(240.0, 60.0))
+                .semantic_root
+                .children[0]
+                .value
+                .as_deref(),
+            Some("")
+        );
+        assert!(app.dispatch_event(&shortcut("y", command)));
+        assert_eq!(
+            app.render_frame(Size::new(240.0, 60.0))
+                .semantic_root
+                .children[0]
+                .value
+                .as_deref(),
+            Some("pastedline")
+        );
+
+        let failing_text = Rc::new(RefCell::new(String::new()));
+        let root = Container::new("root").with_child(TextField::new("edit", "keep"));
+        let mut app = UiApp::new(root).with_clipboard(MemoryClipboard {
+            text: failing_text,
+            writable: false,
+        });
+        app.render_frame(Size::new(240.0, 60.0));
+        app.perform_action("edit", SemanticAction::Focus);
+        app.dispatch_event(&shortcut("a", command));
+        assert!(app.dispatch_event(&shortcut("x", command)));
+        assert_eq!(
+            app.render_frame(Size::new(240.0, 60.0))
+                .semantic_root
+                .children[0]
+                .value
+                .as_deref(),
+            Some("keep")
+        );
     }
 
     #[test]

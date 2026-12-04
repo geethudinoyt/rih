@@ -13,7 +13,7 @@ use rih_core::{
     Color, Event, KeyEvent, Modifiers, Point, PointerButton, PointerEvent, PointerKind, Size,
 };
 use rih_render::{DisplayList, DrawCommand, Framebuffer, Rasterizer, Transform2D};
-use rih_widgets::UiApp;
+use rih_widgets::{Clipboard as ClipboardProvider, UiApp};
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
@@ -82,6 +82,18 @@ struct DesktopUserEvent {
     force_exit: bool,
 }
 
+struct SystemClipboard(arboard::Clipboard);
+
+impl ClipboardProvider for SystemClipboard {
+    fn read_text(&mut self) -> Option<String> {
+        self.0.get_text().ok()
+    }
+
+    fn write_text(&mut self, text: &str) -> bool {
+        self.0.set_text(text.to_owned()).is_ok()
+    }
+}
+
 struct DesktopRunner {
     app: UiApp,
     options: DesktopOptions,
@@ -143,6 +155,9 @@ impl DesktopRunner {
         self.window = Some(Arc::clone(&window));
         self.context = Some(context);
         self.surface = Some(surface);
+        if let Ok(clipboard) = arboard::Clipboard::new() {
+            self.app.set_clipboard_if_absent(SystemClipboard(clipboard));
+        }
         if let Some((width, height)) = self.pending_resize.take() {
             let _ = window.request_inner_size(PhysicalSize::new(width, height));
         }
@@ -595,13 +610,17 @@ mod tests {
         for args in [
             vec!["key", "--clearmodifiers", "Tab"],
             vec!["type", "--clearmodifiers", text],
+            vec!["key", "--clearmodifiers", "ctrl+a"],
+            vec!["key", "--clearmodifiers", "ctrl+c"],
+            vec!["key", "--clearmodifiers", "ctrl+x"],
+            vec!["key", "--clearmodifiers", "ctrl+v"],
         ] {
             let status = Command::new("xdotool")
                 .args(args)
                 .status()
                 .map_err(|error| format!("could not run xdotool input: {error}"))?;
             if !status.success() {
-                return Err("xdotool failed to send keyboard input".to_string());
+                return Err("xdotool failed to send keyboard or clipboard input".to_string());
             }
         }
         let move_pointer = Command::new("xdotool")

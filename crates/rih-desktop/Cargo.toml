@@ -8,6 +8,7 @@ authors.workspace = true
 description = "Native desktop window and software presentation backend for RIH"
 
 [dependencies]
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 rih-core.workspace = true
 rih-render.workspace = true
 rih-widgets.workspace = true

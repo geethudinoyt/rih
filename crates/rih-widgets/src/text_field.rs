@@ -850,6 +850,23 @@ impl Widget for TextField {
         TextField::set_value(self, value)
     }
 
+    fn supports_clipboard(&self) -> bool {
+        true
+    }
+
+    fn clipboard_selection(&self) -> Option<String> {
+        self.selection()
+            .map(|(start, end)| self.value[start..end].to_owned())
+    }
+
+    fn clipboard_delete_selection(&mut self) -> bool {
+        self.delete_selection()
+    }
+
+    fn clipboard_paste_text(&mut self, text: &str) -> bool {
+        self.handle_text_input(text, self.configured_visible_chars())
+    }
+
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
         let mut node = SemanticNode::new(&self.id, SemanticRole::TextInput, bounds);
         node.value = Some(self.value.clone());
