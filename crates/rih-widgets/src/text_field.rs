@@ -6,6 +6,7 @@ use rih_render::{
     Border, BorderRadius, Brush, DisplayList, DrawCommand, PathBuilder, SemanticAction,
     SemanticNode, SemanticRole,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::Widget;
 
@@ -16,7 +17,7 @@ const TEXT_ADVANCE: f32 = 6.0;
 const FONT_SIZE: f32 = 14.0;
 
 /// A single-line text editor. Cursor and selection positions are UTF-8 byte offsets that are
-/// always kept on character boundaries. Text shaping can be added by a backend in a later step;
+/// always kept on extended grapheme-cluster boundaries. Text shaping can be added by a backend in a later step;
 /// this initial widget uses RIH's deterministic bitmap text path for predictable editing.
 pub struct TextField {
     pub id: String,
@@ -143,7 +144,7 @@ impl TextField {
 
     fn ensure_cursor_visible(&mut self, visible_chars: usize) {
         let visible_chars = visible_chars.max(1);
-        let cursor_chars = self.value[..self.cursor].chars().count();
+        let cursor_chars = self.value[..self.cursor].graphemes(true).count();
         if cursor_chars < self.horizontal_scroll {
             self.horizontal_scroll = cursor_chars;
         } else if cursor_chars >= self.horizontal_scroll.saturating_add(visible_chars) {
@@ -179,7 +180,7 @@ impl TextField {
                 if self.selection().is_some() {
                     self.delete_selection()
                 } else if self.cursor > 0 {
-                    let previous = previous_char_boundary(&self.value, self.cursor);
+                    let previous = previous_grapheme_boundary(&self.value, self.cursor);
                     self.value.replace_range(previous..self.cursor, "");
                     self.cursor = previous;
                     self.notify_change();
@@ -192,7 +193,7 @@ impl TextField {
                 if self.selection().is_some() {
                     self.delete_selection()
                 } else if self.cursor < self.value.len() {
-                    let next = next_char_boundary(&self.value, self.cursor);
+                    let next = next_grapheme_boundary(&self.value, self.cursor);
                     self.value.replace_range(self.cursor..next, "");
                     self.notify_change();
                     true
@@ -209,14 +210,14 @@ impl TextField {
                             end
                         }
                     } else if name == "ArrowLeft" {
-                        previous_char_boundary(&self.value, self.cursor)
+                        previous_grapheme_boundary(&self.value, self.cursor)
                     } else {
-                        next_char_boundary(&self.value, self.cursor)
+                        next_grapheme_boundary(&self.value, self.cursor)
                     }
                 } else if name == "ArrowLeft" {
-                    previous_char_boundary(&self.value, self.cursor)
+                    previous_grapheme_boundary(&self.value, self.cursor)
                 } else {
-                    next_char_boundary(&self.value, self.cursor)
+                    next_grapheme_boundary(&self.value, self.cursor)
                 };
                 self.move_cursor(next, key.modifiers.shift);
                 false
@@ -248,7 +249,7 @@ impl TextField {
     fn cursor_at(&self, bounds: Rect, position: Point) -> usize {
         let clicked_chars =
             ((position.x - bounds.origin.x - LEFT_INSET).max(0.0) / TEXT_ADVANCE).round() as usize;
-        char_to_byte(
+        grapheme_to_byte(
             &self.value,
             self.horizontal_scroll.saturating_add(clicked_chars),
         )
@@ -287,8 +288,8 @@ impl Widget for TextField {
         });
 
         let visible_chars = Self::visible_chars(bounds);
-        let display_start = char_to_byte(&self.value, self.horizontal_scroll);
-        let display_end = char_to_byte(
+        let display_start = grapheme_to_byte(&self.value, self.horizontal_scroll);
+        let display_end = grapheme_to_byte(
             &self.value,
             self.horizontal_scroll.saturating_add(visible_chars),
         );
@@ -317,10 +318,10 @@ impl Widget for TextField {
         if self.focused {
             if let Some((start, end)) = self.selection() {
                 let start_chars = self.value[..start]
-                    .chars()
+                    .graphemes(true)
                     .count()
                     .saturating_sub(self.horizontal_scroll);
-                let selected_chars = self.value[start..end].chars().count();
+                let selected_chars = self.value[start..end].graphemes(true).count();
                 if selected_chars > 0 {
                     list.push(DrawCommand::FillRect {
                         rect: Rect::new(
@@ -344,7 +345,7 @@ impl Widget for TextField {
                 }
             }
             let cursor_chars = self.value[..self.cursor]
-                .chars()
+                .graphemes(true)
                 .count()
                 .saturating_sub(self.horizontal_scroll);
             let cursor_x = text_origin.x + cursor_chars as f32 * TEXT_ADVANCE;
@@ -449,25 +450,25 @@ fn single_line_value(value: &str) -> String {
         .collect()
 }
 
-fn previous_char_boundary(value: &str, index: usize) -> usize {
+fn previous_grapheme_boundary(value: &str, index: usize) -> usize {
     value[..index]
-        .char_indices()
+        .grapheme_indices(true)
         .next_back()
         .map_or(0, |(offset, _)| offset)
 }
 
-fn next_char_boundary(value: &str, index: usize) -> usize {
+fn next_grapheme_boundary(value: &str, index: usize) -> usize {
     if index >= value.len() {
         value.len()
     } else {
-        index + value[index..].chars().next().map_or(0, char::len_utf8)
+        index + value[index..].graphemes(true).next().map_or(0, str::len)
     }
 }
 
-fn char_to_byte(value: &str, character_index: usize) -> usize {
+fn grapheme_to_byte(value: &str, grapheme_index: usize) -> usize {
     value
-        .char_indices()
-        .nth(character_index)
+        .grapheme_indices(true)
+        .nth(grapheme_index)
         .map_or(value.len(), |(offset, _)| offset)
 }
 
@@ -486,7 +487,7 @@ mod tests {
     }
 
     #[test]
-    fn edits_unicode_on_character_boundaries_and_replaces_selection() {
+    fn edits_unicode_on_grapheme_boundaries_and_replaces_selection() {
         let bounds = Rect::new(0.0, 0.0, 120.0, 40.0);
         let mut field = TextField::new("field", "hé");
         field.set_focused(true);
@@ -503,6 +504,32 @@ mod tests {
         assert!(field.on_event(&key("a", true, select_all), bounds));
         assert!(field.on_event(&Event::TextInput("नमस्ते".into()), bounds));
         assert_eq!(field.value, "नमस्ते");
+    }
+
+    #[test]
+    fn backspace_delete_and_navigation_preserve_extended_graphemes() {
+        let bounds = Rect::new(0.0, 0.0, 240.0, 40.0);
+        for grapheme in ["e\u{301}", "👨‍👩‍👧‍👦"] {
+            let mut field = TextField::new("field", grapheme);
+            field.set_focused(true);
+            assert!(field.on_event(&key("Backspace", true, Modifiers::default()), bounds));
+            assert!(
+                field.value.is_empty(),
+                "Backspace split grapheme {grapheme:?}"
+            );
+        }
+
+        let mut field = TextField::new("field", "e\u{301}x");
+        field.set_focused(true);
+        assert!(field.on_event(&key("ArrowLeft", true, Modifiers::default()), bounds));
+        assert!(field.on_event(&key("Backspace", true, Modifiers::default()), bounds));
+        assert_eq!(field.value, "x", "navigation or deletion split a grapheme");
+
+        let mut field = TextField::new("field", "👩🏽‍🚀");
+        field.set_focused(true);
+        assert!(field.on_event(&key("Home", true, Modifiers::default()), bounds));
+        assert!(field.on_event(&key("Delete", true, Modifiers::default()), bounds));
+        assert!(field.value.is_empty(), "Delete split an emoji grapheme");
     }
 
     #[test]
@@ -532,7 +559,7 @@ mod tests {
         assert!(field.set_value(&long));
         assert_eq!(field.value, "a".repeat(80));
         assert!(field.horizontal_scroll > 0);
-        let cursor_chars = field.value[..field.cursor].chars().count();
+        let cursor_chars = field.value[..field.cursor].graphemes(true).count();
         assert!(cursor_chars <= field.horizontal_scroll + field.configured_visible_chars());
     }
 

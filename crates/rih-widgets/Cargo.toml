@@ -12,3 +12,4 @@ rih-core.workspace = true
 rih-layout.workspace = true
 rih-render.workspace = true
 rih-text.workspace = true
+unicode-segmentation = "1.13"
