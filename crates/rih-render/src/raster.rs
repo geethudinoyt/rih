@@ -2937,6 +2937,118 @@ mod tests {
     }
 
     #[test]
+    fn rasterizes_radial_gradient_rgba8_golden() {
+        let mut fb = Framebuffer::new(5, 5);
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(0.0, 0.0, 5.0, 5.0),
+            brush: Brush::RadialGradient(crate::RadialGradient {
+                center: Point::new(0.5, 0.5),
+                radius: 0.5,
+                stops: vec![
+                    GradientStop::new(0.0, Color::BLACK),
+                    GradientStop::new(1.0, Color::WHITE),
+                ],
+            }),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        rasterize(&list, &mut fb);
+
+        let expected = [
+            [255, 228, 204, 228, 255],
+            [228, 144, 102, 144, 228],
+            [204, 102, 0, 102, 204],
+            [228, 144, 102, 144, 228],
+            [255, 228, 204, 228, 255],
+        ];
+        for (y, row) in expected.iter().enumerate() {
+            for (x, intensity) in row.iter().enumerate() {
+                assert_eq!(
+                    fb.pixel(x as u32, y as u32),
+                    [*intensity, *intensity, *intensity, 255],
+                    "radial gradient pixel ({x}, {y})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn non_finite_and_degenerate_commands_do_not_paint_or_panic() {
+        let mut fb = Framebuffer::new(8, 8);
+        fb.clear(Color::BLACK);
+        let mut list = DisplayList::new();
+        for rect in [
+            Rect::new(1.0, 1.0, 0.0, 4.0),
+            Rect::new(1.0, 1.0, 4.0, -1.0),
+            Rect::new(f32::NAN, 1.0, 4.0, 4.0),
+            Rect::new(1.0, 1.0, f32::INFINITY, 4.0),
+        ] {
+            list.push(DrawCommand::FillRect {
+                rect,
+                brush: Brush::Solid(Color::WHITE),
+                radius: BorderRadius::ZERO,
+                border: None,
+                shadows: Vec::new(),
+                backdrop: None,
+            });
+        }
+        list.push(DrawCommand::PushClip {
+            rect: Rect::new(1.0, f32::NAN, 4.0, 4.0),
+            radius: BorderRadius::all(2.0),
+        });
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(0.0, 0.0, 8.0, 8.0),
+            brush: Brush::Solid(Color::WHITE),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        list.push(DrawCommand::PopClip);
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(1.0, 1.0, 6.0, 6.0),
+            brush: Brush::Solid(Color::TRANSPARENT),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: vec![BoxShadow {
+                offset_x: 0.0,
+                offset_y: 0.0,
+                blur_radius: f32::NAN,
+                spread: 0.0,
+                color: Color::WHITE,
+            }],
+            backdrop: Some(BackdropFilter {
+                blur_radius: f32::INFINITY,
+            }),
+        });
+        list.push(DrawCommand::PushLayer {
+            opacity: 0.5,
+            transform: Transform2D::scale(0.0, 0.0),
+        });
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(1.0, 1.0, 6.0, 6.0),
+            brush: Brush::Solid(Color::WHITE),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        list.push(DrawCommand::PopLayer);
+
+        rasterize(&list, &mut fb);
+        let (pixels, remainder) = fb.pixels.as_chunks::<4>();
+        assert!(remainder.is_empty());
+        assert!(pixels.iter().all(|pixel| *pixel == [0, 0, 0, 255]));
+
+        let mut empty = Framebuffer::new(0, 8);
+        rasterize(&list, &mut empty);
+        assert!(empty.pixels.is_empty());
+    }
+
+    #[test]
     fn fills_and_strokes_vector_paths() {
         let mut fb = Framebuffer::new(24, 24);
         fb.clear(Color::BLACK);
@@ -3406,6 +3518,67 @@ mod tests {
             .sum::<usize>();
         let full_surface_bytes = 3 * 48 * 36 * 4;
         assert!(cropped_bytes < full_surface_bytes);
+    }
+
+    #[test]
+    fn nested_transformed_rounded_clips_with_effects_match_full_surfaces() {
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::PushLayer {
+            opacity: 0.7,
+            transform: Transform2D::translate(2.0, 1.0),
+        });
+        list.push(DrawCommand::PushClip {
+            rect: Rect::new(1.0, 1.0, 20.0, 18.0),
+            radius: BorderRadius {
+                top_left: 4.0,
+                top_right: 3.0,
+                bottom_right: 5.0,
+                bottom_left: 2.0,
+            },
+        });
+        list.push(DrawCommand::PushLayer {
+            opacity: 0.5,
+            transform: Transform2D::translate(3.0, 2.0),
+        });
+        list.push(DrawCommand::PushClip {
+            rect: Rect::new(1.0, 1.0, 12.0, 10.0),
+            radius: BorderRadius::all(3.0),
+        });
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(2.0, 2.0, 8.0, 6.0),
+            brush: Brush::Solid(Color::from_hex(0xF97316)),
+            radius: BorderRadius::all(1.5),
+            border: Some(crate::Border {
+                width: 0.5,
+                color: Color::WHITE,
+            }),
+            shadows: vec![BoxShadow {
+                offset_x: 1.0,
+                offset_y: 1.0,
+                blur_radius: 2.0,
+                spread: 1.0,
+                color: Color::from_hex(0x22C55E),
+            }],
+            backdrop: Some(BackdropFilter { blur_radius: 3.0 }),
+        });
+        list.push(DrawCommand::PopClip);
+        list.push(DrawCommand::PopLayer);
+        list.push(DrawCommand::PopClip);
+        list.push(DrawCommand::PopLayer);
+
+        let mut cropped = Framebuffer::new(32, 24);
+        cropped.clear(Color::BLACK);
+        let mut full_surfaces = cropped.clone();
+        let mut scratch = RasterScratch::default();
+        rasterize_with_scratch(&list, &mut cropped, &mut scratch);
+        rasterize_with_full_layer_surfaces(&list, &mut full_surfaces);
+        assert_eq!(cropped.pixels, full_surfaces.pixels);
+        assert_eq!(cropped.pixel(0, 0), Color::BLACK.to_rgba8());
+        assert!(cropped.pixel(10, 8)[0] > 0);
+        assert!(
+            cropped.pixel(6, 9)[1] > 0,
+            "clipped shadow should remain visible"
+        );
     }
 
     #[test]
