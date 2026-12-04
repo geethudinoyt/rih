@@ -26,6 +26,8 @@
 
 The software rasterizer currently draws rounded rectangles, solid/linear/radial fills, soft box shadows, rounded borders, per-corner rounded clipping, vector path fills/strokes (including flattened quadratic/cubic curves and circular arcs), nested layer group opacity and affine transforms, backdrop filters, and a deterministic built-in 5×7 text fallback. Non-unit-opacity layers use lazily allocated, cropped RGBA surfaces sized to conservative transformed paint/effect bounds, including blur sampling halos; surfaces are recycled during a render call, and layers spanning the viewport may still need full-size storage. Filter scratch is reused between backdrop passes. Transformed rounded clips are evaluated in local coordinates with axis-aligned bounds used only for culling. Backdrop blur is a separable box-filter approximation capped at 128 raster pixels and samples the active render target; inside an isolated opacity layer it does not yet blur the parent surface. The fallback maps lowercase Latin letters to uppercase glyphs and unsupported characters to `?`; it is intended for demos/tests, not production typography.
 
+Path fills retain the 4×4 antialiasing pattern and even-odd semantics while using sorted scanline edge crossings to avoid repeating full edge walks for every pixel sample. A point-sampled fallback is kept for allocation failures. Compare one-path, direct-overdraw, and opacity-layer cases with the dependency-free release benchmark: `cargo bench -p rih-render --bench path_fill`.
+
 Not implemented yet: native text shaping, OS/window surfaces, GPU acceleration, accessibility bridges, and the interactive Studio. These are planned milestones, not current features.
 
 ## Development checks

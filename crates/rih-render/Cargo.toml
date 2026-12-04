@@ -9,3 +9,7 @@ description = "Platform-agnostic 2D scene graph and draw command list for RIH"
 
 [dependencies]
 rih-core.workspace = true
+
+[[bench]]
+name = "path_fill"
+harness = false

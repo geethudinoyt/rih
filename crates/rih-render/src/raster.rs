@@ -1447,7 +1447,119 @@ fn fill_path(
     let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip.bounds) else {
         return;
     };
+    // Sweep each subpixel scanline once; this preserves even-odd coverage without
+    // rewalking every contour for every sample point.
+    let row_width = (x1 - x0) as usize;
+    let pixel_bounds = PixelBounds { x0, y0, x1, y1 };
+    let clip_is_empty = clip.regions.is_empty();
+    let mut edge_count = 0_usize;
+    for contour in &contours {
+        if contour.points.len() >= 3 {
+            let Some(total) = edge_count.checked_add(contour.points.len()) else {
+                fill_path_point_sampled(
+                    fb,
+                    &contours,
+                    brush,
+                    local_bounds,
+                    inverse,
+                    pixel_bounds,
+                    clip,
+                );
+                return;
+            };
+            edge_count = total;
+        }
+    }
 
+    let mut covered = Vec::<u8>::new();
+    let mut intersections = Vec::<f32>::new();
+    if covered.try_reserve_exact(row_width).is_err()
+        || intersections.try_reserve_exact(edge_count).is_err()
+    {
+        fill_path_point_sampled(
+            fb,
+            &contours,
+            brush,
+            local_bounds,
+            inverse,
+            pixel_bounds,
+            clip,
+        );
+        return;
+    }
+    covered.resize(row_width, 0);
+
+    let sample_count = (PATH_AA_SAMPLES.len() * PATH_AA_SAMPLES.len()) as f32;
+    for y in y0..y1 {
+        covered.fill(0);
+        for sy in PATH_AA_SAMPLES {
+            let sample_y = y as f32 + sy;
+            scanline_intersections(sample_y, &contours, &mut intersections);
+            intersections.sort_unstable_by(f32::total_cmp);
+            let mut first_right = 0;
+            for x in x0..x1 {
+                for sx in PATH_AA_SAMPLES {
+                    let sample_x = x as f32 + sx;
+                    while first_right < intersections.len()
+                        && intersections[first_right] <= sample_x
+                    {
+                        first_right += 1;
+                    }
+                    if (intersections.len() - first_right).is_multiple_of(2) {
+                        continue;
+                    }
+                    if !clip_is_empty && !clip.contains(Point::new(sample_x, sample_y)) {
+                        continue;
+                    }
+                    covered[(x - x0) as usize] += 1;
+                }
+            }
+        }
+
+        for x in x0..x1 {
+            let pixel_coverage = covered[(x - x0) as usize];
+            if pixel_coverage == 0 {
+                continue;
+            }
+            let center = Point::new(x as f32 + 0.5, y as f32 + 0.5);
+            let local_center = transform_point(inverse, center);
+            let mut color = sample_brush(brush, local_bounds, local_center);
+            color.a *= pixel_coverage as f32 / sample_count;
+            fb.blend_pixel(x, y, color);
+        }
+    }
+}
+
+fn scanline_intersections(y: f32, contours: &[Contour], intersections: &mut Vec<f32>) {
+    intersections.clear();
+    for contour in contours {
+        let points = &contour.points;
+        if points.len() < 3 {
+            continue;
+        }
+        for index in 0..points.len() {
+            let a = points[index];
+            let b = points[(index + 1) % points.len()];
+            if (a.y > y) != (b.y > y) {
+                let intersection_x = a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y);
+                if !intersection_x.is_nan() {
+                    intersections.push(intersection_x);
+                }
+            }
+        }
+    }
+}
+
+fn fill_path_point_sampled(
+    fb: &mut RasterTarget<'_>,
+    contours: &[Contour],
+    brush: &Brush,
+    local_bounds: Rect,
+    inverse: Transform2D,
+    bounds: PixelBounds,
+    clip: &ClipState,
+) {
+    let PixelBounds { x0, y0, x1, y1 } = bounds;
     let sample_count = (PATH_AA_SAMPLES.len() * PATH_AA_SAMPLES.len()) as f32;
     for y in y0..y1 {
         for x in x0..x1 {
@@ -1455,7 +1567,7 @@ fn fill_path(
             for sy in PATH_AA_SAMPLES {
                 for sx in PATH_AA_SAMPLES {
                     let point = Point::new(x as f32 + sx, y as f32 + sy);
-                    if point_in_path(point, &contours) && clip.contains(point) {
+                    if point_in_path(point, contours) && clip.contains(point) {
                         covered += 1;
                     }
                 }
@@ -1463,7 +1575,6 @@ fn fill_path(
             if covered == 0 {
                 continue;
             }
-
             let center = Point::new(x as f32 + 0.5, y as f32 + 0.5);
             let local_center = transform_point(inverse, center);
             let mut color = sample_brush(brush, local_bounds, local_center);
@@ -2492,6 +2603,117 @@ mod tests {
         });
         rasterize(&stroke, &mut fb);
         assert_eq!(fb.pixel(12, 2), Color::WHITE.to_rgba8());
+    }
+
+    #[test]
+    fn scanline_fill_matches_point_sampled_reference() {
+        let mut builder = PathBuilder::new();
+        builder
+            .move_to(1.5, 2.25)
+            .cubic_to(8.0, -1.0, 18.0, 3.0, 23.5, 5.0)
+            .line_to(21.0, 18.5)
+            .quad_to(11.0, 15.0, 2.0, 19.0)
+            .close()
+            .move_to(7.0, 6.0)
+            .line_to(16.0, 6.5)
+            .line_to(13.5, 12.0)
+            .line_to(7.0, 11.0)
+            .close()
+            .move_to(24.0, 2.0)
+            .line_to(27.0, 10.0)
+            .line_to(23.5, 16.5);
+        let path = builder.build();
+        let brush = Brush::LinearGradient(LinearGradient {
+            start: Point::new(0.0, 0.0),
+            end: Point::new(1.0, 1.0),
+            stops: vec![
+                GradientStop::new(0.0, Color::rgba(0.95, 0.1, 0.2, 0.85)),
+                GradientStop::new(1.0, Color::rgba(0.1, 0.3, 0.95, 0.65)),
+            ],
+        });
+        let transform = Transform2D::translate(0.35, 0.6);
+        let local_contours = flatten_path(&path);
+        let local_bounds = contours_bounds(&local_contours).unwrap();
+        let contours = transform_contours(&local_contours, transform).unwrap();
+        let bounds = contours_bounds(&contours).unwrap();
+        let inverse = inverse_transform(transform).unwrap();
+        let clip = ClipState::new(Rect::new(0.0, 0.0, 30.0, 22.0)).push(
+            Rect::new(2.2, 1.7, 24.0, 18.0),
+            BorderRadius {
+                top_left: 2.5,
+                top_right: 4.0,
+                bottom_right: 3.0,
+                bottom_left: 1.5,
+            },
+            Transform2D::IDENTITY,
+        );
+
+        let mut actual = Framebuffer::new(30, 22);
+        let mut expected = Framebuffer::new(30, 22);
+        actual.clear(Color::rgba(0.08, 0.12, 0.18, 0.7));
+        expected.clear(Color::rgba(0.08, 0.12, 0.18, 0.7));
+        fill_path(
+            &mut RasterTarget::full(&mut actual),
+            &path,
+            &brush,
+            transform,
+            &clip,
+        );
+        {
+            let mut target = RasterTarget::full(&mut expected);
+            let (x0, y0, x1, y1) = pixel_range(&target, bounds, clip.bounds).unwrap();
+            fill_path_point_sampled(
+                &mut target,
+                &contours,
+                &brush,
+                local_bounds,
+                inverse,
+                PixelBounds { x0, y0, x1, y1 },
+                &clip,
+            );
+        }
+        assert_eq!(actual.pixels, expected.pixels);
+    }
+
+    #[test]
+    fn scanline_crossings_match_even_odd_point_queries() {
+        let mut builder = PathBuilder::new();
+        builder
+            .move_to(1.0, 1.0)
+            .line_to(14.0, 2.0)
+            .line_to(12.0, 14.0)
+            .line_to(2.0, 12.0)
+            .close()
+            .move_to(5.0, 4.0)
+            .line_to(10.0, 4.0)
+            .line_to(10.0, 9.0)
+            .line_to(5.0, 9.0)
+            .close()
+            .move_to(17.0, 1.0)
+            .quad_to(22.0, 8.0, 17.0, 15.0)
+            .line_to(15.0, 8.0);
+        let contours = flatten_path(&builder.build());
+        let mut intersections = Vec::new();
+
+        for row in 0..16 {
+            for sy in PATH_AA_SAMPLES {
+                let y = row as f32 + sy;
+                scanline_intersections(y, &contours, &mut intersections);
+                intersections.sort_unstable_by(f32::total_cmp);
+                for column in 0..24 {
+                    for sx in PATH_AA_SAMPLES {
+                        let x = column as f32 + sx;
+                        let left_count = intersections.partition_point(|crossing| *crossing <= x);
+                        let scanline_inside = !(intersections.len() - left_count).is_multiple_of(2);
+                        assert_eq!(
+                            scanline_inside,
+                            point_in_path(Point::new(x, y), &contours),
+                            "even-odd fill mismatch at ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
