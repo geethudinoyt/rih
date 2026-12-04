@@ -35,6 +35,20 @@ jobs:
       - name: Test Cosmic Text widget integration
         run: cargo test -p rih --features cosmic-text
 
+  desktop-cross-platform-build:
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Compile native desktop backend and examples
+        run: cargo check -p rih-desktop --all-targets
+
   native-desktop-smoke:
     runs-on: ubuntu-latest
     steps:
