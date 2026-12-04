@@ -52,6 +52,10 @@ Not implemented yet: GPU acceleration, platform accessibility bridges, advanced 
 
 The `rih-desktop` crate provides a Winit window/event loop and presents RIH's software-rendered framebuffer with Softbuffer. It translates pointer, touch, wheel, keyboard, modifiers, focus, resize, and IME events into `rih-core::Event`; UI coordinates are DPI-independent, with the display list scaled at presentation. The `TextField` supports grapheme-aware editing, selection, clipboard shortcuts, undo/redo, IME preedit, and semantic value updates. Try the runnable example with `cargo run -p rih-desktop --example basic`. CI includes an Xvfb keyboard/pointer/clipboard/focus/resize/presentation smoke at static 100% and 150% scale, plus native resize/presentation smoke runs on macOS and Windows. This does not establish full native IME or accessibility support.
 
+## WebAssembly backend
+
+`rih-web` can rasterize a display list into a reusable framebuffer, present it through Canvas 2D, and expose owned adapters for canvas pointer/wheel/keyboard/focus events and textarea text/IME events. The embedding app must provide layout and frame scheduling, observe CSS/DPR changes, forward core events, and synchronize its textarea with the active text field. This is an integration prototype, not a production browser backend. See the [WebAssembly integration guide](docs/WEB_BACKEND.md) for setup, lifecycle, and limitations.
+
 ## Development checks
 
 GitHub Actions runs:

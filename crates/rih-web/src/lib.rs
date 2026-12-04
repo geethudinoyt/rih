@@ -1,8 +1,11 @@
 //! WebAssembly (WASM) target backend for RIH.
 //!
-//! This crate provides deterministic software rendering, browser canvas upload, and browser-to-core
-//! pointer/key/focus conversion helpers. DOM listener wiring, text input/IME, and browser
-//! accessibility integration are not yet implemented.
+//! This crate provides a software-rendered [`WebSurface`] for Canvas 2D presentation, pure browser
+//! event conversion helpers, and wasm-only owned listeners for canvas input and textarea text/IME
+//! events. The embedding application owns layout, frame scheduling, event dispatch, resize/DPR
+//! observation, focus and textarea value/selection synchronization, and browser default actions.
+//! No browser accessibility bridge is provided. See the repository's `docs/WEB_BACKEND.md`
+//! integration guide and [`input`] for the available adapters.
 
 use std::{error::Error, fmt};
 
