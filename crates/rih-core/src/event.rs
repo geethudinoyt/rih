@@ -65,6 +65,8 @@ pub enum Event {
     },
     Key(KeyEvent),
     TextInput(String),
+    /// Current uncommitted input-method composition text; an empty string cancels it.
+    ImePreedit(String),
     Resized(Size),
     FocusChanged(bool),
     CloseRequested,

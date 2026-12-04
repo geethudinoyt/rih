@@ -498,6 +498,20 @@ mod tests {
             SemanticRole::TextInput
         );
         assert!(app.perform_action("search", SemanticAction::Focus));
+        assert!(app.dispatch_event(&Event::ImePreedit("नम".into())));
+        let composing = app.render_frame(Size::new(300.0, 60.0));
+        assert_eq!(
+            composing.semantic_root.children[0].value.as_deref(),
+            Some("")
+        );
+        assert!(composing
+            .display_list
+            .commands()
+            .iter()
+            .any(|command| matches!(
+                command,
+                DrawCommand::DrawText { text, .. } if text == "नम"
+            )));
         assert!(app.dispatch_event(&Event::TextInput("हैलो 🌏".into())));
         let edited = app.render_frame(Size::new(300.0, 60.0));
         assert_eq!(

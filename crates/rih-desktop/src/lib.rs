@@ -442,17 +442,24 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
                     }
                 }
             }
-            WindowEvent::Ime(Ime::Enabled) => self.ime_composing = false,
+            WindowEvent::Ime(Ime::Enabled) => {
+                self.ime_composing = false;
+                self.handle_input(Event::ImePreedit(String::new()));
+            }
             WindowEvent::Ime(Ime::Preedit(text, _)) => {
                 if !text.is_empty() {
                     self.ime_composing = true;
                 }
+                self.handle_input(Event::ImePreedit(text));
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
                 self.ime_composing = false;
                 self.handle_input(Event::TextInput(text));
             }
-            WindowEvent::Ime(Ime::Disabled) => self.ime_composing = false,
+            WindowEvent::Ime(Ime::Disabled) => {
+                self.ime_composing = false;
+                self.handle_input(Event::ImePreedit(String::new()));
+            }
             WindowEvent::Focused(focused) => {
                 if !focused {
                     self.ime_composing = false;

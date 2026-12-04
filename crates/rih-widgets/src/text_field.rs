@@ -31,6 +31,7 @@ pub struct TextField {
     pub focused: bool,
     cursor: usize,
     selection_anchor: Option<usize>,
+    preedit: Option<String>,
     drag_pointer: Option<u64>,
     horizontal_scroll: usize,
     on_change: Option<ChangeHandler>,
@@ -57,6 +58,7 @@ impl TextField {
             focused: false,
             cursor,
             selection_anchor: None,
+            preedit: None,
             drag_pointer: None,
             horizontal_scroll: 0,
             on_change: None,
@@ -87,6 +89,7 @@ impl TextField {
         self.value = value;
         self.cursor = self.value.len();
         self.selection_anchor = None;
+        self.preedit = None;
         self.drag_pointer = None;
         self.ensure_cursor_visible(self.configured_visible_chars());
         self.notify_change();
@@ -107,6 +110,27 @@ impl TextField {
     fn selection(&self) -> Option<(usize, usize)> {
         let anchor = self.selection_anchor?;
         (anchor != self.cursor).then_some((anchor.min(self.cursor), anchor.max(self.cursor)))
+    }
+
+    fn composition_range(&self) -> (usize, usize) {
+        self.selection().unwrap_or((self.cursor, self.cursor))
+    }
+
+    fn display_value(&self) -> String {
+        let Some(preedit) = &self.preedit else {
+            return self.value.clone();
+        };
+        let (start, end) = self.composition_range();
+        format!("{}{}{}", &self.value[..start], preedit, &self.value[end..])
+    }
+
+    fn visual_cursor_graphemes(&self) -> usize {
+        if let Some(preedit) = &self.preedit {
+            let (start, _) = self.composition_range();
+            self.value[..start].graphemes(true).count() + preedit.graphemes(true).count()
+        } else {
+            self.value[..self.cursor].graphemes(true).count()
+        }
     }
 
     fn delete_selection(&mut self) -> bool {
@@ -144,7 +168,7 @@ impl TextField {
 
     fn ensure_cursor_visible(&mut self, visible_chars: usize) {
         let visible_chars = visible_chars.max(1);
-        let cursor_chars = self.value[..self.cursor].graphemes(true).count();
+        let cursor_chars = self.visual_cursor_graphemes();
         if cursor_chars < self.horizontal_scroll {
             self.horizontal_scroll = cursor_chars;
         } else if cursor_chars >= self.horizontal_scroll.saturating_add(visible_chars) {
@@ -154,6 +178,13 @@ impl TextField {
 
     fn handle_key(&mut self, key: &KeyEvent, visible_chars: usize) -> bool {
         let name = key.key.as_str();
+        if self.preedit.is_some() {
+            if name == "Escape" && key.pressed {
+                self.preedit = None;
+                self.ensure_cursor_visible(visible_chars);
+            }
+            return true;
+        }
         if key.modifiers.ctrl || key.modifiers.meta {
             if name.eq_ignore_ascii_case("a") && key.pressed && !key.repeat {
                 self.selection_anchor = Some(0);
@@ -288,17 +319,18 @@ impl Widget for TextField {
         });
 
         let visible_chars = Self::visible_chars(bounds);
-        let display_start = grapheme_to_byte(&self.value, self.horizontal_scroll);
+        let display_value = self.display_value();
+        let display_start = grapheme_to_byte(&display_value, self.horizontal_scroll);
         let display_end = grapheme_to_byte(
-            &self.value,
+            &display_value,
             self.horizontal_scroll.saturating_add(visible_chars),
         );
-        let shown = if self.value.is_empty() {
+        let shown = if display_value.is_empty() {
             self.placeholder.as_str()
         } else {
-            &self.value[display_start..display_end]
+            &display_value[display_start..display_end]
         };
-        let text_color = if self.value.is_empty() {
+        let text_color = if display_value.is_empty() {
             self.placeholder_color
         } else {
             self.text_color
@@ -316,37 +348,54 @@ impl Widget for TextField {
         });
 
         if self.focused {
-            if let Some((start, end)) = self.selection() {
-                let start_chars = self.value[..start]
-                    .graphemes(true)
-                    .count()
-                    .saturating_sub(self.horizontal_scroll);
-                let selected_chars = self.value[start..end].graphemes(true).count();
-                if selected_chars > 0 {
-                    list.push(DrawCommand::FillRect {
-                        rect: Rect::new(
-                            text_origin.x + start_chars as f32 * TEXT_ADVANCE,
-                            text_origin.y,
-                            selected_chars as f32 * TEXT_ADVANCE,
-                            10.0,
-                        ),
-                        brush: Brush::Solid(Color::rgba(0.20, 0.45, 0.85, 0.45)),
-                        radius: BorderRadius::ZERO,
-                        border: None,
-                        shadows: Vec::new(),
-                        backdrop: None,
-                    });
-                    list.push(DrawCommand::DrawText {
-                        origin: text_origin,
-                        text: shown.to_string(),
-                        color: text_color,
-                        font_size: FONT_SIZE,
-                    });
+            if self.preedit.is_none() {
+                if let Some((start, end)) = self.selection() {
+                    let start_chars = self.value[..start]
+                        .graphemes(true)
+                        .count()
+                        .saturating_sub(self.horizontal_scroll);
+                    let selected_chars = self.value[start..end].graphemes(true).count();
+                    if selected_chars > 0 {
+                        list.push(DrawCommand::FillRect {
+                            rect: Rect::new(
+                                text_origin.x + start_chars as f32 * TEXT_ADVANCE,
+                                text_origin.y,
+                                selected_chars as f32 * TEXT_ADVANCE,
+                                10.0,
+                            ),
+                            brush: Brush::Solid(Color::rgba(0.20, 0.45, 0.85, 0.45)),
+                            radius: BorderRadius::ZERO,
+                            border: None,
+                            shadows: Vec::new(),
+                            backdrop: None,
+                        });
+                        list.push(DrawCommand::DrawText {
+                            origin: text_origin,
+                            text: shown.to_string(),
+                            color: text_color,
+                            font_size: FONT_SIZE,
+                        });
+                    }
                 }
+            } else if let Some(preedit) = &self.preedit {
+                let (start, _) = self.composition_range();
+                let start_chars = self.value[..start].graphemes(true).count();
+                let preedit_chars = preedit.graphemes(true).count();
+                let x0 = text_origin.x
+                    + start_chars.saturating_sub(self.horizontal_scroll) as f32 * TEXT_ADVANCE;
+                let x1 = x0 + preedit_chars as f32 * TEXT_ADVANCE;
+                let mut underline = PathBuilder::new();
+                underline
+                    .move_to(x0, text_origin.y + 10.5)
+                    .line_to(x1, text_origin.y + 10.5);
+                list.push(DrawCommand::StrokePath {
+                    path: underline.build(),
+                    color: self.cursor_color,
+                    width: 1.0,
+                });
             }
-            let cursor_chars = self.value[..self.cursor]
-                .graphemes(true)
-                .count()
+            let cursor_chars = self
+                .visual_cursor_graphemes()
                 .saturating_sub(self.horizontal_scroll);
             let cursor_x = text_origin.x + cursor_chars as f32 * TEXT_ADVANCE;
             let mut caret = PathBuilder::new();
@@ -368,6 +417,7 @@ impl Widget for TextField {
                 if pointer.button == Some(PointerButton::Primary)
                     && bounds.contains(pointer.position) =>
             {
+                self.preedit = None;
                 let target = self.cursor_at(bounds, pointer.position);
                 if pointer.modifiers.shift {
                     self.selection_anchor.get_or_insert(self.cursor);
@@ -404,11 +454,19 @@ impl Widget for TextField {
                 true
             }
             Event::TextInput(text) if self.focused => {
+                self.preedit = None;
                 self.handle_text_input(text, Self::visible_chars(bounds))
+            }
+            Event::ImePreedit(text) if self.focused => {
+                let preedit = single_line_value(text);
+                self.preedit = (!preedit.is_empty()).then_some(preedit);
+                self.ensure_cursor_visible(Self::visible_chars(bounds));
+                true
             }
             Event::Key(key) if self.focused => self.handle_key(key, Self::visible_chars(bounds)),
             Event::FocusChanged(false) => {
                 self.selection_anchor = None;
+                self.preedit = None;
                 self.drag_pointer = None;
                 false
             }
@@ -530,6 +588,64 @@ mod tests {
         assert!(field.on_event(&key("Home", true, Modifiers::default()), bounds));
         assert!(field.on_event(&key("Delete", true, Modifiers::default()), bounds));
         assert!(field.value.is_empty(), "Delete split an emoji grapheme");
+    }
+
+    #[test]
+    fn ime_preedit_replaces_selection_visually_and_commit_updates_value() {
+        let bounds = Rect::new(0.0, 0.0, 240.0, 40.0);
+        let mut field = TextField::new("field", "hello");
+        field.set_focused(true);
+        let select_all = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        field.on_event(&key("a", true, select_all), bounds);
+
+        assert!(field.on_event(&Event::ImePreedit("नम".into()), bounds));
+        assert_eq!(field.value, "hello", "preedit mutated committed text");
+        assert!(field.on_event(&key("Backspace", true, Modifiers::default()), bounds));
+        assert_eq!(
+            field.value, "hello",
+            "composition key edited committed text"
+        );
+        let mut display = DisplayList::new();
+        field.paint(bounds, &mut display);
+        assert!(display.commands().iter().any(|command| matches!(
+            command,
+            DrawCommand::DrawText { text, .. } if text == "नम"
+        )));
+        assert_eq!(
+            display
+                .commands()
+                .iter()
+                .filter(|command| matches!(command, DrawCommand::StrokePath { .. }))
+                .count(),
+            2,
+            "preedit underline and insertion caret should both render"
+        );
+
+        assert!(field.on_event(&Event::TextInput("नमस्ते".into()), bounds));
+        assert_eq!(field.value, "नमस्ते");
+        assert!(field.preedit.is_none());
+
+        field.on_event(&Event::ImePreedit("temporary".into()), bounds);
+        assert!(field.on_event(&Event::ImePreedit(String::new()), bounds));
+        assert!(
+            field.preedit.is_none(),
+            "empty preedit should cancel composition"
+        );
+
+        field.on_event(&Event::ImePreedit("escape me".into()), bounds);
+        assert!(field.on_event(&key("Escape", true, Modifiers::default()), bounds));
+        assert!(field.preedit.is_none(), "Escape should cancel composition");
+
+        field.on_event(&Event::ImePreedit("focus me".into()), bounds);
+        field.on_event(&Event::FocusChanged(false), bounds);
+        assert!(
+            field.preedit.is_none(),
+            "focus loss should cancel composition"
+        );
+        assert_eq!(field.value, "नमस्ते");
     }
 
     #[test]
