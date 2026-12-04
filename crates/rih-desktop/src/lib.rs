@@ -1031,7 +1031,7 @@ mod tests {
     }
 
     #[test]
-    fn physical_resizes_keep_logical_viewport_stable_across_scale_factors() {
+    fn active_scale_factor_keeps_resize_pointer_and_scroll_units_consistent() {
         let observed_sizes = Arc::new(Mutex::new(Vec::new()));
         let observed_focus_loss = Arc::new(Mutex::new(false));
         let observed_focus_gain = Arc::new(Mutex::new(false));
@@ -1043,9 +1043,27 @@ mod tests {
         let mut runner = DesktopRunner::new(UiApp::new(root), DesktopOptions::default());
         runner.app.render_frame(Size::new(800.0, 600.0));
 
+        let physical_position = PhysicalPosition::new(150.0, 75.0);
         runner.update_scale_factor(1.0);
+        assert_eq!(
+            runner.logical_position(physical_position),
+            Point::new(150.0, 75.0)
+        );
+        assert_eq!(
+            physical_to_logical_scroll_delta(physical_position, runner.scale_factor),
+            (150.0, 75.0)
+        );
         runner.handle_physical_resize(PhysicalSize::new(800, 600));
+
         runner.update_scale_factor(1.5);
+        assert_eq!(
+            runner.logical_position(physical_position),
+            Point::new(100.0, 50.0)
+        );
+        assert_eq!(
+            physical_to_logical_scroll_delta(physical_position, runner.scale_factor),
+            (100.0, 50.0)
+        );
         runner.handle_physical_resize(PhysicalSize::new(1200, 900));
 
         assert_eq!(
