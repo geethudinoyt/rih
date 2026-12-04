@@ -18,6 +18,8 @@ use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
+#[cfg(feature = "ci-smoke")]
+use winit::event_loop::EventLoopProxy;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
@@ -76,13 +78,17 @@ pub fn run(app: UiApp, options: DesktopOptions) -> Result<(), DesktopError> {
     }
 }
 
-/// Runs one native frame and exits; this is only enabled for cross-platform CI smoke coverage.
+/// Creates, resizes, and presents a native window; enabled only for cross-platform CI smoke tests.
 #[cfg(feature = "ci-smoke")]
 #[doc(hidden)]
 pub fn run_ci_smoke() -> Result<(), DesktopError> {
     let color = Color::from_hex(0x123456);
     let app =
         UiApp::new(rih_widgets::Container::new("native-runtime-smoke").with_background(color));
+    let target_size = (640, 360);
+    let event_loop = EventLoop::<DesktopUserEvent>::with_user_event()
+        .build()
+        .map_err(|error| DesktopError(error.to_string()))?;
     let mut runner = DesktopRunner::new(
         app,
         DesktopOptions {
@@ -91,11 +97,8 @@ pub fn run_ci_smoke() -> Result<(), DesktopError> {
             height: 200,
         },
     );
-    runner.exit_after_frame = true;
-
-    let event_loop = EventLoop::<DesktopUserEvent>::with_user_event()
-        .build()
-        .map_err(|error| DesktopError(error.to_string()))?;
+    runner.ci_smoke_resize_proxy = Some(event_loop.create_proxy());
+    runner.ci_smoke_resize_to = Some(target_size);
     event_loop
         .run_app(&mut runner)
         .map_err(|error| DesktopError(error.to_string()))?;
@@ -103,13 +106,35 @@ pub fn run_ci_smoke() -> Result<(), DesktopError> {
     if let Some(error) = runner.failure {
         return Err(DesktopError(error));
     }
+    let window = runner
+        .window
+        .as_ref()
+        .ok_or_else(|| DesktopError("native runtime smoke did not create a window".to_string()))?;
+    let logical_size =
+        physical_to_logical_size(target_size.0, target_size.1, window.scale_factor()).ok_or_else(
+            || DesktopError("native runtime smoke got a zero-sized target".to_string()),
+        )?;
+    if runner.surface_size != Some(target_size)
+        || runner.exit_after_logical_size != Some(logical_size)
+        || !runner.last_resize_event.is_some_and(|size| {
+            (size.width - logical_size.width).abs() < 0.1
+                && (size.height - logical_size.height).abs() < 0.1
+        })
+    {
+        return Err(DesktopError(
+            "native runtime smoke did not deliver and present the requested resize".to_string(),
+        ));
+    }
     let framebuffer = runner
         .framebuffer
         .as_ref()
         .ok_or_else(|| DesktopError("native runtime smoke did not present a frame".to_string()))?;
-    if framebuffer.pixel(framebuffer.width / 2, framebuffer.height / 2) != color.to_rgba8() {
+    if (framebuffer.width, framebuffer.height) != target_size
+        || framebuffer.pixel(framebuffer.width / 2, framebuffer.height / 2) != color.to_rgba8()
+    {
         return Err(DesktopError(
-            "native runtime smoke presented unexpected framebuffer pixels".to_string(),
+            "native runtime smoke presented unexpected framebuffer dimensions or pixels"
+                .to_string(),
         ));
     }
     Ok(())
@@ -152,6 +177,10 @@ struct DesktopRunner {
     ime_allowed: bool,
     window_focused: bool,
     cursor_position: Option<Point>,
+    #[cfg(feature = "ci-smoke")]
+    ci_smoke_resize_proxy: Option<EventLoopProxy<DesktopUserEvent>>,
+    #[cfg(feature = "ci-smoke")]
+    ci_smoke_resize_to: Option<(u32, u32)>,
     failure: Option<String>,
 }
 
@@ -176,6 +205,10 @@ impl DesktopRunner {
             ime_allowed: false,
             window_focused: false,
             cursor_position: None,
+            #[cfg(feature = "ci-smoke")]
+            ci_smoke_resize_proxy: None,
+            #[cfg(feature = "ci-smoke")]
+            ci_smoke_resize_to: None,
             failure: None,
         }
     }
@@ -320,8 +353,29 @@ impl DesktopRunner {
                 event_loop,
                 format!("failed to present desktop frame: {error}"),
             );
-        } else if self.exit_after_frame && self.resize_ready() {
-            event_loop.exit();
+        } else {
+            #[cfg(feature = "ci-smoke")]
+            if let Some(target_size) = self.ci_smoke_resize_to.take() {
+                let event = DesktopUserEvent {
+                    resize_to: Some(target_size),
+                    exit_after_frame: true,
+                    force_exit: false,
+                };
+                let sent = self
+                    .ci_smoke_resize_proxy
+                    .as_ref()
+                    .is_some_and(|proxy| proxy.send_event(event).is_ok());
+                if !sent {
+                    self.fail(
+                        event_loop,
+                        "native runtime smoke could not request the test resize".to_string(),
+                    );
+                    return;
+                }
+            }
+            if self.exit_after_frame && self.resize_ready() {
+                event_loop.exit();
+            }
         }
     }
 
