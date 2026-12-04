@@ -1,11 +1,15 @@
 //! Single-line editable text input with keyboard editing, IME commit, and semantics.
 
+use std::cell::RefCell;
+use std::sync::Arc;
+
 use rih_core::{Color, Event, KeyEvent, Point, PointerButton, Rect};
 use rih_layout::LayoutStyle;
 use rih_render::{
     Border, BorderRadius, Brush, DisplayList, DrawCommand, PathBuilder, SemanticAction,
     SemanticNode, SemanticRole,
 };
+use rih_text::{TextConstraints, TextLayout, TextShaper, TextStyle, TextWrap};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::Widget;
@@ -35,6 +39,9 @@ pub struct TextField {
     drag_pointer: Option<u64>,
     horizontal_scroll: usize,
     on_change: Option<ChangeHandler>,
+    text_shaper: Option<Arc<dyn TextShaper>>,
+    text_style: TextStyle,
+    layout_cache: RefCell<Option<(String, Option<Arc<TextLayout>>)>>,
 }
 
 impl TextField {
@@ -62,6 +69,13 @@ impl TextField {
             drag_pointer: None,
             horizontal_scroll: 0,
             on_change: None,
+            text_shaper: None,
+            text_style: TextStyle {
+                font_size: FONT_SIZE,
+                wrap: TextWrap::NoWrap,
+                ..TextStyle::default()
+            },
+            layout_cache: RefCell::new(None),
         }
     }
 
@@ -72,6 +86,28 @@ impl TextField {
 
     pub fn with_style(mut self, style: LayoutStyle) -> Self {
         self.style = style;
+        self
+    }
+
+    /// Uses a backend shaper for glyph rendering and caret/selection geometry.
+    /// Invalid or unsupported layouts fall back to deterministic fixed-advance text behavior.
+    pub fn with_shaper(mut self, shaper: impl TextShaper + 'static) -> Self {
+        self.text_shaper = Some(Arc::new(shaper));
+        self.layout_cache = RefCell::new(None);
+        self
+    }
+
+    /// Shares a shaping backend between fields when its implementation supports sharing.
+    pub fn with_shared_shaper(mut self, shaper: Arc<dyn TextShaper>) -> Self {
+        self.text_shaper = Some(shaper);
+        self.layout_cache = RefCell::new(None);
+        self
+    }
+
+    /// Sets font and shaping properties used by the optional text shaper.
+    pub fn with_text_style(mut self, style: TextStyle) -> Self {
+        self.text_style = style;
+        self.layout_cache = RefCell::new(None);
         self
     }
 
@@ -124,6 +160,42 @@ impl TextField {
         format!("{}{}{}", &self.value[..start], preedit, &self.value[end..])
     }
 
+    fn visual_cursor_byte_index(&self) -> usize {
+        self.preedit.as_ref().map_or(self.cursor, |preedit| {
+            let (start, _) = self.composition_range();
+            start + preedit.len()
+        })
+    }
+
+    fn shaped_layout_for(&self, source: &str) -> Option<Arc<TextLayout>> {
+        let shaper = self.text_shaper.as_ref()?;
+        {
+            let cache = self.layout_cache.borrow();
+            if let Some((cached_source, layout)) = cache.as_ref() {
+                if cached_source == source {
+                    return layout.clone();
+                }
+            }
+        }
+
+        let layout = self
+            .text_style
+            .validate()
+            .ok()
+            .and_then(|()| {
+                shaper
+                    .shape(source, &self.text_style, TextConstraints::default())
+                    .ok()
+            })
+            .filter(|layout| {
+                layout.validate_for(source).is_ok()
+                    && (!layout.lines.is_empty() || source.is_empty())
+            })
+            .map(Arc::new);
+        *self.layout_cache.borrow_mut() = Some((source.to_owned(), layout.clone()));
+        layout
+    }
+
     fn visual_cursor_graphemes(&self) -> usize {
         if let Some(preedit) = &self.preedit {
             let (start, _) = self.composition_range();
@@ -168,6 +240,40 @@ impl TextField {
 
     fn ensure_cursor_visible(&mut self, visible_chars: usize) {
         let visible_chars = visible_chars.max(1);
+        let display_value = self.display_value();
+        if let Some(layout) = self.shaped_layout_for(&display_value) {
+            if let Some(caret) = layout
+                .caret_position_for(&display_value, self.visual_cursor_byte_index())
+                .ok()
+                .flatten()
+            {
+                let grapheme_count = display_value.graphemes(true).count();
+                let available_width = visible_chars as f32 * TEXT_ADVANCE;
+                self.horizontal_scroll = self.horizontal_scroll.min(grapheme_count);
+                for _ in 0..=grapheme_count {
+                    let scroll_byte = grapheme_to_byte(&display_value, self.horizontal_scroll);
+                    let scroll_x = layout
+                        .caret_position_for(&display_value, scroll_byte)
+                        .ok()
+                        .flatten()
+                        .map_or(self.horizontal_scroll as f32 * TEXT_ADVANCE, |point| {
+                            point.x
+                        });
+                    let visible_cursor_x = caret.x - scroll_x;
+                    if visible_cursor_x < 0.0 && self.horizontal_scroll > 0 {
+                        self.horizontal_scroll -= 1;
+                    } else if visible_cursor_x > available_width
+                        && self.horizontal_scroll < grapheme_count
+                    {
+                        self.horizontal_scroll += 1;
+                    } else {
+                        return;
+                    }
+                }
+                return;
+            }
+        }
+
         let cursor_chars = self.visual_cursor_graphemes();
         if cursor_chars < self.horizontal_scroll {
             self.horizontal_scroll = cursor_chars;
@@ -278,6 +384,39 @@ impl TextField {
     }
 
     fn cursor_at(&self, bounds: Rect, position: Point) -> usize {
+        if let Some(layout) = self.shaped_layout_for(&self.value) {
+            let boundaries = self
+                .value
+                .grapheme_indices(true)
+                .map(|(index, _)| index)
+                .chain(std::iter::once(self.value.len()))
+                .collect::<Vec<_>>();
+            let points = layout
+                .caret_positions_for(&self.value, &boundaries)
+                .unwrap_or_default();
+            let scroll_index = grapheme_to_byte(&self.value, self.horizontal_scroll);
+            let scroll_x = boundaries
+                .iter()
+                .position(|&index| index == scroll_index)
+                .and_then(|position| points.get(position).copied().flatten())
+                .map_or(self.horizontal_scroll as f32 * TEXT_ADVANCE, |point| {
+                    point.x
+                });
+            let target_x = position.x - bounds.origin.x - LEFT_INSET + scroll_x;
+            let mut closest = (0, f32::INFINITY);
+            for (index, point) in boundaries.into_iter().zip(points) {
+                if let Some(point) = point {
+                    let distance = (point.x - target_x).abs();
+                    if distance < closest.1 {
+                        closest = (index, distance);
+                    }
+                }
+            }
+            if closest.1.is_finite() {
+                return closest.0;
+            }
+        }
+
         let clicked_chars =
             ((position.x - bounds.origin.x - LEFT_INSET).max(0.0) / TEXT_ADVANCE).round() as usize;
         grapheme_to_byte(
@@ -288,6 +427,32 @@ impl TextField {
 
     fn visible_chars(bounds: Rect) -> usize {
         ((bounds.size.width - LEFT_INSET * 2.0).max(TEXT_ADVANCE) / TEXT_ADVANCE).floor() as usize
+    }
+}
+
+fn push_text_display_command(
+    list: &mut DisplayList,
+    layout: Option<&TextLayout>,
+    source: &str,
+    shown: &str,
+    origin: Point,
+    color: Color,
+) {
+    if let Some(layout) = layout {
+        list.push(DrawCommand::DrawTextLayout {
+            origin,
+            text: source.to_owned(),
+            layout: layout.clone(),
+            color,
+            fallback_font_size: FONT_SIZE,
+        });
+    } else {
+        list.push(DrawCommand::DrawText {
+            origin,
+            text: shown.to_owned(),
+            color,
+            font_size: FONT_SIZE,
+        });
     }
 }
 
@@ -335,17 +500,38 @@ impl Widget for TextField {
         } else {
             self.text_color
         };
+        let shaped_layout = if display_value.is_empty() {
+            None
+        } else {
+            self.shaped_layout_for(&display_value)
+        };
+        let shaped_origin = shaped_layout.as_ref().map(|layout| {
+            let scroll_byte = grapheme_to_byte(&display_value, self.horizontal_scroll);
+            let scroll_x = layout
+                .caret_position_for(&display_value, scroll_byte)
+                .ok()
+                .flatten()
+                .map_or(self.horizontal_scroll as f32 * TEXT_ADVANCE, |point| {
+                    point.x
+                });
+            Point::new(
+                bounds.origin.x + LEFT_INSET - scroll_x,
+                bounds.origin.y + (bounds.size.height - layout.size.height).max(0.0) * 0.5,
+            )
+        });
         let text_origin = Point::new(bounds.origin.x + LEFT_INSET, bounds.origin.y + 12.0);
         list.push(DrawCommand::PushClip {
             rect: bounds,
             radius,
         });
-        list.push(DrawCommand::DrawText {
-            origin: text_origin,
-            text: shown.to_string(),
-            color: text_color,
-            font_size: FONT_SIZE,
-        });
+        push_text_display_command(
+            list,
+            shaped_layout.as_deref(),
+            &display_value,
+            shown,
+            shaped_origin.unwrap_or(text_origin),
+            text_color,
+        );
 
         if self.focused {
             if self.preedit.is_none() {
@@ -356,52 +542,106 @@ impl Widget for TextField {
                         .saturating_sub(self.horizontal_scroll);
                     let selected_chars = self.value[start..end].graphemes(true).count();
                     if selected_chars > 0 {
+                        let fallback_rect = Rect::new(
+                            text_origin.x + start_chars as f32 * TEXT_ADVANCE,
+                            text_origin.y,
+                            selected_chars as f32 * TEXT_ADVANCE,
+                            10.0,
+                        );
+                        let selection_rect = shaped_layout
+                            .as_ref()
+                            .zip(shaped_origin)
+                            .and_then(|(layout, origin)| {
+                                layout
+                                    .selection_rect_for(&display_value, start..end)
+                                    .ok()
+                                    .flatten()
+                                    .map(|rect| {
+                                        Rect::new(
+                                            origin.x + rect.origin.x,
+                                            origin.y + rect.origin.y,
+                                            rect.size.width,
+                                            rect.size.height,
+                                        )
+                                    })
+                            })
+                            .unwrap_or(fallback_rect);
                         list.push(DrawCommand::FillRect {
-                            rect: Rect::new(
-                                text_origin.x + start_chars as f32 * TEXT_ADVANCE,
-                                text_origin.y,
-                                selected_chars as f32 * TEXT_ADVANCE,
-                                10.0,
-                            ),
+                            rect: selection_rect,
                             brush: Brush::Solid(Color::rgba(0.20, 0.45, 0.85, 0.45)),
                             radius: BorderRadius::ZERO,
                             border: None,
                             shadows: Vec::new(),
                             backdrop: None,
                         });
-                        list.push(DrawCommand::DrawText {
-                            origin: text_origin,
-                            text: shown.to_string(),
-                            color: text_color,
-                            font_size: FONT_SIZE,
-                        });
+                        push_text_display_command(
+                            list,
+                            shaped_layout.as_deref(),
+                            &display_value,
+                            shown,
+                            shaped_origin.unwrap_or(text_origin),
+                            text_color,
+                        );
                     }
                 }
             } else if let Some(preedit) = &self.preedit {
                 let (start, _) = self.composition_range();
                 let start_chars = self.value[..start].graphemes(true).count();
                 let preedit_chars = preedit.graphemes(true).count();
-                let x0 = text_origin.x
+                let fallback_x0 = text_origin.x
                     + start_chars.saturating_sub(self.horizontal_scroll) as f32 * TEXT_ADVANCE;
-                let x1 = x0 + preedit_chars as f32 * TEXT_ADVANCE;
+                let fallback_x1 = fallback_x0 + preedit_chars as f32 * TEXT_ADVANCE;
+                let shaped_underline =
+                    shaped_layout
+                        .as_ref()
+                        .zip(shaped_origin)
+                        .and_then(|(layout, origin)| {
+                            let start_point =
+                                layout.caret_position_for(&display_value, start).ok()??;
+                            let end_point = layout
+                                .caret_position_for(&display_value, start + preedit.len())
+                                .ok()??;
+                            Some((
+                                origin.x + start_point.x.min(end_point.x),
+                                origin.x + start_point.x.max(end_point.x),
+                                origin.y + start_point.y.max(end_point.y) + 1.0,
+                            ))
+                        });
+                let (x0, x1, underline_y) =
+                    shaped_underline.unwrap_or((fallback_x0, fallback_x1, text_origin.y + 10.5));
                 let mut underline = PathBuilder::new();
-                underline
-                    .move_to(x0, text_origin.y + 10.5)
-                    .line_to(x1, text_origin.y + 10.5);
+                underline.move_to(x0, underline_y).line_to(x1, underline_y);
                 list.push(DrawCommand::StrokePath {
                     path: underline.build(),
                     color: self.cursor_color,
                     width: 1.0,
                 });
             }
-            let cursor_chars = self
-                .visual_cursor_graphemes()
-                .saturating_sub(self.horizontal_scroll);
-            let cursor_x = text_origin.x + cursor_chars as f32 * TEXT_ADVANCE;
+            let shaped_caret =
+                shaped_layout
+                    .as_ref()
+                    .zip(shaped_origin)
+                    .and_then(|(layout, origin)| {
+                        let point = layout
+                            .caret_position_for(&display_value, self.visual_cursor_byte_index())
+                            .ok()??;
+                        Some((
+                            origin.x + point.x,
+                            origin.y + point.y - layout.metrics.ascent,
+                            origin.y + point.y + layout.metrics.descent,
+                        ))
+                    });
+            let (cursor_x, cursor_top, cursor_bottom) = shaped_caret.unwrap_or_else(|| {
+                let cursor_chars = self
+                    .visual_cursor_graphemes()
+                    .saturating_sub(self.horizontal_scroll);
+                let cursor_x = text_origin.x + cursor_chars as f32 * TEXT_ADVANCE;
+                (cursor_x, text_origin.y - 1.0, text_origin.y + 10.0)
+            });
             let mut caret = PathBuilder::new();
             caret
-                .move_to(cursor_x, text_origin.y - 1.0)
-                .line_to(cursor_x, text_origin.y + 10.0);
+                .move_to(cursor_x, cursor_top)
+                .line_to(cursor_x, cursor_bottom);
             list.push(DrawCommand::StrokePath {
                 path: caret.build(),
                 color: self.cursor_color,
@@ -534,6 +774,65 @@ fn grapheme_to_byte(value: &str, grapheme_index: usize) -> usize {
 mod tests {
     use super::*;
     use rih_core::Modifiers;
+    use rih_text::{
+        FontId, FontMetrics, GlyphId, GlyphRun, PositionedGlyph, TextDirection, TextLine,
+    };
+
+    struct VariableAdvanceShaper;
+
+    impl TextShaper for VariableAdvanceShaper {
+        fn shape(
+            &self,
+            source: &str,
+            _style: &TextStyle,
+            _constraints: TextConstraints,
+        ) -> Result<TextLayout, rih_text::TextError> {
+            let mut x = 0.0;
+            let glyphs = source
+                .grapheme_indices(true)
+                .map(|(cluster, grapheme)| {
+                    let advance = match grapheme {
+                        "W" => 10.0,
+                        "i" => 3.0,
+                        _ => 6.0,
+                    };
+                    let glyph = PositionedGlyph {
+                        id: GlyphId(1),
+                        cluster,
+                        origin: Point::new(x, 0.0),
+                        advance: Point::new(advance, 0.0),
+                        raster: None,
+                    };
+                    x += advance;
+                    glyph
+                })
+                .collect::<Vec<_>>();
+            let runs = if glyphs.is_empty() {
+                Vec::new()
+            } else {
+                vec![GlyphRun {
+                    font: FontId(1),
+                    direction: TextDirection::LeftToRight,
+                    source_range: 0..source.len(),
+                    glyphs,
+                }]
+            };
+            Ok(TextLayout {
+                size: rih_core::Size::new(x, 16.0),
+                metrics: FontMetrics {
+                    ascent: 12.0,
+                    descent: 4.0,
+                    line_gap: 0.0,
+                },
+                lines: vec![TextLine {
+                    source_range: 0..source.len(),
+                    baseline: 12.0,
+                    advance: x,
+                    runs,
+                }],
+            })
+        }
+    }
 
     fn key(name: &str, pressed: bool, modifiers: Modifiers) -> Event {
         Event::Key(KeyEvent {
@@ -588,6 +887,91 @@ mod tests {
         assert!(field.on_event(&key("Home", true, Modifiers::default()), bounds));
         assert!(field.on_event(&key("Delete", true, Modifiers::default()), bounds));
         assert!(field.value.is_empty(), "Delete split an emoji grapheme");
+    }
+
+    #[test]
+    fn optional_shaper_drives_text_rendering_selection_and_pointer_caret() {
+        let bounds = Rect::new(0.0, 0.0, 100.0, 40.0);
+        let mut field = TextField::new("field", "Wi").with_shaper(VariableAdvanceShaper);
+        field.set_focused(true);
+        field.on_event(
+            &key(
+                "a",
+                true,
+                Modifiers {
+                    ctrl: true,
+                    ..Modifiers::default()
+                },
+            ),
+            bounds,
+        );
+
+        let mut display = DisplayList::new();
+        field.paint(bounds, &mut display);
+        assert!(display
+            .commands()
+            .iter()
+            .any(|command| matches!(command, DrawCommand::DrawTextLayout { .. })));
+        let selection = display.commands().iter().find_map(|command| match command {
+            DrawCommand::FillRect { rect, .. }
+                if rect.size.width > 0.0 && rect.origin.x > bounds.origin.x =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        });
+        assert_eq!(selection.unwrap().size.width, 13.0);
+
+        let pointer = rih_core::PointerEvent {
+            id: 5,
+            kind: rih_core::PointerKind::Mouse,
+            position: Point::new(20.0, 20.0),
+            button: Some(PointerButton::Primary),
+            modifiers: Modifiers::default(),
+        };
+        assert!(field.on_event(&Event::PointerDown(pointer), bounds));
+        assert!(field.on_event(&Event::TextInput("x".into()), bounds));
+        assert_eq!(
+            field.value, "Wxi",
+            "pointer hit-testing ignored shaped advances"
+        );
+
+        let narrow_bounds = Rect::new(0.0, 0.0, 50.0, 40.0);
+        let mut long_field = TextField::new("long", "W".repeat(10))
+            .with_style(LayoutStyle {
+                width: Some(50.0),
+                ..LayoutStyle::default()
+            })
+            .with_shaper(VariableAdvanceShaper);
+        long_field.set_focused(true);
+        long_field.on_event(&key("End", true, Modifiers::default()), narrow_bounds);
+        assert_eq!(long_field.horizontal_scroll, 7);
+        let mut long_display = DisplayList::new();
+        long_field.paint(narrow_bounds, &mut long_display);
+        assert!(long_display
+            .commands()
+            .iter()
+            .any(|command| matches!(command, DrawCommand::DrawTextLayout { .. })));
+    }
+
+    #[test]
+    fn invalid_shaping_configuration_falls_back_to_deterministic_text() {
+        let field = TextField::new("field", "fallback")
+            .with_shaper(VariableAdvanceShaper)
+            .with_text_style(TextStyle {
+                font_size: f32::NAN,
+                ..TextStyle::default()
+            });
+        let mut display = DisplayList::new();
+        field.paint(Rect::new(0.0, 0.0, 240.0, 40.0), &mut display);
+
+        assert!(display.commands().iter().any(
+            |command| matches!(command, DrawCommand::DrawText { text, .. } if text == "fallback")
+        ));
+        assert!(!display
+            .commands()
+            .iter()
+            .any(|command| matches!(command, DrawCommand::DrawTextLayout { .. })));
     }
 
     #[test]
