@@ -305,6 +305,15 @@ impl DesktopRunner {
             })
     }
 
+    fn handle_physical_resize(&mut self, physical_size: PhysicalSize<u32>, scale_factor: f64) {
+        if let Some(size) =
+            physical_to_logical_size(physical_size.width, physical_size.height, scale_factor)
+        {
+            self.handle_input(Event::Resized(size));
+            self.last_resize_event = Some(size);
+        }
+    }
+
     fn logical_position(&self, position: PhysicalPosition<f64>) -> Point {
         let scale = self
             .window
@@ -378,18 +387,13 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
                 self.handle_input(Event::CloseRequested);
                 event_loop.exit();
             }
-            WindowEvent::Resized(_size) => {
-                if let Some(size) = logical_inner_size(&window) {
-                    self.handle_input(Event::Resized(size));
-                    self.last_resize_event = Some(size);
-                }
+            WindowEvent::Resized(physical_size) => {
+                self.handle_physical_resize(physical_size, window.scale_factor());
                 window.request_redraw();
             }
             WindowEvent::ScaleFactorChanged { .. } => {
-                if let Some(size) = logical_inner_size(&window) {
-                    self.handle_input(Event::Resized(size));
-                    self.last_resize_event = Some(size);
-                }
+                // Winit may still expose the old physical size while delivering this event.
+                // Let its subsequent Resized event publish the new logical viewport.
                 window.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -543,11 +547,6 @@ fn logical_key_name(key: &Key) -> String {
     }
 }
 
-fn logical_inner_size(window: &Window) -> Option<Size> {
-    let physical = window.inner_size();
-    physical_to_logical_size(physical.width, physical.height, window.scale_factor())
-}
-
 fn physical_to_logical_position(position: PhysicalPosition<f64>, scale: f64) -> Point {
     let scale = finite_scale(scale);
     Point::new((position.x / scale) as f32, (position.y / scale) as f32)
@@ -575,23 +574,17 @@ fn finite_scale(scale: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use rih_widgets::Container;
-
-    #[cfg(target_os = "linux")]
-    use rih_layout::LayoutStyle;
-
-    #[cfg(target_os = "linux")]
     use std::sync::{Arc, Mutex};
 
-    #[cfg(target_os = "linux")]
+    use super::*;
     use rih_core::{Rect, Size};
-    #[cfg(target_os = "linux")]
+    use rih_layout::LayoutStyle;
     use rih_render::{DisplayList, SemanticNode, SemanticRole};
-    #[cfg(target_os = "linux")]
-    use rih_widgets::{TextField, Widget};
+    use rih_widgets::{Container, Widget};
 
     #[cfg(target_os = "linux")]
+    use rih_widgets::TextField;
+
     struct ResizeProbe {
         observed_sizes: Arc<Mutex<Vec<Size>>>,
         observed_focus_loss: Arc<Mutex<bool>>,
@@ -713,7 +706,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
     impl Widget for ResizeProbe {
         fn id(&self) -> &str {
             "resize-probe"
@@ -940,6 +932,30 @@ mod tests {
             false,
             true,
         ));
+    }
+
+    #[test]
+    fn physical_resizes_keep_logical_viewport_stable_across_scale_factors() {
+        let observed_sizes = Arc::new(Mutex::new(Vec::new()));
+        let observed_focus_loss = Arc::new(Mutex::new(false));
+        let observed_focus_gain = Arc::new(Mutex::new(false));
+        let root = ResizeProbe {
+            observed_sizes: Arc::clone(&observed_sizes),
+            observed_focus_loss,
+            observed_focus_gain,
+        };
+        let mut runner = DesktopRunner::new(UiApp::new(root), DesktopOptions::default());
+        runner.app.render_frame(Size::new(800.0, 600.0));
+
+        runner.handle_physical_resize(PhysicalSize::new(800, 600), 1.0);
+        runner.handle_physical_resize(PhysicalSize::new(1200, 900), 1.5);
+
+        assert_eq!(
+            *observed_sizes.lock().unwrap(),
+            vec![Size::new(800.0, 600.0), Size::new(800.0, 600.0)],
+            "a monitor scale transition should keep the logical viewport stable"
+        );
+        assert_eq!(runner.last_resize_event, Some(Size::new(800.0, 600.0)));
     }
 
     #[test]
