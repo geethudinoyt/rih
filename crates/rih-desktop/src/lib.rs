@@ -396,6 +396,10 @@ fn logical_key_name(key: &Key) -> String {
         Key::Named(NamedKey::Escape) => "Escape".to_string(),
         Key::Named(NamedKey::Backspace) => "Backspace".to_string(),
         Key::Named(NamedKey::Delete) => "Delete".to_string(),
+        Key::Named(NamedKey::ArrowLeft) => "ArrowLeft".to_string(),
+        Key::Named(NamedKey::ArrowRight) => "ArrowRight".to_string(),
+        Key::Named(NamedKey::Home) => "Home".to_string(),
+        Key::Named(NamedKey::End) => "End".to_string(),
         _ => format!("{key:?}"),
     }
 }

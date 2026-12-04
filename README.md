@@ -23,7 +23,7 @@
 | `rih-text` | Backend-neutral text contracts and validating adapter; optional Cosmic Text shaping behind `cosmic-text` feature |
 | `rih-layout` | Arena-backed Flexbox-style layout engine |
 | `rih-render` | Display list, style primitives, vector paths, AI semantic nodes, and pure-Rust software rasterizer |
-| `rih-widgets` | Initial widget tree/runtime with Container, Button, Text, and CustomCanvas |
+| `rih-widgets` | Initial widget tree/runtime with Container, Button, Text, editable TextField, and CustomCanvas |
 | `rih-studio` | Visual designer schema prototype; interactive editor is not implemented yet |
 | `rih-web` | WASM backend stub; browser surface is not implemented yet |
 | `rih-desktop` | Winit desktop event loop and Softbuffer software presentation adapter |
@@ -46,11 +46,11 @@ loop {
 }
 ```
 
-Not implemented yet: GPU acceleration, platform accessibility bridges, text editing and IME composition UI, advanced window management (menus/multiple windows), and the interactive Studio. These are planned milestones, not current features.
+Not implemented yet: GPU acceleration, platform accessibility bridges, advanced text features (grapheme-aware navigation, clipboard, composition UI, and shaping-aware caret placement), advanced window management (menus/multiple windows), and the interactive Studio. These are planned milestones, not current features.
 
 ## Native desktop preview
 
-The optional-at-the-framework-boundary `rih-desktop` crate provides a Winit window/event loop and presents RIH's software-rendered framebuffer with Softbuffer. It translates mouse, touch, wheel, keyboard, modifiers, focus, resize, and IME commit events into `rih-core::Event`; UI coordinates are DPI-independent, with the display list scaled at presentation. Try the runnable example with `cargo run -p rih-desktop --example basic`. Native windows are not opened by headless tests; CI compiles the backend and tests its event/key mapping helpers.
+The optional-at-the-framework-boundary `rih-desktop` crate provides a Winit window/event loop and presents RIH's software-rendered framebuffer with Softbuffer. It translates mouse, touch, wheel, keyboard, modifiers, focus, resize, and IME commit events into `rih-core::Event`; UI coordinates are DPI-independent, with the display list scaled at presentation. The starter `TextField` supports single-line text entry, Unicode-scalar-safe deletion/navigation, selection replacement, and semantic value updates. Try the runnable example with `cargo run -p rih-desktop --example basic`. Native windows are not opened by headless tests; CI compiles the backend and tests its event/key mapping helpers.
 
 ## Development checks
 

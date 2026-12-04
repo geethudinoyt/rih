@@ -4,11 +4,13 @@ pub mod button;
 pub mod canvas;
 pub mod container;
 pub mod text;
+pub mod text_field;
 
 pub use button::Button;
 pub use canvas::CustomCanvas;
 pub use container::Container;
 pub use text::Text;
+pub use text_field::TextField;
 
 use rih_core::{Event, Rect, Size};
 use rih_layout::{LayoutStyle, LayoutTree, NodeId};
@@ -29,6 +31,10 @@ pub trait Widget {
     fn set_focused(&mut self, _focused: bool) {}
 
     fn perform_action(&mut self, _action: SemanticAction) -> bool {
+        false
+    }
+
+    fn set_value(&mut self, _value: &str) -> bool {
         false
     }
 
@@ -150,6 +156,14 @@ impl UiApp {
         )
     }
 
+    /// Sets a widget value exposed by an editable control. IDs should be unique in a tree.
+    pub fn set_value(&mut self, widget_id: &str, value: &str) -> bool {
+        let Some(path) = find_widget_path(self.root.as_ref(), widget_id) else {
+            return false;
+        };
+        set_widget_value_at(self.root.as_mut(), &path, value)
+    }
+
     /// Invokes a widget action exposed by its semantic node. IDs should be unique in a tree.
     /// `Focus` is handled by the runtime; other actions are delegated to the target widget.
     pub fn perform_action(&mut self, widget_id: &str, action: SemanticAction) -> bool {
@@ -220,6 +234,15 @@ fn widget_is_focusable_at(root: &dyn Widget, path: &[usize]) -> bool {
     root.children()
         .get(index)
         .is_some_and(|child| widget_is_focusable_at(child.as_ref(), remainder))
+}
+
+fn set_widget_value_at(root: &mut dyn Widget, path: &[usize], value: &str) -> bool {
+    let Some((&index, remainder)) = path.split_first() else {
+        return root.set_value(value);
+    };
+    root.children_mut()
+        .get_mut(index)
+        .is_some_and(|child| set_widget_value_at(child.as_mut(), remainder, value))
 }
 
 fn perform_widget_action_at(root: &mut dyn Widget, path: &[usize], action: SemanticAction) -> bool {
@@ -460,6 +483,36 @@ mod tests {
         assert!(activated.get());
         assert!(!app.perform_action("missing", SemanticAction::Click));
         assert!(!app.perform_action("root", SemanticAction::Focus));
+    }
+
+    #[test]
+    fn text_field_edits_ime_input_and_supports_semantic_value_updates() {
+        let root = Container::new("root")
+            .with_child(TextField::new("search", "").with_placeholder("Search"));
+        let mut app = UiApp::new(root);
+        assert!(app.set_value("search", "temporary"));
+        assert!(app.set_value("search", ""));
+        let initial = app.render_frame(Size::new(300.0, 60.0));
+        assert_eq!(
+            initial.semantic_root.children[0].role,
+            SemanticRole::TextInput
+        );
+        assert!(app.perform_action("search", SemanticAction::Focus));
+        assert!(app.dispatch_event(&Event::TextInput("हैलो 🌏".into())));
+        let edited = app.render_frame(Size::new(300.0, 60.0));
+        assert_eq!(
+            edited.semantic_root.children[0].value.as_deref(),
+            Some("हैलो 🌏")
+        );
+        assert!(edited.semantic_root.children[0].focused);
+
+        assert!(app.set_value("search", "replacement"));
+        let updated = app.render_frame(Size::new(300.0, 60.0));
+        assert_eq!(
+            updated.semantic_root.children[0].value.as_deref(),
+            Some("replacement")
+        );
+        assert!(!app.set_value("missing", "value"));
     }
 
     #[test]
