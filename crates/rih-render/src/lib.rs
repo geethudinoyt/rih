@@ -1,4 +1,16 @@
-//! Platform-agnostic 2D display list for RIH backends (Desktop GPU, Mobile, Web/WASM).
+//! Platform-agnostic 2D scene graph, web-grade styling, custom vector paths,
+//! and AI-native semantic tree for RIH backends (Desktop GPU, Mobile, Web/WASM).
+
+pub mod path;
+pub mod semantic;
+pub mod style;
+
+pub use path::{Path, PathBuilder, PathVerb};
+pub use semantic::{SemanticAction, SemanticNode, SemanticRole};
+pub use style::{
+    BackdropFilter, Border, BorderRadius, BoxShadow, Brush, GradientStop, LinearGradient,
+    RadialGradient, Transform2D,
+};
 
 use rih_core::{Color, Point, Rect};
 
@@ -7,8 +19,20 @@ use rih_core::{Color, Point, Rect};
 pub enum DrawCommand {
     FillRect {
         rect: Rect,
+        brush: Brush,
+        radius: BorderRadius,
+        border: Option<Border>,
+        shadows: Vec<BoxShadow>,
+        backdrop: Option<BackdropFilter>,
+    },
+    FillPath {
+        path: Path,
+        brush: Brush,
+    },
+    StrokePath {
+        path: Path,
         color: Color,
-        corner_radius: f32,
+        width: f32,
     },
     DrawText {
         origin: Point,
@@ -16,6 +40,16 @@ pub enum DrawCommand {
         color: Color,
         font_size: f32,
     },
+    PushClip {
+        rect: Rect,
+        radius: BorderRadius,
+    },
+    PopClip,
+    PushLayer {
+        opacity: f32,
+        transform: Transform2D,
+    },
+    PopLayer,
 }
 
 /// Ordered list of 2D draw commands emitted during a paint pass.
