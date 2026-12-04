@@ -970,6 +970,58 @@ mod tests {
     }
 
     #[test]
+    fn ignores_zero_sized_resize_but_delivers_the_next_valid_viewport() {
+        let observed_sizes = Arc::new(Mutex::new(Vec::new()));
+        let observed_focus_loss = Arc::new(Mutex::new(false));
+        let observed_focus_gain = Arc::new(Mutex::new(false));
+        let mut runner = DesktopRunner::new(
+            UiApp::new(ResizeProbe {
+                observed_sizes: Arc::clone(&observed_sizes),
+                observed_focus_loss,
+                observed_focus_gain,
+            }),
+            DesktopOptions::default(),
+        );
+
+        runner.app.render_frame(Size::new(960.0, 640.0));
+        runner.scale_factor = 1.5;
+        runner.handle_physical_resize(PhysicalSize::new(0, 900));
+        runner.handle_physical_resize(PhysicalSize::new(1200, 0));
+        assert!(observed_sizes.lock().unwrap().is_empty());
+        assert_eq!(runner.last_resize_event, None);
+
+        runner.handle_physical_resize(PhysicalSize::new(1200, 900));
+        assert_eq!(*observed_sizes.lock().unwrap(), [Size::new(800.0, 600.0)]);
+        assert_eq!(runner.last_resize_event, Some(Size::new(800.0, 600.0)));
+    }
+
+    #[test]
+    fn delivers_rapid_resize_events_in_order_using_the_active_scale() {
+        let observed_sizes = Arc::new(Mutex::new(Vec::new()));
+        let observed_focus_loss = Arc::new(Mutex::new(false));
+        let observed_focus_gain = Arc::new(Mutex::new(false));
+        let mut runner = DesktopRunner::new(
+            UiApp::new(ResizeProbe {
+                observed_sizes: Arc::clone(&observed_sizes),
+                observed_focus_loss,
+                observed_focus_gain,
+            }),
+            DesktopOptions::default(),
+        );
+
+        runner.app.render_frame(Size::new(960.0, 640.0));
+        runner.scale_factor = 1.5;
+        runner.handle_physical_resize(PhysicalSize::new(1200, 900));
+        runner.handle_physical_resize(PhysicalSize::new(1500, 1050));
+
+        assert_eq!(
+            *observed_sizes.lock().unwrap(),
+            [Size::new(800.0, 600.0), Size::new(1000.0, 700.0)]
+        );
+        assert_eq!(runner.last_resize_event, Some(Size::new(1000.0, 700.0)));
+    }
+
+    #[test]
     fn rejects_zero_sized_windows_before_creating_an_event_loop() {
         let result = run(
             UiApp::new(Container::new("root")),
