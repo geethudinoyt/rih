@@ -1,0 +1,409 @@
+//! Browser event conversion helpers. The pure mapping layer is host-testable; DOM adapters are wasm-only.
+
+use rih_core::{Event, KeyEvent, Modifiers, Point, PointerButton, PointerEvent, PointerKind};
+
+/// CSS-pixel bounds of the canvas returned by `getBoundingClientRect`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CssRect {
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Maps a CSS-pixel client coordinate into the canvas's logical coordinate space.
+///
+/// Returns `None` for zero-sized canvas boxes, invalid dimensions, or non-finite coordinates.
+pub fn css_to_canvas_logical(
+    client: (f64, f64),
+    rect: CssRect,
+    logical_size: (f64, f64),
+) -> Option<Point> {
+    let (client_x, client_y) = client;
+    let (logical_width, logical_height) = logical_size;
+    if ![
+        client_x,
+        client_y,
+        rect.left,
+        rect.top,
+        rect.width,
+        rect.height,
+        logical_width,
+        logical_height,
+    ]
+    .into_iter()
+    .all(f64::is_finite)
+        || rect.width <= 0.0
+        || rect.height <= 0.0
+        || logical_width <= 0.0
+        || logical_height <= 0.0
+    {
+        return None;
+    }
+
+    let x = (client_x - rect.left) * logical_width / rect.width;
+    let y = (client_y - rect.top) * logical_height / rect.height;
+    let x = x as f32;
+    let y = y as f32;
+    (x.is_finite() && y.is_finite()).then_some(Point::new(x, y))
+}
+
+/// Computes an intrinsic canvas size from its CSS box and device-pixel ratio.
+///
+/// Positive fractional dimensions are rounded to the nearest pixel; zero CSS dimensions remain
+/// zero. Invalid scales and dimensions that exceed `u32` are rejected.
+pub fn canvas_pixel_size(
+    css_width: f64,
+    css_height: f64,
+    device_pixel_ratio: f64,
+) -> Option<(u32, u32)> {
+    if !css_width.is_finite()
+        || !css_height.is_finite()
+        || !device_pixel_ratio.is_finite()
+        || css_width < 0.0
+        || css_height < 0.0
+        || device_pixel_ratio <= 0.0
+    {
+        return None;
+    }
+    fn dimension(css: f64, scale: f64) -> Option<u32> {
+        let pixels = (css * scale).round();
+        if !pixels.is_finite() || pixels > f64::from(u32::MAX) {
+            None
+        } else {
+            Some(pixels as u32)
+        }
+    }
+    Some((
+        dimension(css_width, device_pixel_ratio)?,
+        dimension(css_height, device_pixel_ratio)?,
+    ))
+}
+
+/// Converts a browser pointer event and canvas geometry into a RIH event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerPhase {
+    Down,
+    Move,
+    Up,
+    Cancel,
+    Leave,
+}
+
+/// Browser pointer sample after extracting browser-specific event fields.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointerSample<'a> {
+    pub phase: PointerPhase,
+    pub pointer_id: i32,
+    pub pointer_type: &'a str,
+    pub client_x: f64,
+    pub client_y: f64,
+    pub rect_left: f64,
+    pub rect_top: f64,
+    pub rect_width: f64,
+    pub rect_height: f64,
+    pub logical_width: f64,
+    pub logical_height: f64,
+    /// DOM button values: primary 0, middle 1, secondary 2; negative means no changed button.
+    pub button: i16,
+    pub modifiers: Modifiers,
+}
+
+/// Maps an extracted pointer sample to one core event. Invalid geometry is ignored safely.
+pub fn map_pointer_sample(sample: PointerSample<'_>) -> Option<Event> {
+    let id = u64::try_from(sample.pointer_id).unwrap_or(0);
+    let kind = match sample.pointer_type {
+        "touch" => PointerKind::Touch,
+        "pen" => PointerKind::Pen,
+        _ => PointerKind::Mouse,
+    };
+    if sample.phase == PointerPhase::Leave {
+        return Some(Event::PointerLeave { id, kind });
+    }
+    let position = css_to_canvas_logical(
+        (sample.client_x, sample.client_y),
+        CssRect {
+            left: sample.rect_left,
+            top: sample.rect_top,
+            width: sample.rect_width,
+            height: sample.rect_height,
+        },
+        (sample.logical_width, sample.logical_height),
+    )?;
+    let button = match sample.button {
+        0 => Some(PointerButton::Primary),
+        1 => Some(PointerButton::Middle),
+        2 => Some(PointerButton::Secondary),
+        _ => None,
+    };
+    let pointer = PointerEvent {
+        id,
+        kind,
+        position,
+        button,
+        modifiers: sample.modifiers,
+    };
+    Some(match sample.phase {
+        PointerPhase::Down => Event::PointerDown(pointer),
+        PointerPhase::Move => Event::PointerMove(pointer),
+        PointerPhase::Up => Event::PointerUp(pointer),
+        PointerPhase::Cancel => Event::PointerCancel(pointer),
+        PointerPhase::Leave => unreachable!("handled above"),
+    })
+}
+
+/// Maps a keyboard DOM event after extracting its key, phase, repeat, and modifier state.
+pub fn map_keyboard_event(key: String, pressed: bool, repeat: bool, modifiers: Modifiers) -> Event {
+    Event::Key(KeyEvent {
+        key,
+        pressed,
+        repeat,
+        modifiers,
+    })
+}
+
+/// Converts DOM modifier flags to the common event representation.
+pub fn map_modifiers(shift: bool, ctrl: bool, alt: bool, meta: bool) -> Modifiers {
+    Modifiers {
+        shift,
+        ctrl,
+        alt,
+        meta,
+    }
+}
+
+/// Converts a browser pointer event to logical coordinates, independent of the DPR backing size.
+/// Pass the same logical size used to lay out the RIH frame (for example, [`crate::WebSurface::logical_size`]).
+#[cfg(target_arch = "wasm32")]
+pub fn pointer_event_to_rih(
+    event: &web_sys::PointerEvent,
+    canvas: &web_sys::HtmlCanvasElement,
+    logical_size: (f64, f64),
+) -> Option<Event> {
+    use wasm_bindgen::JsCast;
+
+    let event_base: &web_sys::Event = event.unchecked_ref();
+    let phase = match event_base.type_().as_str() {
+        "pointerdown" => PointerPhase::Down,
+        "pointermove" => PointerPhase::Move,
+        "pointerup" => PointerPhase::Up,
+        "pointercancel" => PointerPhase::Cancel,
+        "pointerleave" => PointerPhase::Leave,
+        _ => return None,
+    };
+    let mouse: &web_sys::MouseEvent = event.unchecked_ref();
+    let pointer_type = event.pointer_type();
+    let rect = canvas.get_bounding_client_rect();
+    map_pointer_sample(PointerSample {
+        phase,
+        pointer_id: event.pointer_id(),
+        pointer_type: &pointer_type,
+        client_x: f64::from(mouse.client_x()),
+        client_y: f64::from(mouse.client_y()),
+        rect_left: rect.x(),
+        rect_top: rect.y(),
+        rect_width: rect.width(),
+        rect_height: rect.height(),
+        logical_width: logical_size.0,
+        logical_height: logical_size.1,
+        button: mouse.button(),
+        modifiers: map_modifiers(
+            mouse.shift_key(),
+            mouse.ctrl_key(),
+            mouse.alt_key(),
+            mouse.meta_key(),
+        ),
+    })
+}
+
+/// Converts a browser keydown/keyup event to a RIH key event.
+#[cfg(target_arch = "wasm32")]
+pub fn keyboard_event_to_rih(event: &web_sys::KeyboardEvent) -> Option<Event> {
+    use wasm_bindgen::JsCast;
+
+    let event_base: &web_sys::Event = event.unchecked_ref();
+    let pressed = match event_base.type_().as_str() {
+        "keydown" => true,
+        "keyup" => false,
+        _ => return None,
+    };
+    Some(map_keyboard_event(
+        event.key(),
+        pressed,
+        event.repeat(),
+        map_modifiers(
+            event.shift_key(),
+            event.ctrl_key(),
+            event.alt_key(),
+            event.meta_key(),
+        ),
+    ))
+}
+
+/// Maps a browser focus event name to the core focus state event.
+pub fn map_focus_event_type(event_type: &str) -> Option<Event> {
+    match event_type {
+        "focus" | "focusin" => Some(Event::FocusChanged(true)),
+        "blur" | "focusout" => Some(Event::FocusChanged(false)),
+        _ => None,
+    }
+}
+
+/// Converts a browser focus/focusin/blur/focusout event into the core focus state event.
+#[cfg(target_arch = "wasm32")]
+pub fn focus_event_to_rih(event: &web_sys::Event) -> Option<Event> {
+    map_focus_event_type(&event.type_())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(phase: PointerPhase) -> PointerSample<'static> {
+        PointerSample {
+            phase,
+            pointer_id: 7,
+            pointer_type: "mouse",
+            client_x: 140.0,
+            client_y: 95.0,
+            rect_left: 100.0,
+            rect_top: 50.0,
+            rect_width: 200.0,
+            rect_height: 100.0,
+            logical_width: 200.0,
+            logical_height: 100.0,
+            button: 0,
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    #[test]
+    fn maps_css_coordinates_to_logical_canvas_units() {
+        assert_eq!(
+            css_to_canvas_logical(
+                (140.0, 95.0),
+                CssRect {
+                    left: 100.0,
+                    top: 50.0,
+                    width: 200.0,
+                    height: 100.0,
+                },
+                (200.0, 100.0),
+            ),
+            Some(Point::new(40.0, 45.0))
+        );
+        assert_eq!(
+            css_to_canvas_logical(
+                (90.0, 40.0),
+                CssRect {
+                    left: 100.0,
+                    top: 50.0,
+                    width: 200.0,
+                    height: 100.0,
+                },
+                (200.0, 100.0),
+            ),
+            Some(Point::new(-10.0, -10.0))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_or_zero_canvas_geometry() {
+        assert_eq!(
+            css_to_canvas_logical(
+                (1.0, 1.0),
+                CssRect {
+                    left: 0.0,
+                    top: 0.0,
+                    width: 0.0,
+                    height: 10.0,
+                },
+                (10.0, 10.0),
+            ),
+            None
+        );
+        assert_eq!(
+            css_to_canvas_logical(
+                (f64::NAN, 1.0),
+                CssRect {
+                    left: 0.0,
+                    top: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                },
+                (10.0, 10.0),
+            ),
+            None
+        );
+        assert_eq!(canvas_pixel_size(10.0, 10.0, f64::INFINITY), None);
+    }
+
+    #[test]
+    fn computes_device_pixel_canvas_sizes_with_fractional_css_dimensions() {
+        assert_eq!(canvas_pixel_size(200.0, 100.0, 1.5), Some((300, 150)));
+        assert_eq!(canvas_pixel_size(10.25, 4.25, 2.0), Some((21, 9)));
+        assert_eq!(canvas_pixel_size(0.0, 20.0, 2.0), Some((0, 40)));
+        assert_eq!(canvas_pixel_size(-1.0, 20.0, 2.0), None);
+        assert_eq!(canvas_pixel_size(f64::MAX, 20.0, 2.0), None);
+    }
+
+    #[test]
+    fn maps_pointer_phases_buttons_and_device_kinds() {
+        let mut input = sample(PointerPhase::Down);
+        input.pointer_type = "pen";
+        input.button = 2;
+        input.modifiers = map_modifiers(true, true, false, true);
+        assert_eq!(
+            map_pointer_sample(input),
+            Some(Event::PointerDown(PointerEvent {
+                id: 7,
+                kind: PointerKind::Pen,
+                position: Point::new(40.0, 45.0),
+                button: Some(PointerButton::Secondary),
+                modifiers: map_modifiers(true, true, false, true),
+            }))
+        );
+        assert!(matches!(
+            map_pointer_sample(sample(PointerPhase::Up)),
+            Some(Event::PointerUp(_))
+        ));
+        assert!(matches!(
+            map_pointer_sample(sample(PointerPhase::Cancel)),
+            Some(Event::PointerCancel(_))
+        ));
+        assert_eq!(
+            map_pointer_sample(sample(PointerPhase::Leave)),
+            Some(Event::PointerLeave {
+                id: 7,
+                kind: PointerKind::Mouse
+            })
+        );
+    }
+
+    #[test]
+    fn maps_focus_transitions_and_ignores_unrelated_events() {
+        assert_eq!(
+            map_focus_event_type("focusin"),
+            Some(Event::FocusChanged(true))
+        );
+        assert_eq!(
+            map_focus_event_type("blur"),
+            Some(Event::FocusChanged(false))
+        );
+        assert_eq!(map_focus_event_type("click"), None);
+    }
+
+    #[test]
+    fn maps_keyboard_key_repeat_and_modifier_state_without_rewriting_key_names() {
+        let modifiers = map_modifiers(false, true, false, true);
+        assert_eq!(
+            map_keyboard_event("ArrowLeft".to_owned(), true, true, modifiers),
+            Event::Key(KeyEvent {
+                key: "ArrowLeft".to_owned(),
+                pressed: true,
+                repeat: true,
+                modifiers,
+            })
+        );
+    }
+}

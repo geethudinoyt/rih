@@ -13,4 +13,4 @@ rih-render.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "HtmlCanvasElement", "ImageData"] }
+web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "DomRect", "Element", "Event", "HtmlCanvasElement", "ImageData", "KeyboardEvent", "MouseEvent", "PointerEvent"] }

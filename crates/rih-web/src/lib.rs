@@ -1,12 +1,43 @@
 //! WebAssembly (WASM) target backend for RIH.
 //!
-//! This crate provides deterministic software rendering and optional browser canvas upload. DOM
-//! event translation, IME, and browser accessibility integration are not yet implemented.
+//! This crate provides deterministic software rendering, browser canvas upload, and browser-to-core
+//! pointer/key/focus conversion helpers. DOM listener wiring, text input/IME, and browser
+//! accessibility integration are not yet implemented.
 
-use std::fmt;
+use std::{error::Error, fmt};
 
 use rih_core::Color;
-use rih_render::{DisplayList, Framebuffer, FramebufferError, Rasterizer};
+use rih_render::{
+    DisplayList, DrawCommand, Framebuffer, FramebufferError, Rasterizer, Transform2D,
+};
+
+pub mod input;
+
+/// Error while sizing a browser canvas-backed surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebSurfaceError {
+    InvalidCanvasSize,
+    Framebuffer(FramebufferError),
+}
+
+impl fmt::Display for WebSurfaceError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCanvasSize => {
+                formatter.write_str("canvas CSS size or device scale is invalid")
+            }
+            Self::Framebuffer(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl Error for WebSurfaceError {}
+
+impl From<FramebufferError> for WebSurfaceError {
+    fn from(error: FramebufferError) -> Self {
+        Self::Framebuffer(error)
+    }
+}
 
 /// A reusable software surface that can upload frames to an HTML canvas on WebAssembly.
 pub struct WebSurface {
@@ -14,6 +45,8 @@ pub struct WebSurface {
     pub frame_count: u64,
     framebuffer: Framebuffer,
     rasterizer: Rasterizer,
+    logical_size: (f64, f64),
+    scale_factor: f32,
 }
 
 impl fmt::Debug for WebSurface {
@@ -32,6 +65,8 @@ impl Default for WebSurface {
             frame_count: 0,
             framebuffer: Framebuffer::new(0, 0),
             rasterizer: Rasterizer::new(),
+            logical_size: (0.0, 0.0),
+            scale_factor: 1.0,
         }
     }
 }
@@ -53,13 +88,53 @@ impl WebSurface {
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), FramebufferError> {
         let framebuffer = Framebuffer::try_new(width, height)?;
         self.framebuffer = framebuffer;
+        self.logical_size = (f64::from(width), f64::from(height));
+        self.scale_factor = 1.0;
         Ok(())
+    }
+
+    /// Resizes from logical CSS-pixel dimensions while allocating a device-pixel backing surface.
+    /// Display-list coordinates stay in logical units and are scaled during rasterization.
+    pub fn resize_scaled(
+        &mut self,
+        logical_width: f64,
+        logical_height: f64,
+        scale_factor: f64,
+    ) -> Result<(), WebSurfaceError> {
+        if !scale_factor.is_finite() || scale_factor <= 0.0 || scale_factor > f64::from(f32::MAX) {
+            return Err(WebSurfaceError::InvalidCanvasSize);
+        }
+        let (width, height) = input::canvas_pixel_size(logical_width, logical_height, scale_factor)
+            .ok_or(WebSurfaceError::InvalidCanvasSize)?;
+        let framebuffer = Framebuffer::try_new(width, height)?;
+        self.framebuffer = framebuffer;
+        self.logical_size = (logical_width, logical_height);
+        self.scale_factor = scale_factor as f32;
+        Ok(())
+    }
+
+    /// Returns logical CSS-pixel dimensions used for layout and input coordinates.
+    pub fn logical_size(&self) -> (f64, f64) {
+        self.logical_size
     }
 
     /// Clears to transparent and rasterizes a complete display list into the backing surface.
     pub fn submit(&mut self, list: &DisplayList) {
         self.framebuffer.clear(Color::TRANSPARENT);
-        self.rasterizer.rasterize(list, &mut self.framebuffer);
+        if self.scale_factor == 1.0 {
+            self.rasterizer.rasterize(list, &mut self.framebuffer);
+        } else {
+            let mut scaled = DisplayList::new();
+            scaled.push(DrawCommand::PushLayer {
+                opacity: 1.0,
+                transform: Transform2D::scale(self.scale_factor, self.scale_factor),
+            });
+            for command in list.commands() {
+                scaled.push(command.clone());
+            }
+            scaled.push(DrawCommand::PopLayer);
+            self.rasterizer.rasterize(&scaled, &mut self.framebuffer);
+        }
         self.frame_count = self.frame_count.saturating_add(1);
     }
 
@@ -71,6 +146,29 @@ impl WebSurface {
     /// Returns the last submitted RGBA8 bytes in row-major order.
     pub fn pixels(&self) -> &[u8] {
         &self.framebuffer.pixels
+    }
+
+    /// Sizes the backing framebuffer and canvas from its CSS box and device-pixel ratio.
+    ///
+    /// This does not install a resize observer; call it after layout changes and when the browser's
+    /// device-pixel ratio changes. Keep the canvas CSS box explicitly constrained so changing its
+    /// intrinsic pixel size cannot feed back into the CSS size. A failed allocation preserves the
+    /// previous surface.
+    #[cfg(target_arch = "wasm32")]
+    pub fn resize_for_canvas(
+        &mut self,
+        canvas: &web_sys::HtmlCanvasElement,
+        device_pixel_ratio: f64,
+    ) -> Result<(), WebSurfaceError> {
+        let rect = canvas.get_bounding_client_rect();
+        self.resize_scaled(rect.width(), rect.height(), device_pixel_ratio)?;
+        if canvas.width() != self.framebuffer.width {
+            canvas.set_width(self.framebuffer.width);
+        }
+        if canvas.height() != self.framebuffer.height {
+            canvas.set_height(self.framebuffer.height);
+        }
+        Ok(())
     }
 
     /// Uploads the current RGBA framebuffer to an HTML canvas at its intrinsic pixel size.
@@ -146,6 +244,43 @@ mod tests {
             surface.framebuffer().pixel(2, 1),
             Color::TRANSPARENT.to_rgba8()
         );
+    }
+
+    #[test]
+    fn scaled_resize_keeps_logical_input_size_and_rasterizes_at_device_density() {
+        let mut surface = WebSurface::new();
+        surface.resize_scaled(8.0, 6.0, 2.0).unwrap();
+        assert_eq!(surface.logical_size(), (8.0, 6.0));
+        assert_eq!(
+            (surface.framebuffer().width, surface.framebuffer().height),
+            (16, 12)
+        );
+
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(1.0, 1.0, 2.0, 2.0),
+            brush: Brush::Solid(Color::WHITE),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        surface.submit(&list);
+        assert_eq!(surface.framebuffer().pixel(3, 3), Color::WHITE.to_rgba8());
+        assert_eq!(surface.framebuffer().pixel(1, 1), [0; 4]);
+    }
+
+    #[test]
+    fn invalid_scaled_resize_preserves_the_previous_surface() {
+        let mut surface = WebSurface::with_size(2, 2).unwrap();
+        let before = surface.framebuffer().clone();
+        assert_eq!(
+            surface.resize_scaled(8.0, 6.0, f64::NAN),
+            Err(WebSurfaceError::InvalidCanvasSize)
+        );
+        assert_eq!(surface.framebuffer().width, before.width);
+        assert_eq!(surface.framebuffer().height, before.height);
+        assert_eq!(surface.logical_size(), (2.0, 2.0));
     }
 
     #[test]
