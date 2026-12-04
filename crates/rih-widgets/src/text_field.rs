@@ -16,13 +16,21 @@ use crate::Widget;
 
 type ChangeHandler = Box<dyn FnMut(&str)>;
 
+#[derive(Clone)]
+struct EditSnapshot {
+    value: String,
+    cursor: usize,
+    selection_anchor: Option<usize>,
+}
+
+const MAX_UNDO_STEPS: usize = 100;
 const LEFT_INSET: f32 = 10.0;
 const TEXT_ADVANCE: f32 = 6.0;
 const FONT_SIZE: f32 = 14.0;
 
 /// A single-line text editor. Cursor and selection positions are UTF-8 byte offsets that are
-/// always kept on extended grapheme-cluster boundaries. Text shaping can be added by a backend in a later step;
-/// this initial widget uses RIH's deterministic bitmap text path for predictable editing.
+/// always kept on extended grapheme-cluster boundaries. Optional shaping supplies glyph rendering
+/// and geometry; a bounded local history supports undo and redo.
 pub struct TextField {
     pub id: String,
     pub value: String,
@@ -42,6 +50,8 @@ pub struct TextField {
     text_shaper: Option<Arc<dyn TextShaper>>,
     text_style: TextStyle,
     layout_cache: RefCell<Option<(String, Option<Arc<TextLayout>>)>>,
+    undo_stack: Vec<EditSnapshot>,
+    redo_stack: Vec<EditSnapshot>,
 }
 
 impl TextField {
@@ -76,6 +86,8 @@ impl TextField {
                 ..TextStyle::default()
             },
             layout_cache: RefCell::new(None),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         }
     }
 
@@ -127,6 +139,8 @@ impl TextField {
         self.selection_anchor = None;
         self.preedit = None;
         self.drag_pointer = None;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
         self.ensure_cursor_visible(self.configured_visible_chars());
         self.notify_change();
         true
@@ -136,6 +150,51 @@ impl TextField {
         if let Some(handler) = &mut self.on_change {
             handler(&self.value);
         }
+    }
+
+    fn snapshot(&self) -> EditSnapshot {
+        EditSnapshot {
+            value: self.value.clone(),
+            cursor: self.cursor,
+            selection_anchor: self.selection_anchor,
+        }
+    }
+
+    fn record_undo(&mut self) {
+        self.undo_stack.push(self.snapshot());
+        if self.undo_stack.len() > MAX_UNDO_STEPS {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+    }
+
+    fn restore_snapshot(&mut self, snapshot: EditSnapshot) {
+        self.value = snapshot.value;
+        self.cursor = snapshot.cursor.min(self.value.len());
+        self.selection_anchor = snapshot
+            .selection_anchor
+            .filter(|&anchor| anchor <= self.value.len());
+        self.preedit = None;
+        self.ensure_cursor_visible(self.configured_visible_chars());
+        self.notify_change();
+    }
+
+    fn undo(&mut self) -> bool {
+        let Some(snapshot) = self.undo_stack.pop() else {
+            return false;
+        };
+        self.redo_stack.push(self.snapshot());
+        self.restore_snapshot(snapshot);
+        true
+    }
+
+    fn redo(&mut self) -> bool {
+        let Some(snapshot) = self.redo_stack.pop() else {
+            return false;
+        };
+        self.undo_stack.push(self.snapshot());
+        self.restore_snapshot(snapshot);
+        true
     }
 
     fn configured_visible_chars(&self) -> usize {
@@ -209,6 +268,7 @@ impl TextField {
         let Some((start, end)) = self.selection() else {
             return false;
         };
+        self.record_undo();
         self.value.replace_range(start..end, "");
         self.cursor = start;
         self.selection_anchor = None;
@@ -222,6 +282,7 @@ impl TextField {
         if start == end && inserted.is_empty() {
             return false;
         }
+        self.record_undo();
         self.value.replace_range(start..end, &inserted);
         self.cursor = start + inserted.len();
         self.selection_anchor = None;
@@ -297,6 +358,20 @@ impl TextField {
                 self.cursor = self.value.len();
                 return true;
             }
+            let is_undo = name.eq_ignore_ascii_case("z") && !key.modifiers.shift;
+            let is_redo = name.eq_ignore_ascii_case("y")
+                || (name.eq_ignore_ascii_case("z") && key.modifiers.shift);
+            if is_undo || is_redo {
+                if key.pressed && !key.repeat {
+                    if is_undo {
+                        self.undo();
+                    } else {
+                        self.redo();
+                    }
+                    self.ensure_cursor_visible(visible_chars);
+                }
+                return true;
+            }
             return false;
         }
         if !matches!(
@@ -318,6 +393,7 @@ impl TextField {
                     self.delete_selection()
                 } else if self.cursor > 0 {
                     let previous = previous_grapheme_boundary(&self.value, self.cursor);
+                    self.record_undo();
                     self.value.replace_range(previous..self.cursor, "");
                     self.cursor = previous;
                     self.notify_change();
@@ -331,6 +407,7 @@ impl TextField {
                     self.delete_selection()
                 } else if self.cursor < self.value.len() {
                     let next = next_grapheme_boundary(&self.value, self.cursor);
+                    self.record_undo();
                     self.value.replace_range(self.cursor..next, "");
                     self.notify_change();
                     true
@@ -904,6 +981,59 @@ mod tests {
         assert!(field.on_event(&key("a", true, select_all), bounds));
         assert!(field.on_event(&Event::TextInput("नमस्ते".into()), bounds));
         assert_eq!(field.value, "नमस्ते");
+    }
+
+    #[test]
+    fn undo_redo_restore_unicode_edits_and_selection() {
+        let bounds = Rect::new(0.0, 0.0, 240.0, 40.0);
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        let mut field = TextField::new("field", "e\u{301}🌏");
+        field.set_focused(true);
+
+        assert!(field.on_event(&key("Backspace", true, Modifiers::default()), bounds));
+        assert_eq!(field.value, "e\u{301}");
+        assert!(field.on_event(&key("z", true, ctrl), bounds));
+        assert_eq!(field.value, "e\u{301}🌏");
+        assert_eq!(field.cursor, "e\u{301}🌏".len());
+
+        assert!(field.on_event(&key("y", true, ctrl), bounds));
+        assert_eq!(field.value, "e\u{301}");
+        assert!(field.on_event(&key("z", true, ctrl), bounds));
+        assert_eq!(field.value, "e\u{301}🌏");
+
+        field.selection_anchor = Some(0);
+        field.cursor = field.value.len();
+        assert!(field.on_event(&Event::TextInput("नमस्ते".into()), bounds));
+        assert_eq!(field.value, "नमस्ते");
+        assert!(field.on_event(&key("z", true, ctrl), bounds));
+        assert_eq!(field.value, "e\u{301}🌏");
+        assert_eq!(field.selection(), Some((0, "e\u{301}🌏".len())));
+
+        let shift_ctrl = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        assert!(field.on_event(&key("z", true, shift_ctrl), bounds));
+        assert_eq!(field.value, "नमस्ते");
+    }
+
+    #[test]
+    fn programmatic_value_replacement_starts_a_new_undo_history() {
+        let bounds = Rect::new(0.0, 0.0, 240.0, 40.0);
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        let mut field = TextField::new("field", "before");
+        field.set_focused(true);
+        field.on_event(&Event::TextInput("!".into()), bounds);
+        assert!(field.set_value("external"));
+        field.on_event(&key("z", true, ctrl), bounds);
+        assert_eq!(field.value, "external");
     }
 
     #[test]
