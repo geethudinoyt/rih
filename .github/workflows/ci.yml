@@ -44,6 +44,6 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
       - name: Install Xvfb and X11 keyboard runtime
-        run: sudo apt-get update && sudo apt-get install --yes xvfb libxkbcommon-x11-0 xdotool
+        run: sudo apt-get update && sudo apt-get install --yes xvfb libxkbcommon-x11-0 xdotool x11-utils
       - name: Test native keyboard input, resize, and presentation under Xvfb
-        run: xvfb-run -a cargo test -p rih-desktop native_window_smoke_exercises_keyboard_pointer_resize_and_presents -- --ignored --nocapture
+        run: xvfb-run -a cargo test -p rih-desktop native_window_smoke_exercises_keyboard_pointer_focus_resize_and_presents -- --ignored --nocapture

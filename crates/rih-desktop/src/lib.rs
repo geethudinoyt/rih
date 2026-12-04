@@ -531,6 +531,7 @@ mod tests {
 
     struct ResizeProbe {
         observed_sizes: Arc<Mutex<Vec<Size>>>,
+        observed_focus_loss: Arc<Mutex<bool>>,
     }
 
     fn drive_native_input(window_title: &str, text: &str) -> Result<(), String> {
@@ -592,6 +593,26 @@ mod tests {
         if !click.success() {
             return Err("xdotool failed to click the native window".to_string());
         }
+        let root_window = Command::new("xwininfo")
+            .args(["-root", "-int"])
+            .output()
+            .map_err(|error| format!("could not inspect the X11 root window: {error}"))?;
+        if !root_window.status.success() {
+            return Err("xwininfo failed to inspect the X11 root window".to_string());
+        }
+        let root_id = String::from_utf8_lossy(&root_window.stdout)
+            .lines()
+            .find_map(|line| line.strip_prefix("xwininfo: Window id:"))
+            .and_then(|line| line.split_whitespace().next())
+            .map(str::to_owned)
+            .ok_or_else(|| "xwininfo did not report the X11 root window ID".to_string())?;
+        let focus_root = Command::new("xdotool")
+            .args(["windowfocus", "--sync", &root_id])
+            .status()
+            .map_err(|error| format!("could not send focus to the X11 root window: {error}"))?;
+        if !focus_root.success() {
+            return Err("xdotool could not focus the X11 root window".to_string());
+        }
         std::thread::sleep(Duration::from_millis(100));
         Ok(())
     }
@@ -608,11 +629,16 @@ mod tests {
         fn paint(&self, _bounds: Rect, _list: &mut DisplayList) {}
 
         fn on_event(&mut self, event: &Event, _bounds: Rect) -> bool {
-            if let Event::Resized(size) = event {
-                self.observed_sizes.lock().unwrap().push(*size);
-                true
-            } else {
-                false
+            match event {
+                Event::Resized(size) => {
+                    self.observed_sizes.lock().unwrap().push(*size);
+                    true
+                }
+                Event::FocusChanged(false) => {
+                    *self.observed_focus_loss.lock().unwrap() = true;
+                    true
+                }
+                _ => false,
             }
         }
 
@@ -624,7 +650,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires an X11 display; CI executes this under Xvfb"]
-    fn native_window_smoke_exercises_keyboard_pointer_resize_and_presents() {
+    fn native_window_smoke_exercises_keyboard_pointer_focus_resize_and_presents() {
         use rih_widgets::Button;
         use std::time::Duration;
         use winit::platform::x11::EventLoopBuilderExtX11;
@@ -636,6 +662,7 @@ mod tests {
             .expect("Xvfb should provide an X11 event loop");
         let proxy = event_loop.create_proxy();
         let observed_sizes = Arc::new(Mutex::new(Vec::new()));
+        let observed_focus_loss = Arc::new(Mutex::new(false));
         let input_value = Arc::new(Mutex::new(String::new()));
         let input_value_for_callback = Arc::clone(&input_value);
         let button_clicked = Arc::new(Mutex::new(false));
@@ -650,6 +677,7 @@ mod tests {
             }))
             .with_child(ResizeProbe {
                 observed_sizes: Arc::clone(&observed_sizes),
+                observed_focus_loss: Arc::clone(&observed_focus_loss),
             });
         let mut runner = DesktopRunner::new(
             UiApp::new(root),
@@ -696,6 +724,10 @@ mod tests {
         assert!(
             *button_clicked.lock().unwrap(),
             "native pointer click did not activate the Button"
+        );
+        assert!(
+            *observed_focus_loss.lock().unwrap(),
+            "native focus loss was not dispatched to the widget tree"
         );
 
         assert!(
