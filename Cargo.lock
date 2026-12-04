@@ -233,11 +233,6 @@ dependencies = [
 [[package]]
 name = "rih-studio"
 version = "0.1.0"
-dependencies = [
- "rih-core",
- "rih-layout",
- "rih-widgets",
-]
 
 [[package]]
 name = "rih-text"

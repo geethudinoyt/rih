@@ -6,8 +6,3 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Visual Form Designer and two-way UI schema for RIH"
-
-[dependencies]
-rih-core.workspace = true
-rih-layout.workspace = true
-rih-widgets.workspace = true
