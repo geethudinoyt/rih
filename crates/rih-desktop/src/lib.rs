@@ -106,6 +106,7 @@ struct DesktopRunner {
     last_resize_event: Option<Size>,
     pending_resize: Option<(u32, u32)>,
     exit_after_size: Option<(u32, u32)>,
+    exit_after_logical_size: Option<Size>,
     exit_after_frame: bool,
     modifiers: ModifiersState,
     ime_composing: bool,
@@ -129,6 +130,7 @@ impl DesktopRunner {
             last_resize_event: None,
             pending_resize: None,
             exit_after_size: None,
+            exit_after_logical_size: None,
             exit_after_frame: false,
             modifiers: ModifiersState::empty(),
             ime_composing: false,
@@ -159,6 +161,8 @@ impl DesktopRunner {
             self.app.set_clipboard_if_absent(SystemClipboard(clipboard));
         }
         if let Some((width, height)) = self.pending_resize.take() {
+            self.exit_after_logical_size =
+                physical_to_logical_size(width, height, window.scale_factor());
             let _ = window.request_inner_size(PhysicalSize::new(width, height));
         }
         window.request_redraw();
@@ -277,17 +281,7 @@ impl DesktopRunner {
                 event_loop,
                 format!("failed to present desktop frame: {error}"),
             );
-        } else if self.exit_after_frame
-            && self
-                .exit_after_size
-                .is_none_or(|expected_size| self.surface_size == Some(expected_size))
-            && self.exit_after_size.is_none_or(|(width, height)| {
-                self.last_resize_event.is_some_and(|size| {
-                    (size.width - width as f32).abs() < 0.1
-                        && (size.height - height as f32).abs() < 0.1
-                })
-            })
-        {
+        } else if self.exit_after_frame && self.resize_ready() {
             event_loop.exit();
         }
     }
@@ -295,6 +289,20 @@ impl DesktopRunner {
     fn fail(&mut self, event_loop: &ActiveEventLoop, message: String) {
         self.failure = Some(message);
         event_loop.exit();
+    }
+
+    fn resize_ready(&self) -> bool {
+        let Some(physical) = self.exit_after_size else {
+            return true;
+        };
+        let Some(logical) = self.exit_after_logical_size else {
+            return false;
+        };
+        self.surface_size == Some(physical)
+            && self.last_resize_event.is_some_and(|size| {
+                (size.width - logical.width).abs() < 0.1
+                    && (size.height - logical.height).abs() < 0.1
+            })
     }
 
     fn logical_position(&self, position: PhysicalPosition<f64>) -> Point {
@@ -337,23 +345,15 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
         if let Some((width, height)) = event.resize_to {
             self.exit_after_size = Some((width, height));
             if let Some(window) = &self.window {
+                self.exit_after_logical_size =
+                    physical_to_logical_size(width, height, window.scale_factor());
                 let _ = window.request_inner_size(PhysicalSize::new(width, height));
             } else {
                 self.pending_resize = Some((width, height));
             }
         }
         self.exit_after_frame |= event.exit_after_frame;
-        if self.exit_after_frame
-            && self
-                .exit_after_size
-                .is_none_or(|expected_size| self.surface_size == Some(expected_size))
-            && self.exit_after_size.is_none_or(|(width, height)| {
-                self.last_resize_event.is_some_and(|size| {
-                    (size.width - width as f32).abs() < 0.1
-                        && (size.height - height as f32).abs() < 0.1
-                })
-            })
-        {
+        if self.exit_after_frame && self.resize_ready() {
             event_loop.exit();
         } else if let Some(window) = &self.window {
             window.request_redraw();
@@ -588,6 +588,14 @@ mod tests {
         observed_focus_loss: Arc<Mutex<bool>>,
     }
 
+    fn smoke_scale_factor() -> f64 {
+        std::env::var("WINIT_X11_SCALE_FACTOR")
+            .ok()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|scale| scale.is_finite() && *scale > 0.0)
+            .unwrap_or(1.0)
+    }
+
     fn drive_native_input(window_title: &str, text: &str) -> Result<(), String> {
         use std::process::Command;
         use std::time::Duration;
@@ -637,8 +645,18 @@ mod tests {
                 return Err("xdotool failed to send keyboard or clipboard input".to_string());
             }
         }
+        let scale = smoke_scale_factor();
+        let pointer_x = (260.0 * scale).round().to_string();
+        let pointer_y = (20.0 * scale).round().to_string();
         let move_pointer = Command::new("xdotool")
-            .args(["mousemove", "--sync", "--window", &window_id, "260", "20"])
+            .args([
+                "mousemove",
+                "--sync",
+                "--window",
+                &window_id,
+                &pointer_x,
+                &pointer_y,
+            ])
             .status()
             .map_err(|error| format!("could not move the native pointer: {error}"))?;
         if !move_pointer.success() {
@@ -719,6 +737,12 @@ mod tests {
             .build()
             .expect("Xvfb should provide an X11 event loop");
         let proxy = event_loop.create_proxy();
+        let scale = smoke_scale_factor();
+        let resize_to = (
+            (480.0 * scale).round() as u32,
+            (300.0 * scale).round() as u32,
+        );
+        let logical_resize = physical_to_logical_size(resize_to.0, resize_to.1, scale).unwrap();
         let observed_sizes = Arc::new(Mutex::new(Vec::new()));
         let observed_focus_loss = Arc::new(Mutex::new(false));
         let input_value = Arc::new(Mutex::new(String::new()));
@@ -751,7 +775,7 @@ mod tests {
             let input_result = drive_native_input("RIH native smoke test", "x");
             let _ = input_result_sender.send(input_result);
             let _ = proxy.send_event(DesktopUserEvent {
-                resize_to: Some((480, 300)),
+                resize_to: Some(resize_to),
                 exit_after_frame: true,
                 force_exit: false,
             });
@@ -792,24 +816,34 @@ mod tests {
             runner.failure.is_none(),
             "desktop runner reported a failure"
         );
-        assert!(runner.window.is_some(), "native window was not created");
+        let window = runner
+            .window
+            .as_ref()
+            .expect("native window was not created");
+        assert!((window.scale_factor() - scale).abs() < 0.01);
         let framebuffer = runner
             .framebuffer
             .as_ref()
             .expect("native window never presented a framebuffer");
-        assert_eq!((framebuffer.width, framebuffer.height), (480, 300));
+        assert_eq!((framebuffer.width, framebuffer.height), resize_to);
         assert_eq!(
-            framebuffer.pixel(240, 150),
+            framebuffer.pixel(resize_to.0 / 2, resize_to.1 / 2),
             Color::from_hex(0x123456).to_rgba8(),
             "presented framebuffer did not contain the RIH scene background"
         );
-        assert_eq!(runner.surface_size, Some((480, 300)));
+        assert_eq!(runner.surface_size, Some(resize_to));
+        assert_eq!(
+            runner.exit_after_logical_size,
+            Some(logical_resize),
+            "physical target dimensions were not converted back to logical dimensions"
+        );
         assert!(
             observed_sizes
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|size| (size.width - 480.0).abs() < 0.1 && (size.height - 300.0).abs() < 0.1),
+                .any(|size| (size.width - logical_resize.width).abs() < 0.1
+                    && (size.height - logical_resize.height).abs() < 0.1),
             "resized window dimensions were not dispatched to the widget tree"
         );
     }
