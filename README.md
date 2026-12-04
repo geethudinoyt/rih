@@ -1,32 +1,54 @@
 # RIH — Rust Interface Harness
 
-**RIH** (*Rust Interface Harness*) is a batteries-included, cross-platform native GUI framework written in pure Rust — designed for **Desktop (Windows, macOS, Linux)**, **Mobile (Android, iOS)**, and **Web (WASM)**, complete with a **Visual Form Designer (`rih-studio`)**.
+**RIH** is an early-stage, zero-dependency Rust GUI framework project aiming to support Desktop (Windows, macOS, Linux), Mobile (Android, iOS), and WebAssembly, with a visual designer (`rih-studio`) planned as part of the framework. The repository currently contains the foundational core, layout, software-rendering, and widget-runtime prototypes; it is **not yet a production GUI framework** and does not yet ship native window or GPU backends.
 
-## Vision
+## Project goals
 
-Write one clean Rust codebase and ship blazing-fast, memory-safe native applications everywhere:
-- **Zero webview bloat** — custom GPU-accelerated 2D rendering pipeline
-- **Batteries included** — reactive state, layout engine, theming, standard widgets, dialogs, and accessibility
-- **Visual Form Designer (`rih-studio`)** — drag-and-drop UI builder with two-way Rust code/schema sync, built using RIH itself
-- **True cross-platform** — Desktop, Mobile, and WebAssembly sharing one unified core
+- Build a Rust-first UI framework with no third-party runtime dependencies in its core.
+- Offer reactive state, cross-platform input primitives, layout, widgets, and an inspectable semantic UI tree.
+- Support polished styling and a custom vector Canvas API.
+- Provide a visual form designer with Rust/schema synchronization.
+- Keep platform-specific code at narrow OS, hardware, or browser boundaries.
 
-## Workspace Architecture
+## Workspace
 
-| Crate | Purpose |
+| Crate | Current role |
 | --- | --- |
-| `rih` | Main umbrella SDK crate (re-exports core, layout, render, widgets) |
-| `rih-core` | Reactive signals, geometry primitives, events, theme tokens, app lifecycle |
-| `rih-layout` | Custom Flexbox & Grid layout engine |
-| `rih-render` | Platform-agnostic 2D scene graph & GPU draw command list |
-| `rih-widgets` | Standard widget library (Button, Text, Input, Container, Table, Modal, etc.) |
-| `rih-studio` | Visual Form Designer & two-way UI schema |
-| `rih-web` | WebAssembly (WASM) backend targeting HTML5 Canvas / WebGPU |
+| `rih` | Umbrella SDK and prelude re-exports |
+| `rih-core` | Geometry, color, reactive signals, and unified input events |
+| `rih-layout` | Arena-backed Flexbox-style layout engine |
+| `rih-render` | Display list, style primitives, vector paths, AI semantic nodes, and pure-Rust software rasterizer |
+| `rih-widgets` | Initial widget tree/runtime with Container, Button, Text, and CustomCanvas |
+| `rih-studio` | Visual designer schema prototype; interactive editor is not implemented yet |
+| `rih-web` | WASM backend stub; browser surface is not implemented yet |
+
+## Current renderer support
+
+The software rasterizer currently draws rounded rectangles, solid/linear/radial fills, borders, clipping, vector path fills/strokes (including flattened quadratic/cubic curves and circular arcs), and a deterministic built-in 5×7 text fallback. The fallback maps lowercase Latin letters to uppercase glyphs and unsupported characters to `?`; it is intended for demos/tests, not production typography.
+
+Not implemented yet: native text shaping, OS/window surfaces, GPU acceleration, shadows, backdrop blur, layer opacity/transforms, accessibility bridges, and the interactive Studio. These are planned milestones, not current features.
+
+## Development checks
+
+GitHub Actions runs:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+The local sandbox is intentionally kept light; CI is the source of truth for workspace checks.
 
 ## Roadmap
 
-- [x] **Phase 0:** Workspace setup, architecture blueprint, GitHub Actions CI
-- [ ] **Phase 1:** `rih-core` (reactive signals, geometry, theme) & `rih-layout` (Flexbox engine + unit tests)
-- [ ] **Phase 2:** `rih-render` (2D scene graph, software/GPU renderer) & `rih-widgets` (core widget kit)
-- [ ] **Phase 3:** `rih-studio` (Visual Form Designer MVP + live preview)
-- [ ] **Phase 4:** `rih-web` (WASM playground & live browser demos)
-- [ ] **Phase 5:** Mobile platform backends (Android & iOS touch/IME/safe-area support)
+- [x] Workspace foundation and GitHub Actions CI
+- [x] Core geometry, colors, reactive signals, unified input events, and initial Flexbox tree
+- [x] Initial DisplayList, style primitives, semantic nodes, software rasterizer, and widget runtime
+- [ ] Complete renderer effects (shadows, layer opacity/transforms, blur, rounded clipping) and improve performance
+- [ ] Production text pipeline and native desktop window/input backend
+- [ ] Expand widgets, accessibility, keyboard/focus, IME, and automated visual tests
+- [ ] Interactive `rih-studio` with live preview and code/schema synchronization
+- [ ] Web/WASM and then Android/iOS platform backends
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the design blueprint and implementation boundaries.

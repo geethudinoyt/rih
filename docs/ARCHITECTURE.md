@@ -15,6 +15,12 @@
    - **Mobile (Android, iOS):** Touch/gesture pipeline, mobile IME, safe-area insets
    - **Web (WASM):** HTML5 Canvas / WebGPU backend via `rih-web`
 
+## Current Implementation Status (Prototype)
+
+The workspace currently provides an initial core/event/signal layer, an arena-backed Flexbox-style layout tree, a `DisplayList`, style and semantic primitives, an early widget runtime, and a deterministic pure-Rust software rasterizer. The software backend currently supports rounded rectangle fills, solid/linear/radial brushes, simple borders and rectangular clip stacks, even-odd vector path fills, round-ended/joined path strokes, quadratic/cubic curve flattening, circular arcs, and a compact 5×7 fallback font.
+
+This is an engine prototype, **not a production GUI toolkit**. Native windows, GPU acceleration, OS text shaping, accessibility bridges, full focus/keyboard/IME behavior, backdrop blur, shadows, composited layer opacity/transforms, rounded clip masks, the interactive Studio, and working platform backends remain unimplemented. The tiny built-in font deliberately maps lowercase to uppercase and unsupported code points to `?`; it is only for deterministic demos/tests until platform text backends are built. GitHub Actions checks formatting, Clippy, and unit tests, but do not imply cross-platform or production readiness.
+
 ## Frame Pipeline
 
 ```text
