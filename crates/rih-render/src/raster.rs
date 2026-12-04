@@ -27,8 +27,8 @@ impl Framebuffer {
 
     pub fn clear(&mut self, color: Color) {
         let rgba = color.to_rgba8();
-        for chunk in self.pixels.chunks_exact_mut(4) {
-            chunk.copy_from_slice(&rgba);
+        for pixel in self.pixels.chunks_mut(4) {
+            pixel.copy_from_slice(&rgba);
         }
     }
 

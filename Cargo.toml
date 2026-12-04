@@ -22,5 +22,3 @@ rih-core = { path = "crates/rih-core" }
 rih-layout = { path = "crates/rih-layout" }
 rih-render = { path = "crates/rih-render" }
 rih-widgets = { path = "crates/rih-widgets" }
-rih-studio = { path = "crates/rih-studio" }
-rih-web = { path = "crates/rih-web" }
