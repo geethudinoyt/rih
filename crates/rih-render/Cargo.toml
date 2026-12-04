@@ -13,3 +13,7 @@ rih-core.workspace = true
 [[bench]]
 name = "path_fill"
 harness = false
+
+[[bench]]
+name = "path_stroke"
+harness = false

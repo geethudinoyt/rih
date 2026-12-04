@@ -1620,10 +1620,156 @@ fn stroke_path(
     };
 
     let half_width = screen_width * 0.5;
+    let max_distance = half_width + 0.5;
+    let search_radius = stroke_search_radius(&contours, fb.width, fb.height, max_distance);
+    let Some(segments) = build_stroke_segments(&contours, search_radius) else {
+        stroke_path_point_sampled(fb, &contours, color, screen_width, clip);
+        return;
+    };
+    let mut row_segments = Vec::<StrokeSegment>::new();
+    if row_segments.try_reserve_exact(segments.len()).is_err() {
+        stroke_path_point_sampled(fb, &contours, color, screen_width, clip);
+        return;
+    }
+
+    // Keep the original distance calculation, but visit only segments whose expanded
+    // bounds could reach this row and pixel.
+    for y in y0..y1 {
+        let sample_y = y as f32 + 0.5;
+        row_segments.clear();
+        row_segments.extend(
+            segments
+                .iter()
+                .filter(|segment| sample_y >= segment.min_y && sample_y <= segment.max_y)
+                .copied(),
+        );
+
+        for x in x0..x1 {
+            let point = Point::new(x as f32 + 0.5, sample_y);
+            let distance = min_distance_to_segments(point, &row_segments);
+            let stroke_coverage = (max_distance - distance).clamp(0.0, 1.0);
+            if stroke_coverage <= 0.0 {
+                continue;
+            }
+            let coverage = stroke_coverage * clip.coverage(point);
+            if coverage > 0.0 {
+                let mut src = color;
+                src.a *= coverage;
+                fb.blend_pixel(x, y, src);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct StrokeSegment {
+    start: Point,
+    end: Point,
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+}
+
+impl StrokeSegment {
+    fn new(start: Point, end: Point, search_radius: f32) -> Self {
+        Self {
+            start,
+            end,
+            min_x: start.x.min(end.x) - search_radius,
+            max_x: start.x.max(end.x) + search_radius,
+            min_y: start.y.min(end.y) - search_radius,
+            max_y: start.y.max(end.y) + search_radius,
+        }
+    }
+}
+
+fn stroke_search_radius(
+    contours: &[Contour],
+    viewport_width: u32,
+    viewport_height: u32,
+    max_distance: f32,
+) -> f32 {
+    let mut magnitude = max_distance
+        .max(viewport_width as f32)
+        .max(viewport_height as f32);
+    for point in contours.iter().flat_map(|contour| contour.points.iter()) {
+        magnitude = magnitude.max(point.x.abs()).max(point.y.abs());
+    }
+    // Keep broad-phase rejection conservative in the face of f32 projection error.
+    max_distance + magnitude * f32::EPSILON * 8.0
+}
+
+fn build_stroke_segments(contours: &[Contour], search_radius: f32) -> Option<Vec<StrokeSegment>> {
+    let mut segment_count = 0_usize;
+    for contour in contours {
+        segment_count = segment_count.checked_add(contour.points.len().saturating_sub(1))?;
+        if contour.closed && contour.points.len() > 1 {
+            segment_count = segment_count.checked_add(1)?;
+        }
+    }
+
+    let mut segments = Vec::<StrokeSegment>::new();
+    segments.try_reserve_exact(segment_count).ok()?;
+    for contour in contours {
+        for pair in contour.points.windows(2) {
+            segments.push(StrokeSegment::new(pair[0], pair[1], search_radius));
+        }
+        if contour.closed && contour.points.len() > 1 {
+            segments.push(StrokeSegment::new(
+                *contour.points.last().unwrap_or(&contour.points[0]),
+                contour.points[0],
+                search_radius,
+            ));
+        }
+    }
+    Some(segments)
+}
+
+fn min_distance_to_segments(point: Point, segments: &[StrokeSegment]) -> f32 {
+    let mut min_distance = f32::INFINITY;
+    for segment in segments {
+        if point.x < segment.min_x
+            || point.x > segment.max_x
+            || point.y < segment.min_y
+            || point.y > segment.max_y
+        {
+            continue;
+        }
+        min_distance = min_distance.min(point_segment_distance(point, segment.start, segment.end));
+        if min_distance == 0.0 {
+            break;
+        }
+    }
+    min_distance
+}
+
+fn stroke_path_point_sampled(
+    fb: &mut RasterTarget<'_>,
+    contours: &[Contour],
+    color: Color,
+    screen_width: f32,
+    clip: &ClipState,
+) {
+    let Some(path_bounds) = contours_bounds(contours) else {
+        return;
+    };
+    let outset = screen_width * 0.5 + 0.5;
+    let bounds = Rect::new(
+        path_bounds.origin.x - outset,
+        path_bounds.origin.y - outset,
+        path_bounds.size.width + outset * 2.0,
+        path_bounds.size.height + outset * 2.0,
+    );
+    let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip.bounds) else {
+        return;
+    };
+
+    let half_width = screen_width * 0.5;
     for y in y0..y1 {
         for x in x0..x1 {
             let point = Point::new(x as f32 + 0.5, y as f32 + 0.5);
-            let distance = min_distance_to_path(point, &contours);
+            let distance = min_distance_to_path(point, contours);
             let coverage = (half_width + 0.5 - distance).clamp(0.0, 1.0) * clip.coverage(point);
             if coverage > 0.0 {
                 let mut src = color;
@@ -2603,6 +2749,71 @@ mod tests {
         });
         rasterize(&stroke, &mut fb);
         assert_eq!(fb.pixel(12, 2), Color::WHITE.to_rgba8());
+    }
+
+    #[test]
+    fn stroke_segment_culling_matches_point_sampled_reference() {
+        let mut builder = PathBuilder::new();
+        builder
+            .move_to(4.25, 8.5)
+            .cubic_to(12.0, 0.0, 20.0, 18.0, 29.0, 6.0)
+            .quad_to(38.0, 14.0, 30.0, 24.0)
+            .line_to(5.0, 27.0)
+            .close()
+            .move_to(33.0, 7.0)
+            .arc(42.0, 15.0, 9.0, -1.2, 4.5)
+            .line_to(35.0, 22.0);
+        let path = builder.build();
+        let clip = ClipState::new(Rect::new(0.0, 0.0, 56.0, 48.0)).push(
+            Rect::new(2.3, 3.1, 49.2, 42.0),
+            BorderRadius {
+                top_left: 3.0,
+                top_right: 5.0,
+                bottom_right: 2.0,
+                bottom_left: 4.0,
+            },
+            Transform2D::IDENTITY,
+        );
+        let cases = [
+            (0.75, Transform2D::IDENTITY),
+            (2.5, Transform2D::translate(0.35, 0.6)),
+            (
+                4.0,
+                Transform2D {
+                    m: [0.95, 0.15, -0.1, 1.05, 1.25, -0.4],
+                },
+            ),
+        ];
+        let color = Color::rgba(0.9, 0.2, 0.6, 0.75);
+        let local_contours = flatten_path(&path);
+
+        for (width, transform) in cases {
+            let contours = transform_contours(&local_contours, transform).unwrap();
+            let screen_width = width * transform_scale(transform).unwrap();
+            let mut actual = Framebuffer::new(56, 48);
+            let mut expected = Framebuffer::new(56, 48);
+            actual.clear(Color::rgba(0.08, 0.12, 0.18, 0.7));
+            expected.clear(Color::rgba(0.08, 0.12, 0.18, 0.7));
+            stroke_path(
+                &mut RasterTarget::full(&mut actual),
+                &path,
+                color,
+                width,
+                transform,
+                &clip,
+            );
+            stroke_path_point_sampled(
+                &mut RasterTarget::full(&mut expected),
+                &contours,
+                color,
+                screen_width,
+                &clip,
+            );
+            assert_eq!(
+                actual.pixels, expected.pixels,
+                "stroke mismatch at width {width}"
+            );
+        }
     }
 
     #[test]
