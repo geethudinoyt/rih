@@ -5,7 +5,12 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Backend-neutral text styles, shaping, and layout contracts for RIH"
+description = "Backend-neutral text contracts and optional Cosmic Text shaping for RIH"
+
+[features]
+default = []
+cosmic-text = ["dep:cosmic-text"]
 
 [dependencies]
 rih-core.workspace = true
+cosmic-text = { version = "0.19", optional = true }

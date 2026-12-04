@@ -5,7 +5,7 @@
 //! bitmap fallback; platform backends can provide shaped text using native facilities.
 
 use rih_core::{Color, Point, Rect};
-use rih_text::TextLayout;
+use rih_text::{PositionedGlyph, TextLayout};
 
 use crate::{
     BackdropFilter, BorderRadius, BoxShadow, Brush, DisplayList, DrawCommand, LinearGradient, Path,
@@ -2293,6 +2293,26 @@ fn draw_text_layout(
         return;
     }
 
+    let glyph_count: usize = paint
+        .layout
+        .lines
+        .iter()
+        .flat_map(|line| &line.runs)
+        .map(|run| run.glyphs.len())
+        .sum();
+    if glyph_count > 0
+        && paint
+            .layout
+            .lines
+            .iter()
+            .flat_map(|line| &line.runs)
+            .flat_map(|run| &run.glyphs)
+            .all(|glyph| glyph.raster.is_some())
+    {
+        draw_positioned_glyph_rasters(fb, paint.origin, paint.layout, paint.color, transform, clip);
+        return;
+    }
+
     for line in &paint.layout.lines {
         let Some(line_source) = paint.source.get(line.source_range.clone()) else {
             draw_text(
@@ -2317,6 +2337,84 @@ fn draw_text_layout(
             transform,
             clip,
         );
+    }
+}
+
+fn draw_positioned_glyph_rasters(
+    fb: &mut RasterTarget<'_>,
+    origin: Point,
+    layout: &TextLayout,
+    color: Color,
+    transform: Transform2D,
+    clip: &ClipState,
+) {
+    for line in &layout.lines {
+        for run in &line.runs {
+            for glyph in &run.glyphs {
+                if let Some(raster) = &glyph.raster {
+                    draw_glyph_raster(
+                        fb,
+                        origin,
+                        line.baseline,
+                        glyph,
+                        raster.width,
+                        raster.height,
+                        raster.offset,
+                        &raster.coverage,
+                        color,
+                        transform,
+                        clip,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_glyph_raster(
+    fb: &mut RasterTarget<'_>,
+    origin: Point,
+    baseline: f32,
+    glyph: &PositionedGlyph,
+    width: u32,
+    height: u32,
+    raster_offset: Point,
+    coverage: &[u8],
+    color: Color,
+    transform: Transform2D,
+    clip: &ClipState,
+) {
+    let raster_origin = Point::new(
+        origin.x + glyph.origin.x + raster_offset.x,
+        origin.y + baseline + glyph.origin.y + raster_offset.y,
+    );
+    if !point_is_finite(raster_origin) {
+        return;
+    }
+    for y in 0..height {
+        for x in 0..width {
+            let value = coverage[(y as usize) * width as usize + x as usize];
+            if value == 0 {
+                continue;
+            }
+            let pixel_color =
+                Color::rgba(color.r, color.g, color.b, color.a * (value as f32 / 255.0));
+            let pixel = Rect::new(
+                raster_origin.x + x as f32,
+                raster_origin.y + y as f32,
+                1.0,
+                1.0,
+            );
+            fill_rounded_rect_transformed(
+                fb,
+                pixel,
+                &Brush::Solid(pixel_color),
+                BorderRadius::ZERO,
+                transform,
+                clip,
+            );
+        }
     }
 }
 
@@ -2615,7 +2713,10 @@ fn sample_stops(stops: &[crate::GradientStop], t: f32) -> Color {
 mod tests {
     use super::*;
     use crate::{GradientStop, PathBuilder};
-    use rih_text::{FontMetrics, TextLine};
+    use rih_text::{
+        FontId, FontMetrics, GlyphId, GlyphRaster, GlyphRun, PositionedGlyph, TextDirection,
+        TextLine,
+    };
 
     fn blend_pixel_reference(pixels: &mut [u8], idx: usize, src: Color) {
         if !src.a.is_finite() || src.a <= 0.0 {
@@ -3874,6 +3975,56 @@ mod tests {
         rasterize(&fallback_list, &mut fallback_fb);
 
         assert_eq!(shaped_fb.pixels, fallback_fb.pixels);
+    }
+
+    #[test]
+    fn shaped_text_rasterizes_positioned_glyph_coverage_masks() {
+        let source = "x";
+        let layout = TextLayout {
+            size: rih_core::Size::new(2.0, 5.0),
+            metrics: FontMetrics {
+                ascent: 4.0,
+                descent: 1.0,
+                line_gap: 0.0,
+            },
+            lines: vec![TextLine {
+                source_range: 0..1,
+                baseline: 4.0,
+                advance: 2.0,
+                runs: vec![GlyphRun {
+                    font: FontId(1),
+                    direction: TextDirection::LeftToRight,
+                    source_range: 0..1,
+                    glyphs: vec![PositionedGlyph {
+                        id: GlyphId(1),
+                        cluster: 0,
+                        origin: Point::ZERO,
+                        advance: Point::new(2.0, 0.0),
+                        raster: Some(GlyphRaster {
+                            width: 2,
+                            height: 1,
+                            offset: Point::new(0.0, 0.0),
+                            coverage: vec![255, 128],
+                        }),
+                    }],
+                }],
+            }],
+        };
+        let mut fb = Framebuffer::new(8, 8);
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::DrawTextLayout {
+            origin: Point::new(2.0, 1.0),
+            text: source.to_string(),
+            layout,
+            color: Color::from_hex(0xFF0000),
+            fallback_font_size: 7.0,
+        });
+
+        rasterize(&list, &mut fb);
+
+        assert_eq!(fb.pixel(2, 5), [255, 0, 0, 255]);
+        assert_eq!(fb.pixel(3, 5), [255, 0, 0, 128]);
+        assert_eq!(fb.pixel(4, 5), [0, 0, 0, 0]);
     }
 
     #[test]

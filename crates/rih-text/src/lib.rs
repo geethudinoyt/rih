@@ -9,6 +9,11 @@ use std::ops::Range;
 
 use rih_core::{Point, Size};
 
+#[cfg(feature = "cosmic-text")]
+mod cosmic;
+#[cfg(feature = "cosmic-text")]
+pub use cosmic::CosmicTextShaper;
+
 /// Stable identifier for a font resolved by a backend or font collection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FontId(pub u64);
@@ -180,7 +185,7 @@ pub struct FontMetrics {
 }
 
 /// One glyph after shaping. `cluster` is a UTF-8 byte offset in the original string.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PositionedGlyph {
     pub id: GlyphId,
     pub cluster: usize,
@@ -188,6 +193,19 @@ pub struct PositionedGlyph {
     pub origin: Point,
     /// Shaped advance vector, in logical pixels.
     pub advance: Point,
+    /// Optional backend-produced coverage bitmap; `None` leaves raster selection to the renderer.
+    pub raster: Option<GlyphRaster>,
+}
+
+/// Glyph-local coverage bitmap used by the software renderer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlyphRaster {
+    pub width: u32,
+    pub height: u32,
+    /// Offset from the glyph origin in logical pixels.
+    pub offset: Point,
+    /// Row-major 8-bit coverage values, one per pixel.
+    pub coverage: Vec<u8>,
 }
 
 /// A contiguous shaped run using one resolved font and direction.
@@ -277,6 +295,22 @@ impl TextLayout {
                             "glyph origins and advances must be finite",
                         ));
                     }
+                    if let Some(raster) = &glyph.raster {
+                        let Some(expected_pixels) =
+                            (raster.width as usize).checked_mul(raster.height as usize)
+                        else {
+                            return Err(TextError::InvalidLayout(
+                                "glyph raster dimensions overflow addressable memory",
+                            ));
+                        };
+                        if !point_is_finite(raster.offset)
+                            || raster.coverage.len() != expected_pixels
+                        {
+                            return Err(TextError::InvalidLayout(
+                                "glyph raster must have finite offsets and one coverage value per pixel",
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -340,6 +374,7 @@ pub enum TextError {
     InvalidStyle(&'static str),
     InvalidConstraints(&'static str),
     InvalidLayout(&'static str),
+    UnsupportedDirection,
     BackendUnavailable,
 }
 
@@ -383,6 +418,7 @@ mod tests {
                     cluster,
                     origin: Point::new(cluster as f32, 0.0),
                     advance: Point::new(1.0, 0.0),
+                    raster: None,
                 })
                 .collect();
             let line = TextLine {
@@ -498,6 +534,25 @@ mod tests {
         ) -> Result<TextLayout, TextError> {
             panic!("invalid input must be rejected before calling the backend");
         }
+    }
+
+    #[test]
+    fn text_layout_rejects_malformed_glyph_raster_data() {
+        let shaper = IdentityShaper;
+        let mut layout = shaper
+            .shape("x", &TextStyle::default(), TextConstraints::default())
+            .unwrap();
+        layout.lines[0].runs[0].glyphs[0].raster = Some(GlyphRaster {
+            width: 1,
+            height: 1,
+            offset: Point::ZERO,
+            coverage: Vec::new(),
+        });
+
+        assert!(matches!(
+            layout.validate_for("x"),
+            Err(TextError::InvalidLayout(_))
+        ));
     }
 
     #[test]

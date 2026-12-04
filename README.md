@@ -20,7 +20,7 @@
 | --- | --- |
 | `rih` | Umbrella SDK and prelude re-exports |
 | `rih-core` | Geometry, color, reactive signals, and unified input events |
-| `rih-text` | Backend-neutral text style, shaped-glyph, and layout contracts with a validating shaper adapter (no font backend bundled yet) |
+| `rih-text` | Backend-neutral text contracts and validating adapter; optional Cosmic Text shaping behind `cosmic-text` feature |
 | `rih-layout` | Arena-backed Flexbox-style layout engine |
 | `rih-render` | Display list, style primitives, vector paths, AI semantic nodes, and pure-Rust software rasterizer |
 | `rih-widgets` | Initial widget tree/runtime with Container, Button, Text, and CustomCanvas |
@@ -29,7 +29,7 @@
 
 ## Current renderer support
 
-The software rasterizer currently draws rounded rectangles, solid/linear/radial fills, soft box shadows, rounded borders, per-corner rounded clipping, vector path fills/strokes (including flattened quadratic/cubic curves and circular arcs), nested layer group opacity and affine transforms, backdrop filters, and a deterministic built-in 5×7 text fallback. Non-unit-opacity layers use lazily allocated, cropped RGBA surfaces sized to conservative transformed paint/effect bounds, including blur sampling halos; surfaces are recycled during a render call, and layers spanning the viewport may still need full-size storage. The reusable `Rasterizer` retains compatible layer surfaces and filter scratch across frames; the free `rasterize` function retains scratch only within one call. Transformed rounded clips are evaluated in local coordinates with axis-aligned bounds used only for culling. Backdrop blur is a separable box-filter approximation capped at 128 raster pixels and samples the active render target; inside an isolated opacity layer it does not yet blur the parent surface. The fallback maps lowercase Latin letters to uppercase glyphs and unsupported characters to `?`; it is intended for demos/tests, not production typography.
+The software rasterizer currently draws rounded rectangles, solid/linear/radial fills, soft box shadows, rounded borders, per-corner rounded clipping, vector path fills/strokes (including flattened quadratic/cubic curves and circular arcs), nested layer group opacity and affine transforms, backdrop filters, a deterministic built-in 5×7 text fallback, and optional grayscale glyph-mask rendering for complete positioned-glyph runs. Non-unit-opacity layers use lazily allocated, cropped RGBA surfaces sized to conservative transformed paint/effect bounds, including blur sampling halos; surfaces are recycled during a render call, and layers spanning the viewport may still need full-size storage. The reusable `Rasterizer` retains compatible layer surfaces and filter scratch across frames; the free `rasterize` function retains scratch only within one call. Transformed rounded clips are evaluated in local coordinates with axis-aligned bounds used only for culling. Backdrop blur is a separable box-filter approximation capped at 128 raster pixels and samples the active render target; inside an isolated opacity layer it does not yet blur the parent surface. The fallback maps lowercase Latin letters to uppercase glyphs and unsupported characters to `?`; it is intended for demos/tests, not production typography.
 
 Path fills retain the 4×4 antialiasing pattern and even-odd semantics while using sorted scanline edge crossings to avoid repeating full edge walks for every pixel sample. Path strokes conservatively cull distant segments per row and still evaluate exact point-to-segment distances for candidates. Layer compositing walks overlapping rows without per-pixel coordinate division, and opaque destination pixels use a parity-tested fast blend path. Use the reusable `rih_render::Rasterizer` in frame loops to retain filter scratch and up to 16 opacity-layer buffers (32 MiB total) across calls; call `clear_cache` to release them. The free `rasterize` function remains a one-shot convenience API. Path indexing falls back to the point-sampled implementation if its temporary storage cannot be reserved. Compare direct and opacity-layer cases with the dependency-free release benchmarks: `cargo bench -p rih-render --bench path_fill`, `cargo bench -p rih-render --bench path_stroke`, `cargo bench -p rih-render --bench rect_layers`, `cargo bench -p rih-render --bench rasterizer_reuse`, and `cargo bench -p rih-render --bench renderer_primitives`. The reuse bench reports allocation calls and requested bytes per frame; its global allocator instrumentation affects timings, so use the other benches for timing comparisons. The primitives bench times gradient tiles, nested rounded clips, shadow/no-shadow card pairs, fallback text, backdrop-filter radius/extent sweeps against an unfiltered baseline, and a mixed dashboard scene after warming a reusable `Rasterizer`.
 
@@ -55,6 +55,9 @@ GitHub Actions runs:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo clippy -p rih-text --all-targets --features cosmic-text -- -D warnings
+cargo test -p rih-text --features cosmic-text
+cargo test -p rih --features cosmic-text
 ```
 
 The local sandbox is intentionally kept light; CI is the source of truth for workspace checks.
@@ -72,7 +75,8 @@ The local sandbox is intentionally kept light; CI is the source of truth for wor
 - [ ] Further optimize the measured soft-shadow and mixed-dashboard hotspots
 - [x] Add zero-dependency text style/layout types and a backend-neutral `TextShaper` contract; keep the deterministic fallback
 - [x] Thread caller-supplied shaped layouts through `Text` and the display list while preserving bitmap fallback
-- [ ] Add a first shaping/font backend and render positioned glyphs rather than fallback characters
+- [x] Add an opt-in Cosmic Text shaper for system-font shaping and layout
+- [x] Rasterize and render positioned glyph masks; keep the deterministic bitmap font as fallback
 - [ ] Native desktop window and input backend
 - [ ] Expand widgets, accessibility, keyboard/focus, IME, and automated visual tests
 - [ ] Interactive `rih-studio` with live preview and code/schema synchronization

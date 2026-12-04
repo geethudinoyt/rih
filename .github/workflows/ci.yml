@@ -26,3 +26,9 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run tests
         run: cargo test --workspace
+      - name: Check optional Cosmic Text backend
+        run: cargo clippy -p rih-text --all-targets --features cosmic-text -- -D warnings
+      - name: Test optional Cosmic Text backend
+        run: cargo test -p rih-text --features cosmic-text
+      - name: Test Cosmic Text widget integration
+        run: cargo test -p rih --features cosmic-text

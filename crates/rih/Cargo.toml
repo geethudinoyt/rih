@@ -7,6 +7,10 @@ repository.workspace = true
 authors.workspace = true
 description = "RIH (Rust Interface Harness) — Batteries-included cross-platform Rust GUI framework"
 
+[features]
+default = []
+cosmic-text = ["rih-text/cosmic-text"]
+
 [dependencies]
 rih-core.workspace = true
 rih-text.workspace = true
