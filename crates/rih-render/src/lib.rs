@@ -2,10 +2,12 @@
 //! and AI-native semantic tree for RIH backends (Desktop GPU, Mobile, Web/WASM).
 
 pub mod path;
+pub mod raster;
 pub mod semantic;
 pub mod style;
 
 pub use path::{Path, PathBuilder, PathVerb};
+pub use raster::{rasterize, Framebuffer};
 pub use semantic::{SemanticAction, SemanticNode, SemanticRole};
 pub use style::{
     BackdropFilter, Border, BorderRadius, BoxShadow, Brush, GradientStop, LinearGradient,
