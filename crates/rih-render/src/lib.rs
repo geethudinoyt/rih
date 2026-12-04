@@ -8,7 +8,7 @@ pub mod style;
 
 pub use path::{Path, PathBuilder, PathVerb};
 pub use raster::{rasterize, Framebuffer, FramebufferError, Rasterizer};
-pub use semantic::{SemanticAction, SemanticNode, SemanticRole};
+pub use semantic::{SemanticAction, SemanticNode, SemanticRole, SemanticValidationError};
 pub use style::{
     BackdropFilter, Border, BorderRadius, BoxShadow, Brush, GradientStop, LinearGradient,
     RadialGradient, Transform2D,

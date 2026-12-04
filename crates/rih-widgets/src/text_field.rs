@@ -1558,5 +1558,6 @@ mod tests {
         assert_eq!(node.label.as_deref(), Some("Search"));
         assert!(node.actions.contains(&SemanticAction::Focus));
         assert!(node.actions.contains(&SemanticAction::SetValue));
+        node.validate_tree().unwrap();
     }
 }

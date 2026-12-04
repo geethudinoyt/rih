@@ -1,6 +1,8 @@
 //! AI-Native Semantic UI Protocol — emitted alongside the DisplayList so
 //! accessibility tools and AI agents can inspect and operate any RIH screen.
 
+use std::collections::HashSet;
+
 use rih_core::Rect;
 
 /// Semantic role of a UI element.
@@ -23,6 +25,31 @@ pub enum SemanticAction {
     SetValue,
     Scroll,
 }
+
+/// Validation errors found when checking a semantic tree before exposing it to assistive tools.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SemanticValidationError {
+    EmptyId,
+    DuplicateId(String),
+    InvalidBounds(String),
+    MultipleFocusedNodes { first: String, second: String },
+}
+
+impl std::fmt::Display for SemanticValidationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyId => formatter.write_str("semantic node IDs must not be empty"),
+            Self::DuplicateId(id) => write!(formatter, "duplicate semantic node ID: {id}"),
+            Self::InvalidBounds(id) => write!(formatter, "invalid bounds for semantic node: {id}"),
+            Self::MultipleFocusedNodes { first, second } => write!(
+                formatter,
+                "semantic tree has multiple focused nodes: {first}, {second}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SemanticValidationError {}
 
 /// A single node in the AI-readable semantic tree.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,5 +76,142 @@ impl SemanticNode {
             focused: false,
             children: Vec::new(),
         }
+    }
+
+    /// Validates unique IDs, finite non-negative extents, and single-focus tree state.
+    pub fn validate_tree(&self) -> Result<(), SemanticValidationError> {
+        let mut ids = HashSet::new();
+        let mut focused_id: Option<&str> = None;
+        let mut pending = vec![self];
+
+        while let Some(node) = pending.pop() {
+            if node.id.trim().is_empty() {
+                return Err(SemanticValidationError::EmptyId);
+            }
+            if !ids.insert(node.id.as_str()) {
+                return Err(SemanticValidationError::DuplicateId(node.id.clone()));
+            }
+            let bounds = node.bounds;
+            if !bounds.origin.x.is_finite()
+                || !bounds.origin.y.is_finite()
+                || !bounds.size.width.is_finite()
+                || !bounds.size.height.is_finite()
+                || bounds.size.width < 0.0
+                || bounds.size.height < 0.0
+            {
+                return Err(SemanticValidationError::InvalidBounds(node.id.clone()));
+            }
+            if node.focused {
+                if let Some(first) = focused_id {
+                    return Err(SemanticValidationError::MultipleFocusedNodes {
+                        first: first.to_owned(),
+                        second: node.id.clone(),
+                    });
+                }
+                focused_id = Some(node.id.as_str());
+            }
+            pending.extend(node.children.iter().rev());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_a_well_formed_tree_with_one_focused_control() {
+        let mut root = SemanticNode::new("root", SemanticRole::Container, Rect::ZERO);
+        let mut button = SemanticNode::new(
+            "save",
+            SemanticRole::Button,
+            Rect::new(-4.0, 8.0, 80.0, 24.0),
+        );
+        button.focused = true;
+        button.label = Some("Save".to_string());
+        button.actions.push(SemanticAction::Click);
+        root.children.push(button);
+
+        assert_eq!(root.validate_tree(), Ok(()));
+    }
+
+    #[test]
+    fn rejects_empty_and_duplicate_node_ids() {
+        let empty = SemanticNode::new("  ", SemanticRole::Container, Rect::ZERO);
+        assert_eq!(empty.validate_tree(), Err(SemanticValidationError::EmptyId));
+
+        let mut root = SemanticNode::new("same", SemanticRole::Container, Rect::ZERO);
+        root.children
+            .push(SemanticNode::new("same", SemanticRole::Text, Rect::ZERO));
+        assert_eq!(
+            root.validate_tree(),
+            Err(SemanticValidationError::DuplicateId("same".to_string()))
+        );
+    }
+
+    #[test]
+    fn rejects_non_finite_or_negative_semantic_extents() {
+        let non_finite = SemanticNode::new(
+            "bad-origin",
+            SemanticRole::Text,
+            Rect::new(f32::NAN, 0.0, 10.0, 10.0),
+        );
+        assert_eq!(
+            non_finite.validate_tree(),
+            Err(SemanticValidationError::InvalidBounds(
+                "bad-origin".to_string()
+            ))
+        );
+
+        let negative = SemanticNode::new(
+            "bad-size",
+            SemanticRole::Text,
+            Rect::new(0.0, 0.0, -1.0, 10.0),
+        );
+        assert_eq!(
+            negative.validate_tree(),
+            Err(SemanticValidationError::InvalidBounds(
+                "bad-size".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn rejects_multiple_focused_nodes() {
+        let mut root = SemanticNode::new("root", SemanticRole::Container, Rect::ZERO);
+        let mut first = SemanticNode::new("first", SemanticRole::Button, Rect::ZERO);
+        let mut second = SemanticNode::new("second", SemanticRole::TextInput, Rect::ZERO);
+        first.focused = true;
+        second.focused = true;
+        root.children.extend([first, second]);
+
+        assert_eq!(
+            root.validate_tree(),
+            Err(SemanticValidationError::MultipleFocusedNodes {
+                first: "first".to_string(),
+                second: "second".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn validates_large_flat_trees_iteratively() {
+        let mut root = SemanticNode::new("root", SemanticRole::Container, Rect::ZERO);
+        root.children = (0..12_000)
+            .map(|index| SemanticNode::new(format!("item-{index}"), SemanticRole::Text, Rect::ZERO))
+            .collect();
+
+        assert_eq!(root.validate_tree(), Ok(()));
+    }
+
+    #[test]
+    fn negative_origins_are_valid_for_offscreen_semantic_nodes() {
+        let node = SemanticNode::new(
+            "offscreen",
+            SemanticRole::Canvas,
+            Rect::new(-100.0, -50.0, 20.0, 30.0),
+        );
+        assert_eq!(node.validate_tree(), Ok(()));
     }
 }

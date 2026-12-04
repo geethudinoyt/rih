@@ -158,6 +158,10 @@ impl UiApp {
             &mut cursor,
             &mut display_list,
         );
+        #[cfg(debug_assertions)]
+        if let Err(error) = semantic_root.validate_tree() {
+            panic!("invalid semantic tree emitted by widgets: {error}");
+        }
 
         FrameOutput {
             display_list,
@@ -604,6 +608,7 @@ mod tests {
 
         let mut app = UiApp::new(root);
         let frame = app.render_frame(Size::new(200.0, 100.0));
+        frame.semantic_root.validate_tree().unwrap();
 
         // Verify AI-native semantic tree
         assert_eq!(frame.semantic_root.role, SemanticRole::Container);
