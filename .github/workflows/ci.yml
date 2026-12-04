@@ -32,3 +32,16 @@ jobs:
         run: cargo test -p rih-text --features cosmic-text
       - name: Test Cosmic Text widget integration
         run: cargo test -p rih --features cosmic-text
+
+  native-desktop-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Install Xvfb
+        run: sudo apt-get update && sudo apt-get install --yes xvfb
+      - name: Create and present a native window under Xvfb
+        run: xvfb-run -a cargo test -p rih-desktop native_window_smoke_presents_a_frame_and_exits_cleanly -- --ignored --nocapture

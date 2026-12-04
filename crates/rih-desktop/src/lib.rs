@@ -63,7 +63,9 @@ pub fn run(app: UiApp, options: DesktopOptions) -> Result<(), DesktopError> {
         ));
     }
 
-    let event_loop = EventLoop::new().map_err(|error| DesktopError(error.to_string()))?;
+    let event_loop = EventLoop::<DesktopUserEvent>::with_user_event()
+        .build()
+        .map_err(|error| DesktopError(error.to_string()))?;
     let mut runner = DesktopRunner::new(app, options);
     event_loop
         .run_app(&mut runner)
@@ -74,6 +76,8 @@ pub fn run(app: UiApp, options: DesktopOptions) -> Result<(), DesktopError> {
     }
 }
 
+struct DesktopUserEvent;
+
 struct DesktopRunner {
     app: UiApp,
     options: DesktopOptions,
@@ -83,6 +87,7 @@ struct DesktopRunner {
     rasterizer: Rasterizer,
     framebuffer: Option<Framebuffer>,
     surface_size: Option<(u32, u32)>,
+    exit_after_frame: bool,
     modifiers: ModifiersState,
     ime_composing: bool,
     cursor_position: Option<Point>,
@@ -100,6 +105,7 @@ impl DesktopRunner {
             rasterizer: Rasterizer::new(),
             framebuffer: None,
             surface_size: None,
+            exit_after_frame: false,
             modifiers: ModifiersState::empty(),
             ime_composing: false,
             cursor_position: None,
@@ -223,6 +229,8 @@ impl DesktopRunner {
                 event_loop,
                 format!("failed to present desktop frame: {error}"),
             );
+        } else if self.exit_after_frame {
+            event_loop.exit();
         }
     }
 
@@ -250,7 +258,7 @@ impl DesktopRunner {
     }
 }
 
-impl ApplicationHandler for DesktopRunner {
+impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -260,6 +268,15 @@ impl ApplicationHandler for DesktopRunner {
                 event_loop,
                 format!("failed to initialize desktop window: {error}"),
             );
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: DesktopUserEvent) {
+        self.exit_after_frame = true;
+        if self.framebuffer.is_some() {
+            event_loop.exit();
+        } else if let Some(window) = &self.window {
+            window.request_redraw();
         }
     }
 
@@ -459,6 +476,54 @@ fn finite_scale(scale: f64) -> f64 {
 mod tests {
     use super::*;
     use rih_widgets::Container;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires an X11 display; CI executes this under Xvfb"]
+    fn native_window_smoke_presents_a_frame_and_exits_cleanly() {
+        use std::time::Duration;
+
+        let event_loop = EventLoop::<DesktopUserEvent>::with_user_event()
+            .build()
+            .expect("Xvfb should provide an X11 event loop");
+        let proxy = event_loop.create_proxy();
+        let mut runner = DesktopRunner::new(
+            UiApp::new(Container::new("smoke-root").with_background(Color::from_hex(0x123456))),
+            DesktopOptions {
+                title: "RIH native smoke test".to_string(),
+                width: 320,
+                height: 200,
+            },
+        );
+        let exit_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let _ = proxy.send_event(DesktopUserEvent);
+        });
+
+        event_loop
+            .run_app(&mut runner)
+            .expect("native event loop should exit cleanly");
+        exit_thread
+            .join()
+            .expect("smoke-test exit thread should finish");
+
+        assert!(
+            runner.failure.is_none(),
+            "desktop runner reported a failure"
+        );
+        assert!(runner.window.is_some(), "native window was not created");
+        assert!(
+            runner
+                .framebuffer
+                .as_ref()
+                .is_some_and(|framebuffer| framebuffer.width > 0 && framebuffer.height > 0),
+            "native window never presented a framebuffer"
+        );
+        assert!(
+            runner.surface_size.is_some(),
+            "Softbuffer surface was not resized"
+        );
+    }
 
     #[test]
     fn rejects_zero_sized_windows_before_creating_an_event_loop() {
