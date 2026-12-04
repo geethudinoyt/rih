@@ -4,7 +4,7 @@
 
 *Every pixel above — the gradients, soft shadows, area chart, ring gauge and the backdrop blur behind the glass card — was painted by `rih-render`'s pure-Rust software rasterizer. No GPU, no image crates, no font files. Regenerate it with `cargo run -p rih --example hero -- docs/hero.png`.*
 
-**RIH** is an early-stage Rust GUI framework project aiming to support Desktop (Windows, macOS, Linux), Mobile (Android, iOS), and WebAssembly, with a visual designer (`rih-studio`) planned as part of the framework. The repository contains foundational core, layout, software-rendering, widget-runtime prototypes, and an initial native desktop window backend; it is **not yet a production GUI framework**. GPU rendering, browser/mobile backends, and several platform services remain unimplemented.
+**RIH** is an early-stage Rust GUI framework project aiming to support Desktop (Windows, macOS, Linux), Mobile (Android, iOS), and WebAssembly, with a visual designer (`rih-studio`) planned as part of the framework. The repository contains foundational core, layout, software-rendering, widget-runtime prototypes, and an initial native desktop window backend; it is **not yet a production GUI framework**. GPU rendering, mobile backends, and several platform services remain unimplemented; the WebAssembly backend is an early software-rendered prototype.
 
 ## Project goals
 
@@ -22,10 +22,10 @@
 | `rih-core` | Geometry, color, reactive signals, and unified input events |
 | `rih-text` | Backend-neutral text contracts and validating adapter; optional Cosmic Text shaping behind `cosmic-text` feature |
 | `rih-layout` | Arena-backed Flexbox-style layout engine |
-| `rih-render` | Display list, style primitives, vector paths, AI semantic nodes, and pure-Rust software rasterizer |
+| `rih-render` | Display list, style primitives, vector paths, semantic nodes, and pure-Rust software rasterizer |
 | `rih-widgets` | Initial widget tree/runtime with Container, Button, Text, editable TextField, and CustomCanvas |
 | `rih-studio` | Visual designer schema prototype; interactive editor is not implemented yet |
-| `rih-web` | WASM backend stub; browser surface is not implemented yet |
+| `rih-web` | WASM software-rendered canvas surface, device-pixel-ratio sizing, canvas input listeners, and textarea text/IME adapters; embedding integration and browser accessibility are incomplete |
 | `rih-desktop` | Winit desktop event loop and Softbuffer software presentation adapter |
 
 ## Current renderer support
@@ -46,11 +46,11 @@ loop {
 }
 ```
 
-Not implemented yet: GPU acceleration, platform accessibility bridges, advanced text features (grapheme-aware navigation, clipboard, composition UI, and shaping-aware caret placement), advanced window management (menus/multiple windows), and the interactive Studio. These are planned milestones, not current features.
+Not implemented yet: GPU acceleration, platform accessibility bridges, advanced window management (menus/multiple windows), and the interactive Studio. Text editing already includes grapheme-aware navigation/deletion, clipboard shortcuts, undo/redo, IME preedit/commit handling, and shaping-aware caret/selection geometry in the widget/runtime layers; native OS IME candidate positioning and end-to-end browser text-control synchronization still need platform integration and acceptance testing. These remaining items are not implied by the internal semantic tree or input adapters.
 
 ## Native desktop preview
 
-The optional-at-the-framework-boundary `rih-desktop` crate provides a Winit window/event loop and presents RIH's software-rendered framebuffer with Softbuffer. It translates mouse, touch, wheel, keyboard, modifiers, focus, resize, and IME commit events into `rih-core::Event`; UI coordinates are DPI-independent, with the display list scaled at presentation. The starter `TextField` supports single-line text entry, Unicode-scalar-safe deletion/navigation, mouse-drag selection and replacement, and semantic value updates. Try the runnable example with `cargo run -p rih-desktop --example basic`. Native windows are not opened by headless tests; CI compiles the backend and tests its event/key mapping helpers.
+The `rih-desktop` crate provides a Winit window/event loop and presents RIH's software-rendered framebuffer with Softbuffer. It translates pointer, touch, wheel, keyboard, modifiers, focus, resize, and IME events into `rih-core::Event`; UI coordinates are DPI-independent, with the display list scaled at presentation. The `TextField` supports grapheme-aware editing, selection, clipboard shortcuts, undo/redo, IME preedit, and semantic value updates. Try the runnable example with `cargo run -p rih-desktop --example basic`. CI includes an Xvfb keyboard/pointer/clipboard/focus/resize/presentation smoke at static 100% and 150% scale, plus native resize/presentation smoke runs on macOS and Windows. This does not establish full native IME or accessibility support.
 
 ## Development checks
 
@@ -63,9 +63,11 @@ cargo test --workspace
 cargo clippy -p rih-text --all-targets --features cosmic-text -- -D warnings
 cargo test -p rih-text --features cosmic-text
 cargo test -p rih --features cosmic-text
+cargo check -p rih-web --target wasm32-unknown-unknown
+cargo clippy -p rih-web --target wasm32-unknown-unknown --all-targets -- -D warnings
 ```
 
-The local sandbox is intentionally kept light; CI is the source of truth for workspace checks.
+CI additionally checks the committed hero image, builds and runs native resize/presentation smokes on macOS and Windows, exercises Linux desktop input/presentation under Xvfb at static 100% and 150% scale, and is configured to run the `rih-web` wasm-bindgen browser smoke tests in headless Chrome. Browser testing requires the wasm32 target, `wasm-bindgen-test-runner`, and Chrome; the workflow installs these. The local sandbox may not have a browser, so local compilation alone is not browser-runtime evidence.
 
 ## Roadmap
 
@@ -84,8 +86,11 @@ The local sandbox is intentionally kept light; CI is the source of truth for wor
 - [x] Rasterize and render positioned glyph masks; keep the deterministic bitmap font as fallback
 - [x] Add the initial Winit/Softbuffer desktop window, software presentation, and core input adapter
 - [x] Add initial Tab/Shift-Tab focus traversal, keyboard button activation, and operable semantic Click/Focus actions
-- [ ] Expand widgets, accessibility bridges, text editing/IME, and automated visual tests
+- [ ] Expand widget coverage, implement platform accessibility bridges, and complete native/browser text-input acceptance (including IME and focus/value/selection synchronization)
+- [ ] Add native screen-reader acceptance and broaden automated visual/backend regression coverage
 - [ ] Interactive `rih-studio` with live preview and code/schema synchronization
-- [ ] Web/WASM and then Android/iOS platform backends
+- [x] Initial Web/WASM software canvas and DOM input/IME adapters; headless browser smoke tests are in CI
+- [ ] Complete Web embedding/accessibility integration and validate browser runtime behavior before claiming support
+- [ ] Android/iOS platform backends
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the design blueprint and implementation boundaries. See [`docs/PRODUCTION_READINESS.md`](docs/PRODUCTION_READINESS.md) for the distinction between project goals and current backend status, plus proposed release acceptance criteria.
