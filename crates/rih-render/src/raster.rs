@@ -1399,6 +1399,9 @@ fn vertical_box_blur(
 }
 
 fn premultiply_rgba8(pixel: [u8; 4]) -> [u8; 4] {
+    if pixel[3] == u8::MAX {
+        return pixel;
+    }
     let alpha = pixel[3] as f32 / 255.0;
     [
         (pixel[0] as f32 * alpha).round() as u8,
@@ -2552,6 +2555,21 @@ mod tests {
     }
 
     #[test]
+    fn rgba8_premultiplication_matches_the_general_formula() {
+        for alpha in 0..=u8::MAX {
+            let pixel = [37, 129, 255, alpha];
+            let factor = alpha as f32 / 255.0;
+            let expected = [
+                (pixel[0] as f32 * factor).round() as u8,
+                (pixel[1] as f32 * factor).round() as u8,
+                (pixel[2] as f32 * factor).round() as u8,
+                alpha,
+            ];
+            assert_eq!(premultiply_rgba8(pixel), expected, "alpha {alpha}");
+        }
+    }
+
+    #[test]
     fn backdrop_blur_blends_pixels_across_a_color_boundary() {
         let mut fb = Framebuffer::new(20, 10);
         fb.clear(Color::BLACK);
@@ -3642,9 +3660,10 @@ mod tests {
         });
         rasterize(&list, &mut fb);
 
-        assert!(
-            fb.pixel(7, 9)[0] > 0,
-            "shadow should extend beyond the shape"
+        assert_eq!(
+            fb.pixel(7, 9),
+            [247, 0, 0, 255],
+            "soft shadow should retain its RGBA8 coverage"
         );
         assert_eq!(fb.pixel(0, 0), Color::BLACK.to_rgba8());
     }

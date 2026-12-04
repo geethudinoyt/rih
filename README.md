@@ -63,7 +63,8 @@ The local sandbox is intentionally kept light; CI is the source of truth for wor
 - [x] Bound opacity-layer surfaces to conservative transformed paint/effect bounds
 - [x] Add radial-gradient, transformed-clip/effect, and invalid-input coverage; measure cross-frame scratch allocations
 - [x] Add representative renderer benchmark scenes for gradients, nested clips, shadows, fallback text, backdrop filters, and a mixed dashboard
-- [ ] Optimize the measured shadow and backdrop-filter hotspots
+- [x] Fast-path premultiplication of fully opaque backdrop-filter samples with exact parity tests
+- [ ] Further optimize the measured soft-shadow and mixed-dashboard hotspots
 - [ ] Introduce backend-neutral text layout/shaping primitives while keeping the deterministic fallback
 - [ ] Native desktop window and input backend
 - [ ] Expand widgets, accessibility, keyboard/focus, IME, and automated visual tests
