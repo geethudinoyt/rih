@@ -318,6 +318,13 @@ mod tests {
             .iter()
             .all(|glyph| source.is_char_boundary(glyph.cluster)));
         assert!(glyphs.iter().all(|glyph| glyph.raster.is_some()));
+        let start = layout.caret_position_for(source, 0).unwrap();
+        let end = layout.caret_position_for(source, source.len()).unwrap();
+        assert!(start.is_some() && end.is_some());
+        assert!(layout
+            .selection_rect_for(source, 0..source.len())
+            .unwrap()
+            .is_some());
     }
 
     #[test]

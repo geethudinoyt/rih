@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use rih_core::{Point, Size};
+use rih_core::{Point, Rect, Size};
 
 #[cfg(feature = "cosmic-text")]
 mod cosmic;
@@ -316,6 +316,108 @@ impl TextLayout {
         }
         Ok(())
     }
+
+    /// Returns a caret point for a UTF-8 byte boundary using positioned glyph clusters.
+    ///
+    /// The returned point is relative to this layout, with `y` on the line baseline. If the
+    /// backend did not expose a usable cluster edge (for example, inside a ligature), this returns
+    /// `Ok(None)` so callers can use a fallback caret strategy.
+    pub fn caret_position_for(
+        &self,
+        source: &str,
+        byte_index: usize,
+    ) -> Result<Option<Point>, TextError> {
+        self.validate_for(source)?;
+        if byte_index > source.len() || !source.is_char_boundary(byte_index) {
+            return Err(TextError::InvalidLayout(
+                "caret byte index must be a UTF-8 boundary inside the source",
+            ));
+        }
+
+        let Some(line) = self
+            .lines
+            .iter()
+            .find(|line| {
+                byte_index >= line.source_range.start && byte_index < line.source_range.end
+            })
+            .or_else(|| {
+                self.lines
+                    .iter()
+                    .rev()
+                    .find(|line| byte_index == line.source_range.end)
+            })
+        else {
+            return Ok(None);
+        };
+
+        let matching = line
+            .runs
+            .iter()
+            .flat_map(|run| {
+                run.glyphs
+                    .iter()
+                    .filter(move |glyph| glyph.cluster == byte_index)
+                    .map(move |glyph| (run.direction, glyph))
+            })
+            .collect::<Vec<_>>();
+        let x = if let Some((direction, _)) = matching.first() {
+            if matching.iter().any(|(candidate, _)| candidate != direction) {
+                None
+            } else {
+                let edges = matching.iter().map(|(direction, glyph)| match direction {
+                    TextDirection::RightToLeft => glyph.origin.x + glyph.advance.x,
+                    _ => glyph.origin.x,
+                });
+                Some(if *direction == TextDirection::RightToLeft {
+                    edges.fold(f32::NEG_INFINITY, f32::max)
+                } else {
+                    edges.fold(f32::INFINITY, f32::min)
+                })
+            }
+        } else if byte_index == line.source_range.end {
+            line.runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter().map(move |glyph| (run.direction, glyph)))
+                .max_by_key(|(_, glyph)| glyph.cluster)
+                .map(|(direction, glyph)| match direction {
+                    TextDirection::RightToLeft => glyph.origin.x,
+                    _ => glyph.origin.x + glyph.advance.x,
+                })
+                .or_else(|| (line.source_range.is_empty()).then_some(0.0))
+        } else {
+            None
+        };
+        Ok(x.map(|x| Point::new(x, line.baseline)))
+    }
+
+    /// Returns a single-line selection rectangle from shaped cluster caret edges.
+    /// Multi-line selections or ranges without exact backend cluster edges return `Ok(None)`.
+    pub fn selection_rect_for(
+        &self,
+        source: &str,
+        range: Range<usize>,
+    ) -> Result<Option<Rect>, TextError> {
+        if !valid_source_range(source, &range) {
+            return Err(TextError::InvalidLayout(
+                "selection range must be an ordered UTF-8 range inside the source",
+            ));
+        }
+        let Some(start) = self.caret_position_for(source, range.start)? else {
+            return Ok(None);
+        };
+        let Some(end) = self.caret_position_for(source, range.end)? else {
+            return Ok(None);
+        };
+        if (start.y - end.y).abs() > f32::EPSILON {
+            return Ok(None);
+        }
+        Ok(Some(Rect::new(
+            start.x.min(end.x),
+            start.y - self.metrics.ascent,
+            (end.x - start.x).abs(),
+            self.metrics.ascent + self.metrics.descent,
+        )))
+    }
 }
 
 /// Interface implemented by native or optional pure-Rust shaping/layout providers.
@@ -497,6 +599,106 @@ mod tests {
         invalid.lines[0].runs[0].glyphs[1].cluster = 2;
         assert!(matches!(
             invalid.validate_for(source),
+            Err(TextError::InvalidLayout(_))
+        ));
+    }
+
+    #[test]
+    fn shaped_caret_and_selection_use_cluster_edges_and_preserve_direction() {
+        let glyph = |cluster, x, advance| PositionedGlyph {
+            id: GlyphId(1),
+            cluster,
+            origin: Point::new(x, 0.0),
+            advance: Point::new(advance, 0.0),
+            raster: None,
+        };
+        let layout = TextLayout {
+            size: Size::new(12.0, 10.0),
+            metrics: FontMetrics {
+                ascent: 6.0,
+                descent: 2.0,
+                line_gap: 2.0,
+            },
+            lines: vec![TextLine {
+                source_range: 0..2,
+                baseline: 8.0,
+                advance: 12.0,
+                runs: vec![GlyphRun {
+                    font: FontId(1),
+                    direction: TextDirection::LeftToRight,
+                    source_range: 0..2,
+                    glyphs: vec![glyph(0, 0.0, 5.0), glyph(1, 5.0, 7.0)],
+                }],
+            }],
+        };
+        assert_eq!(
+            layout.caret_position_for("ab", 0).unwrap(),
+            Some(Point::new(0.0, 8.0))
+        );
+        assert_eq!(
+            layout.caret_position_for("ab", 1).unwrap(),
+            Some(Point::new(5.0, 8.0))
+        );
+        assert_eq!(
+            layout.caret_position_for("ab", 2).unwrap(),
+            Some(Point::new(12.0, 8.0))
+        );
+        assert_eq!(
+            layout.selection_rect_for("ab", 0..2).unwrap(),
+            Some(Rect::new(0.0, 2.0, 12.0, 8.0))
+        );
+
+        let mut rtl = layout.clone();
+        rtl.lines[0].runs[0].direction = TextDirection::RightToLeft;
+        rtl.lines[0].runs[0].source_range = 0..4;
+        rtl.lines[0].source_range = 0..4;
+        rtl.lines[0].runs[0].glyphs = vec![glyph(0, 5.0, 5.0), glyph(2, 0.0, 5.0)];
+        rtl.lines[0].advance = 10.0;
+        rtl.size.width = 10.0;
+        assert_eq!(
+            rtl.caret_position_for("אב", 0).unwrap(),
+            Some(Point::new(10.0, 8.0))
+        );
+        assert_eq!(
+            rtl.caret_position_for("אב", "אב".len()).unwrap(),
+            Some(Point::new(0.0, 8.0))
+        );
+        assert_eq!(
+            rtl.selection_rect_for("אב", 0.."אב".len()).unwrap(),
+            Some(Rect::new(0.0, 2.0, 10.0, 8.0))
+        );
+    }
+
+    #[test]
+    fn shaped_caret_falls_back_when_layout_has_no_exact_ligature_edge() {
+        let layout = TextLayout {
+            size: Size::new(8.0, 10.0),
+            metrics: FontMetrics {
+                ascent: 7.0,
+                descent: 3.0,
+                line_gap: 0.0,
+            },
+            lines: vec![TextLine {
+                source_range: 0..2,
+                baseline: 8.0,
+                advance: 8.0,
+                runs: vec![GlyphRun {
+                    font: FontId(1),
+                    direction: TextDirection::LeftToRight,
+                    source_range: 0..2,
+                    glyphs: vec![PositionedGlyph {
+                        id: GlyphId(2),
+                        cluster: 0,
+                        origin: Point::ZERO,
+                        advance: Point::new(8.0, 0.0),
+                        raster: None,
+                    }],
+                }],
+            }],
+        };
+        assert_eq!(layout.caret_position_for("fi", 1).unwrap(), None);
+        assert!(matches!(
+            layout.caret_position_for("é", 1),
             Err(TextError::InvalidLayout(_))
         ));
     }
