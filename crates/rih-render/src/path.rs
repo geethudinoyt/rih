@@ -135,7 +135,8 @@ mod tests {
     #[test]
     fn builds_arc_path_in_radians() {
         let mut pb = PathBuilder::new();
-        pb.move_to(10.0, 0.0).arc(0.0, 0.0, 10.0, 0.0, core::f32::consts::FRAC_PI_2);
+        pb.move_to(10.0, 0.0)
+            .arc(0.0, 0.0, 10.0, 0.0, core::f32::consts::FRAC_PI_2);
         assert!(matches!(pb.build().verbs()[1], PathVerb::Arc { .. }));
     }
 }
