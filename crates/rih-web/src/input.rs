@@ -192,6 +192,48 @@ pub fn map_modifiers(shift: bool, ctrl: bool, alt: bool, meta: bool) -> Modifier
     }
 }
 
+/// Converts DOM wheel deltas to logical scroll units.
+///
+/// DOM pixel deltas are adjusted for CSS transforms; line deltas use a 16-logical-pixel line, and
+/// page deltas use the corresponding logical canvas dimension. Returns `None` for unsupported
+/// delta modes or invalid geometry.
+pub fn map_wheel_deltas(
+    delta_x: f64,
+    delta_y: f64,
+    delta_mode: u32,
+    logical_size: (f64, f64),
+    css_size: (f64, f64),
+) -> Option<Event> {
+    let (logical_width, logical_height) = logical_size;
+    let (css_width, css_height) = css_size;
+    if ![
+        delta_x,
+        delta_y,
+        logical_width,
+        logical_height,
+        css_width,
+        css_height,
+    ]
+    .into_iter()
+    .all(f64::is_finite)
+        || logical_width <= 0.0
+        || logical_height <= 0.0
+    {
+        return None;
+    }
+    let (delta_x, delta_y) = match delta_mode {
+        0 if css_width > 0.0 && css_height > 0.0 => (
+            delta_x * logical_width / css_width,
+            delta_y * logical_height / css_height,
+        ),
+        1 => (delta_x * 16.0, delta_y * 16.0),
+        2 => (delta_x * logical_width, delta_y * logical_height),
+        _ => return None,
+    };
+    let (delta_x, delta_y) = (delta_x as f32, delta_y as f32);
+    (delta_x.is_finite() && delta_y.is_finite()).then_some(Event::Scroll { delta_x, delta_y })
+}
+
 /// Converts a browser pointer event to logical coordinates, independent of the DPR backing size.
 /// Pass the same logical size used to lay out the RIH frame (for example, [`crate::WebSurface::logical_size`]).
 #[cfg(target_arch = "wasm32")]
@@ -260,6 +302,23 @@ pub fn keyboard_event_to_rih(event: &web_sys::KeyboardEvent) -> Option<Event> {
     ))
 }
 
+/// Converts a browser wheel event into logical scroll deltas.
+#[cfg(target_arch = "wasm32")]
+pub fn wheel_event_to_rih(
+    event: &web_sys::WheelEvent,
+    canvas: &web_sys::HtmlCanvasElement,
+    logical_size: (f64, f64),
+) -> Option<Event> {
+    let rect = canvas.get_bounding_client_rect();
+    map_wheel_deltas(
+        event.delta_x(),
+        event.delta_y(),
+        event.delta_mode(),
+        logical_size,
+        (rect.width(), rect.height()),
+    )
+}
+
 /// Converts a browser `input` event into committed text, ignoring ongoing composition.
 #[cfg(target_arch = "wasm32")]
 pub fn text_input_event_to_rih(event: &web_sys::InputEvent) -> Option<Event> {
@@ -302,7 +361,8 @@ type EventCallback = std::rc::Rc<std::cell::RefCell<Box<dyn FnMut(Event)>>>;
 /// Owns a canvas's browser event handlers and removes them when dropped.
 ///
 /// The canvas must be focusable (normally with `tabindex="0"`) to receive keyboard events. Pointer
-/// capture and page-level focus management remain the embedding application's responsibility.
+/// capture is acquired on down and released on up/cancel; page-level focus management remains the
+/// embedding application's responsibility.
 #[cfg(target_arch = "wasm32")]
 pub struct CanvasInputListeners {
     target: web_sys::EventTarget,
@@ -312,7 +372,7 @@ pub struct CanvasInputListeners {
 
 #[cfg(target_arch = "wasm32")]
 impl CanvasInputListeners {
-    /// Installs pointer, keyboard, and bubbling focus listeners on a canvas.
+    /// Installs pointer, wheel, keyboard, and bubbling focus listeners on a canvas.
     ///
     /// The callback receives only successfully translated RIH events. Use
     /// [`Self::set_logical_size`] after a canvas resize so pointer coordinates stay in sync.
@@ -336,6 +396,7 @@ impl CanvasInputListeners {
             "pointerup",
             "pointercancel",
             "pointerleave",
+            "wheel",
             "keydown",
             "keyup",
             "focusin",
@@ -349,6 +410,14 @@ impl CanvasInputListeners {
             let logical_size = Rc::clone(&logical_size);
             let closure =
                 Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+                    let pointer_id = event
+                        .dyn_ref::<web_sys::PointerEvent>()
+                        .map(|pointer| pointer.pointer_id());
+                    if event_name == "pointerdown" {
+                        if let Some(pointer_id) = pointer_id {
+                            let _ = canvas.set_pointer_capture(pointer_id);
+                        }
+                    }
                     let translated = match event_name {
                         "pointerdown" | "pointermove" | "pointerup" | "pointercancel"
                         | "pointerleave" => {
@@ -358,6 +427,9 @@ impl CanvasInputListeners {
                                     pointer_event_to_rih(pointer, &canvas, logical_size.get())
                                 })
                         }
+                        "wheel" => event.dyn_ref::<web_sys::WheelEvent>().and_then(|wheel| {
+                            wheel_event_to_rih(wheel, &canvas, logical_size.get())
+                        }),
                         "keydown" | "keyup" => event
                             .dyn_ref::<web_sys::KeyboardEvent>()
                             .and_then(keyboard_event_to_rih),
@@ -366,6 +438,13 @@ impl CanvasInputListeners {
                     };
                     if let Some(translated) = translated {
                         (callback.borrow_mut())(translated);
+                    }
+                    if matches!(event_name, "pointerup" | "pointercancel") {
+                        if let Some(pointer_id) = pointer_id {
+                            if canvas.has_pointer_capture(pointer_id) {
+                                let _ = canvas.release_pointer_capture(pointer_id);
+                            }
+                        }
                     }
                 });
             if let Err(error) = target
@@ -610,6 +689,39 @@ mod tests {
                 id: 7,
                 kind: PointerKind::Mouse
             })
+        );
+    }
+
+    #[test]
+    fn normalizes_wheel_pixel_line_and_page_deltas_to_logical_units() {
+        assert_eq!(
+            map_wheel_deltas(20.0, -10.0, 0, (100.0, 50.0), (200.0, 100.0)),
+            Some(Event::Scroll {
+                delta_x: 10.0,
+                delta_y: -5.0
+            })
+        );
+        assert_eq!(
+            map_wheel_deltas(1.0, -2.0, 1, (100.0, 50.0), (200.0, 100.0)),
+            Some(Event::Scroll {
+                delta_x: 16.0,
+                delta_y: -32.0
+            })
+        );
+        assert_eq!(
+            map_wheel_deltas(0.5, 1.0, 2, (100.0, 50.0), (200.0, 100.0)),
+            Some(Event::Scroll {
+                delta_x: 50.0,
+                delta_y: 50.0
+            })
+        );
+        assert_eq!(
+            map_wheel_deltas(1.0, 1.0, 3, (100.0, 50.0), (200.0, 100.0)),
+            None
+        );
+        assert_eq!(
+            map_wheel_deltas(1.0, 1.0, 0, (100.0, 50.0), (0.0, 100.0)),
+            None
         );
     }
 
