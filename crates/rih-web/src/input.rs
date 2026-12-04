@@ -255,6 +255,124 @@ pub fn focus_event_to_rih(event: &web_sys::Event) -> Option<Event> {
     map_focus_event_type(&event.type_())
 }
 
+#[cfg(target_arch = "wasm32")]
+type DomListener = (
+    &'static str,
+    wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
+);
+
+#[cfg(target_arch = "wasm32")]
+type EventCallback = std::rc::Rc<std::cell::RefCell<Box<dyn FnMut(Event)>>>;
+
+/// Owns a canvas's browser event handlers and removes them when dropped.
+///
+/// The canvas must be focusable (normally with `tabindex="0"`) to receive keyboard events. Pointer
+/// capture and page-level focus management remain the embedding application's responsibility.
+#[cfg(target_arch = "wasm32")]
+pub struct CanvasInputListeners {
+    target: web_sys::EventTarget,
+    handlers: Vec<DomListener>,
+    logical_size: std::rc::Rc<std::cell::Cell<(f64, f64)>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl CanvasInputListeners {
+    /// Installs pointer, keyboard, and bubbling focus listeners on a canvas.
+    ///
+    /// The callback receives only successfully translated RIH events. Use
+    /// [`Self::set_logical_size`] after a canvas resize so pointer coordinates stay in sync.
+    pub fn attach<F>(
+        canvas: &web_sys::HtmlCanvasElement,
+        logical_size: (f64, f64),
+        on_event: F,
+    ) -> Result<Self, wasm_bindgen::JsValue>
+    where
+        F: FnMut(Event) + 'static,
+    {
+        use std::{cell::RefCell, rc::Rc};
+        use wasm_bindgen::{closure::Closure, JsCast};
+
+        let target: web_sys::EventTarget = canvas.clone().unchecked_into();
+        let logical_size = Rc::new(std::cell::Cell::new(logical_size));
+        let on_event: EventCallback = Rc::new(RefCell::new(Box::new(on_event)));
+        let event_names = [
+            "pointerdown",
+            "pointermove",
+            "pointerup",
+            "pointercancel",
+            "pointerleave",
+            "keydown",
+            "keyup",
+            "focusin",
+            "focusout",
+        ];
+        let mut handlers: Vec<DomListener> = Vec::with_capacity(event_names.len());
+
+        for event_name in event_names {
+            let callback = Rc::clone(&on_event);
+            let canvas = canvas.clone();
+            let logical_size = Rc::clone(&logical_size);
+            let closure =
+                Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+                    let translated = match event_name {
+                        "pointerdown" | "pointermove" | "pointerup" | "pointercancel"
+                        | "pointerleave" => {
+                            event
+                                .dyn_ref::<web_sys::PointerEvent>()
+                                .and_then(|pointer| {
+                                    pointer_event_to_rih(pointer, &canvas, logical_size.get())
+                                })
+                        }
+                        "keydown" | "keyup" => event
+                            .dyn_ref::<web_sys::KeyboardEvent>()
+                            .and_then(keyboard_event_to_rih),
+                        "focusin" | "focusout" => focus_event_to_rih(&event),
+                        _ => None,
+                    };
+                    if let Some(translated) = translated {
+                        (callback.borrow_mut())(translated);
+                    }
+                });
+            if let Err(error) = target
+                .add_event_listener_with_callback(event_name, closure.as_ref().unchecked_ref())
+            {
+                for (registered_name, registered) in &handlers {
+                    let _ = target.remove_event_listener_with_callback(
+                        registered_name,
+                        registered.as_ref().unchecked_ref(),
+                    );
+                }
+                return Err(error);
+            }
+            handlers.push((event_name, closure));
+        }
+
+        Ok(Self {
+            target,
+            handlers,
+            logical_size,
+        })
+    }
+
+    /// Updates logical layout dimensions used by future pointer events.
+    pub fn set_logical_size(&self, logical_size: (f64, f64)) {
+        self.logical_size.set(logical_size);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for CanvasInputListeners {
+    fn drop(&mut self) {
+        use wasm_bindgen::JsCast;
+
+        for (event_name, handler) in &self.handlers {
+            let _ = self
+                .target
+                .remove_event_listener_with_callback(event_name, handler.as_ref().unchecked_ref());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
