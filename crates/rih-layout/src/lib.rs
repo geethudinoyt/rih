@@ -67,11 +67,11 @@ impl Edges {
     }
 
     pub fn horizontal(&self) -> f32 {
-        self.left + self.right
+        layout_add(self.left, self.right)
     }
 
     pub fn vertical(&self) -> f32 {
-        self.top + self.bottom
+        layout_add(self.top, self.bottom)
     }
 }
 
@@ -85,6 +85,30 @@ fn finite_or_zero(value: f32) -> f32 {
 
 fn finite_nonnegative(value: f32) -> f32 {
     finite_or_zero(value).max(0.0)
+}
+
+fn bounded_f32(value: f64) -> f32 {
+    if value.is_nan() {
+        0.0
+    } else {
+        value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32
+    }
+}
+
+fn layout_add(left: f32, right: f32) -> f32 {
+    bounded_f32(f64::from(left) + f64::from(right))
+}
+
+fn layout_sub(left: f32, right: f32) -> f32 {
+    bounded_f32(f64::from(left) - f64::from(right))
+}
+
+fn layout_mul(left: f32, right: f32) -> f32 {
+    bounded_f32(f64::from(left) * f64::from(right))
+}
+
+fn layout_div(numerator: f32, denominator: f32) -> f32 {
+    bounded_f32(f64::from(numerator) / f64::from(denominator))
 }
 
 /// Layout style properties for a single node.
@@ -233,20 +257,20 @@ impl LayoutTree {
             return;
         }
 
-        let inner_x = bounds.origin.x + style.padding.left;
-        let inner_y = bounds.origin.y + style.padding.top;
-        let inner_w = (bounds.size.width - style.padding.horizontal()).max(0.0);
-        let inner_h = (bounds.size.height - style.padding.vertical()).max(0.0);
+        let inner_x = layout_add(bounds.origin.x, style.padding.left);
+        let inner_y = layout_add(bounds.origin.y, style.padding.top);
+        let inner_w = layout_sub(bounds.size.width, style.padding.horizontal()).max(0.0);
+        let inner_h = layout_sub(bounds.size.height, style.padding.vertical()).max(0.0);
 
         let is_row = matches!(style.direction, FlexDirection::Row);
         let main_available = if is_row { inner_w } else { inner_h };
         let cross_available = if is_row { inner_h } else { inner_w };
 
         let count = children.len();
-        let total_gap = style.gap * (count.saturating_sub(1) as f32);
+        let total_gap = layout_mul(style.gap, count.saturating_sub(1) as f32);
 
         let mut base_main_sum = 0.0_f32;
-        let mut total_grow = 0.0_f32;
+        let mut total_grow = 0.0_f64;
         let mut child_styles = Vec::with_capacity(count);
 
         for &child_id in &children {
@@ -261,12 +285,12 @@ impl LayoutTree {
             } else {
                 cs.height.unwrap_or(cs.min_height)
             };
-            base_main_sum += base_main + main_margin;
-            total_grow += cs.flex_grow.max(0.0);
+            base_main_sum = layout_add(base_main_sum, layout_add(base_main, main_margin));
+            total_grow += f64::from(cs.flex_grow.max(0.0));
             child_styles.push(cs);
         }
 
-        let free_space = (main_available - base_main_sum - total_gap).max(0.0);
+        let free_space = layout_sub(layout_sub(main_available, base_main_sum), total_gap).max(0.0);
         let remaining_after_grow = if total_grow > 0.0 { 0.0 } else { free_space };
 
         let (leading_offset, extra_gap) = match style.justify_content {
@@ -275,17 +299,17 @@ impl LayoutTree {
             JustifyContent::End => (remaining_after_grow, 0.0),
             JustifyContent::SpaceBetween => {
                 if count > 1 {
-                    (0.0, remaining_after_grow / (count - 1) as f32)
+                    (0.0, layout_div(remaining_after_grow, (count - 1) as f32))
                 } else {
                     (0.0, 0.0)
                 }
             }
             JustifyContent::SpaceAround => {
-                let step = remaining_after_grow / count as f32;
-                (step * 0.5, step)
+                let step = layout_div(remaining_after_grow, count as f32);
+                (layout_mul(step, 0.5), step)
             }
             JustifyContent::SpaceEvenly => {
-                let step = remaining_after_grow / (count + 1) as f32;
+                let step = layout_div(remaining_after_grow, (count + 1) as f32);
                 (step, step)
             }
         };
@@ -295,52 +319,60 @@ impl LayoutTree {
         for (index, &child_id) in children.iter().enumerate() {
             let cs = child_styles[index];
             if index > 0 {
-                cursor_main += style.gap + extra_gap;
+                cursor_main = layout_add(cursor_main, layout_add(style.gap, extra_gap));
             }
 
             let grow_share = if total_grow > 0.0 {
-                free_space * (cs.flex_grow.max(0.0) / total_grow)
+                bounded_f32(f64::from(free_space) * (f64::from(cs.flex_grow.max(0.0)) / total_grow))
             } else {
                 0.0
             };
 
             let (child_w, child_h, child_x, child_y) = if is_row {
-                let w = cs.clamp_width(cs.width.unwrap_or(cs.min_width) + grow_share);
+                let w = cs.clamp_width(layout_add(cs.width.unwrap_or(cs.min_width), grow_share));
                 let cross_margin = cs.margin.vertical();
                 let h = match (cs.height, style.align_items) {
                     (Some(explicit), _) => cs.clamp_height(explicit),
                     (None, AlignItems::Stretch) => {
-                        cs.clamp_height((cross_available - cross_margin).max(0.0))
+                        cs.clamp_height(layout_sub(cross_available, cross_margin).max(0.0))
                     }
                     (None, _) => cs.clamp_height(cs.min_height),
                 };
                 let y_offset = match style.align_items {
                     AlignItems::Start | AlignItems::Stretch => cs.margin.top,
-                    AlignItems::Center => ((cross_available - h) * 0.5).max(cs.margin.top),
-                    AlignItems::End => (cross_available - h - cs.margin.bottom).max(0.0),
+                    AlignItems::Center => {
+                        layout_mul(layout_sub(cross_available, h), 0.5).max(cs.margin.top)
+                    }
+                    AlignItems::End => {
+                        layout_sub(layout_sub(cross_available, h), cs.margin.bottom).max(0.0)
+                    }
                 };
-                let x = inner_x + cursor_main + cs.margin.left;
-                let y = inner_y + y_offset;
-                cursor_main += w + cs.margin.horizontal();
+                let x = layout_add(layout_add(inner_x, cursor_main), cs.margin.left);
+                let y = layout_add(inner_y, y_offset);
+                cursor_main = layout_add(cursor_main, layout_add(w, cs.margin.horizontal()));
                 (w, h, x, y)
             } else {
-                let h = cs.clamp_height(cs.height.unwrap_or(cs.min_height) + grow_share);
+                let h = cs.clamp_height(layout_add(cs.height.unwrap_or(cs.min_height), grow_share));
                 let cross_margin = cs.margin.horizontal();
                 let w = match (cs.width, style.align_items) {
                     (Some(explicit), _) => cs.clamp_width(explicit),
                     (None, AlignItems::Stretch) => {
-                        cs.clamp_width((cross_available - cross_margin).max(0.0))
+                        cs.clamp_width(layout_sub(cross_available, cross_margin).max(0.0))
                     }
                     (None, _) => cs.clamp_width(cs.min_width),
                 };
                 let x_offset = match style.align_items {
                     AlignItems::Start | AlignItems::Stretch => cs.margin.left,
-                    AlignItems::Center => ((cross_available - w) * 0.5).max(cs.margin.left),
-                    AlignItems::End => (cross_available - w - cs.margin.right).max(0.0),
+                    AlignItems::Center => {
+                        layout_mul(layout_sub(cross_available, w), 0.5).max(cs.margin.left)
+                    }
+                    AlignItems::End => {
+                        layout_sub(layout_sub(cross_available, w), cs.margin.right).max(0.0)
+                    }
                 };
-                let x = inner_x + x_offset;
-                let y = inner_y + cursor_main + cs.margin.top;
-                cursor_main += h + cs.margin.vertical();
+                let x = layout_add(inner_x, x_offset);
+                let y = layout_add(layout_add(inner_y, cursor_main), cs.margin.top);
+                cursor_main = layout_add(cursor_main, layout_add(h, cs.margin.vertical()));
                 (w, h, x, y)
             };
 
@@ -419,6 +451,38 @@ mod tests {
         }
         assert_eq!(tree.layout(root), Rect::ZERO);
         assert_eq!(tree.layout(child), Rect::ZERO);
+    }
+
+    #[test]
+    fn extreme_finite_values_keep_flex_geometry_finite_and_proportional() {
+        let mut tree = LayoutTree::new();
+        let first = tree.new_leaf(LayoutStyle {
+            flex_grow: f32::MAX,
+            ..Default::default()
+        });
+        let second = tree.new_leaf(LayoutStyle {
+            flex_grow: f32::MAX,
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                ..Default::default()
+            },
+            vec![first, second],
+        );
+
+        tree.compute(root, Size::new(f32::MAX, 100.0));
+
+        let first_rect = tree.layout(first);
+        let second_rect = tree.layout(second);
+        for rect in [tree.layout(root), first_rect, second_rect] {
+            assert!(rect.origin.x.is_finite() && rect.origin.y.is_finite());
+            assert!(rect.size.width.is_finite() && rect.size.height.is_finite());
+        }
+        let half_viewport = f64::from(f32::MAX) / 2.0;
+        assert!((f64::from(first_rect.size.width) - half_viewport).abs() / half_viewport < 1e-6);
+        assert!((f64::from(second_rect.size.width) - half_viewport).abs() / half_viewport < 1e-6);
     }
 
     #[test]
