@@ -13,4 +13,7 @@ rih-render.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "DomRect", "Element", "Event", "EventTarget", "HtmlCanvasElement", "HtmlTextAreaElement", "ImageData", "InputEvent", "CompositionEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "WheelEvent"] }
+web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "DomRect", "Element", "Event", "EventTarget", "HtmlCanvasElement", "HtmlTextAreaElement", "ImageData", "InputEvent", "CompositionEvent", "CompositionEventInit", "CssStyleDeclaration", "Document", "HtmlElement", "InputEventInit", "KeyboardEvent", "KeyboardEventInit", "MouseEvent", "PointerEvent", "PointerEventInit", "WheelEvent", "WheelEventInit", "Window"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"

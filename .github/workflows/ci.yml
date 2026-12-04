@@ -52,6 +52,28 @@ jobs:
         timeout-minutes: 5
         run: cargo run -p rih-desktop --example native_runtime_smoke --features ci-smoke
 
+  web-browser-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust toolchain and WebAssembly target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Set up headless Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+      - name: Install wasm-bindgen test runner
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - name: Run Web backend browser smoke tests
+        env:
+          CHROME_BIN: ${{ steps.chrome.outputs.chrome-path }}
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+        run: cargo test -p rih-web --target wasm32-unknown-unknown --test browser -- --headless --chrome
+
   native-desktop-smoke:
     runs-on: ubuntu-latest
     steps:
