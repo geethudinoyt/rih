@@ -56,28 +56,42 @@ impl Framebuffer {
             return;
         }
         let idx = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
-        let sa = src.a.clamp(0.0, 1.0);
-        let inv_sa = 1.0 - sa;
-
-        let dr = self.pixels[idx] as f32 / 255.0;
-        let dg = self.pixels[idx + 1] as f32 / 255.0;
-        let db = self.pixels[idx + 2] as f32 / 255.0;
-        let da = self.pixels[idx + 3] as f32 / 255.0;
-
-        let out_a = sa + da * inv_sa;
-        if out_a <= 0.0 {
-            return;
-        }
-
-        let out_r = (src.r * sa + dr * da * inv_sa) / out_a;
-        let out_g = (src.g * sa + dg * da * inv_sa) / out_a;
-        let out_b = (src.b * sa + db * da * inv_sa) / out_a;
-
-        self.pixels[idx] = finite_channel(out_r);
-        self.pixels[idx + 1] = finite_channel(out_g);
-        self.pixels[idx + 2] = finite_channel(out_b);
-        self.pixels[idx + 3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;
+        blend_pixel_at(&mut self.pixels, idx, src);
     }
+}
+
+#[inline]
+fn blend_pixel_at(pixels: &mut [u8], idx: usize, src: Color) {
+    if !src.a.is_finite() || src.a <= 0.0 {
+        return;
+    }
+    let sa = src.a.clamp(0.0, 1.0);
+    let inv_sa = 1.0 - sa;
+
+    let dr = pixels[idx] as f32 / 255.0;
+    let dg = pixels[idx + 1] as f32 / 255.0;
+    let db = pixels[idx + 2] as f32 / 255.0;
+    if pixels[idx + 3] == u8::MAX {
+        pixels[idx] = finite_channel(src.r * sa + dr * inv_sa);
+        pixels[idx + 1] = finite_channel(src.g * sa + dg * inv_sa);
+        pixels[idx + 2] = finite_channel(src.b * sa + db * inv_sa);
+        return;
+    }
+    let da = pixels[idx + 3] as f32 / 255.0;
+
+    let out_a = sa + da * inv_sa;
+    if out_a <= 0.0 {
+        return;
+    }
+
+    let out_r = (src.r * sa + dr * da * inv_sa) / out_a;
+    let out_g = (src.g * sa + dg * da * inv_sa) / out_a;
+    let out_b = (src.b * sa + db * da * inv_sa) / out_a;
+
+    pixels[idx] = finite_channel(out_r);
+    pixels[idx + 1] = finite_channel(out_g);
+    pixels[idx + 2] = finite_channel(out_b);
+    pixels[idx + 3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;
 }
 
 struct RasterTarget<'a> {
@@ -858,20 +872,49 @@ fn composite_layer(
     {
         return;
     }
-    let (pixels, _) = source.pixels.as_chunks::<4>();
-    for (index, pixel) in pixels.iter().enumerate() {
-        if pixel[3] == 0 {
-            continue;
+
+    let x0 = source_region.x0.max(target.origin_x);
+    let y0 = source_region.y0.max(target.origin_y);
+    let x1 = source_region
+        .x1
+        .min(target.origin_x.saturating_add(target.framebuffer.width))
+        .min(target.width);
+    let y1 = source_region
+        .y1
+        .min(target.origin_y.saturating_add(target.framebuffer.height))
+        .min(target.height);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+
+    let source_width = source.width as usize;
+    let target_width = target.framebuffer.width as usize;
+    let copy_width = (x1 - x0) as usize;
+    let source_x = (x0 - source_region.x0) as usize;
+    let target_x = (x0 - target.origin_x) as usize;
+    for y in y0..y1 {
+        let source_y = (y - source_region.y0) as usize;
+        let target_y = (y - target.origin_y) as usize;
+        let source_row = (source_y * source_width + source_x) * 4;
+        let target_row = (target_y * target_width + target_x) * 4;
+        for column in 0..copy_width {
+            let source_index = source_row + column * 4;
+            let alpha = source.pixels[source_index + 3];
+            if alpha == 0 {
+                continue;
+            }
+            let color = Color::rgba(
+                source.pixels[source_index] as f32 / 255.0,
+                source.pixels[source_index + 1] as f32 / 255.0,
+                source.pixels[source_index + 2] as f32 / 255.0,
+                alpha as f32 / 255.0 * opacity,
+            );
+            blend_pixel_at(
+                &mut target.framebuffer.pixels,
+                target_row + column * 4,
+                color,
+            );
         }
-        let x = index as u32 % source.width + source_region.x0;
-        let y = index as u32 / source.width + source_region.y0;
-        let color = Color::rgba(
-            pixel[0] as f32 / 255.0,
-            pixel[1] as f32 / 255.0,
-            pixel[2] as f32 / 255.0,
-            pixel[3] as f32 / 255.0 * opacity,
-        );
-        target.blend_pixel(x, y, color);
     }
 }
 
@@ -2406,6 +2449,26 @@ mod tests {
     use super::*;
     use crate::{GradientStop, PathBuilder};
 
+    fn blend_pixel_reference(pixels: &mut [u8], idx: usize, src: Color) {
+        if !src.a.is_finite() || src.a <= 0.0 {
+            return;
+        }
+        let sa = src.a.clamp(0.0, 1.0);
+        let inv_sa = 1.0 - sa;
+        let dr = pixels[idx] as f32 / 255.0;
+        let dg = pixels[idx + 1] as f32 / 255.0;
+        let db = pixels[idx + 2] as f32 / 255.0;
+        let da = pixels[idx + 3] as f32 / 255.0;
+        let out_a = sa + da * inv_sa;
+        if out_a <= 0.0 {
+            return;
+        }
+        pixels[idx] = finite_channel((src.r * sa + dr * da * inv_sa) / out_a);
+        pixels[idx + 1] = finite_channel((src.g * sa + dg * da * inv_sa) / out_a);
+        pixels[idx + 2] = finite_channel((src.b * sa + db * da * inv_sa) / out_a);
+        pixels[idx + 3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;
+    }
+
     fn rasterize_with_full_layer_surfaces(list: &DisplayList, fb: &mut Framebuffer) {
         let layer_count = list
             .commands()
@@ -2925,6 +2988,107 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn opaque_destination_blend_matches_general_formula() {
+        let opacities = [0.0, 0.33, 0.78, 1.0];
+        for source_alpha_byte in 0..=u8::MAX {
+            let source_color = Color::rgba(
+                (source_alpha_byte.wrapping_mul(11)) as f32 / 255.0,
+                (source_alpha_byte.wrapping_mul(17)) as f32 / 255.0,
+                (source_alpha_byte.wrapping_mul(31)) as f32 / 255.0,
+                0.0,
+            );
+            for opacity in opacities {
+                let mut src = source_color;
+                src.a = source_alpha_byte as f32 / 255.0 * opacity;
+                let destination = [
+                    source_alpha_byte,
+                    u8::MAX - source_alpha_byte,
+                    source_alpha_byte.wrapping_mul(37),
+                    u8::MAX,
+                ];
+                let mut actual = destination;
+                let mut expected = destination;
+                blend_pixel_at(&mut actual, 0, src);
+                blend_pixel_reference(&mut expected, 0, src);
+                assert_eq!(
+                    actual, expected,
+                    "source alpha {src:?}, group opacity {opacity}"
+                );
+            }
+        }
+
+        for alpha in [0.000_001, 0.1, 0.5, 0.999, 1.1, f32::NAN, f32::INFINITY] {
+            let src = Color::rgba(0.3, 0.7, 0.2, alpha);
+            let mut actual = [12, 137, 244, u8::MAX];
+            let mut expected = actual;
+            blend_pixel_at(&mut actual, 0, src);
+            blend_pixel_reference(&mut expected, 0, src);
+            assert_eq!(actual, expected, "source alpha {alpha}");
+        }
+    }
+
+    #[test]
+    fn row_composite_matches_pixelwise_reference_for_cropped_targets() {
+        let mut source = Framebuffer::new(4, 3);
+        let alphas = [0, 1, 32, 64, 96, 128, 160, 192, 224, 255, 127, 31];
+        for (index, pixel) in source.pixels.chunks_exact_mut(4).enumerate() {
+            pixel[0] = (index * 37 + 17) as u8;
+            pixel[1] = (index * 53 + 29) as u8;
+            pixel[2] = (index * 71 + 43) as u8;
+            pixel[3] = alphas[index];
+        }
+
+        let source_region = PixelBounds {
+            x0: 2,
+            y0: 1,
+            x1: 6,
+            y1: 4,
+        };
+        let target_region = PixelBounds {
+            x0: 4,
+            y0: 2,
+            x1: 7,
+            y1: 5,
+        };
+        let mut actual = Framebuffer::new(8, 6);
+        for y in 0..actual.height {
+            for x in 0..actual.width {
+                actual.blend_pixel(
+                    x,
+                    y,
+                    Color::rgba(
+                        x as f32 / 10.0,
+                        y as f32 / 8.0,
+                        (x + y) as f32 / 14.0,
+                        0.35 + (x + y) as f32 / 40.0,
+                    ),
+                );
+            }
+        }
+        let mut expected = actual.clone();
+        let mut target = RasterTarget::cropped(&mut actual, target_region, 8, 6);
+        composite_layer(&source, source_region, &mut target, 0.63);
+
+        let (source_pixels, _) = source.pixels.as_chunks::<4>();
+        let mut reference_target = RasterTarget::cropped(&mut expected, target_region, 8, 6);
+        for (index, pixel) in source_pixels.iter().enumerate() {
+            if pixel[3] == 0 {
+                continue;
+            }
+            let x = index as u32 % source.width + source_region.x0;
+            let y = index as u32 / source.width + source_region.y0;
+            let color = Color::rgba(
+                pixel[0] as f32 / 255.0,
+                pixel[1] as f32 / 255.0,
+                pixel[2] as f32 / 255.0,
+                pixel[3] as f32 / 255.0 * 0.63,
+            );
+            reference_target.blend_pixel(x, y, color);
+        }
+        assert_eq!(actual.pixels, expected.pixels);
     }
 
     #[test]
