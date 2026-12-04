@@ -19,6 +19,26 @@ const MAX_RETAINED_LAYER_BUFFERS: usize = 16;
 const MAX_RETAINED_LAYER_BYTES: usize = 32 * 1024 * 1024;
 const PATH_AA_SAMPLES: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
 
+/// Framebuffer construction errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FramebufferError {
+    SizeOverflow,
+    AllocationFailed,
+}
+
+impl std::fmt::Display for FramebufferError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SizeOverflow => {
+                formatter.write_str("framebuffer dimensions exceed addressable memory")
+            }
+            Self::AllocationFailed => formatter.write_str("framebuffer memory allocation failed"),
+        }
+    }
+}
+
+impl std::error::Error for FramebufferError {}
+
 /// An RGBA8 pixel buffer (`width * height * 4` bytes).
 #[derive(Debug, Clone)]
 pub struct Framebuffer {
@@ -28,12 +48,33 @@ pub struct Framebuffer {
 }
 
 impl Framebuffer {
+    /// Creates a framebuffer, panicking if dimensions overflow or allocation fails.
+    /// Use [`Self::try_new`] when dimensions may be untrusted or allocation failure is recoverable.
     pub fn new(width: u32, height: u32) -> Self {
-        Self {
+        Self::try_new(width, height).expect("framebuffer dimensions or allocation are invalid")
+    }
+
+    /// Fallible framebuffer allocation with checked pixel-buffer sizing.
+    pub fn try_new(width: u32, height: u32) -> Result<Self, FramebufferError> {
+        let len = usize::try_from(width)
+            .ok()
+            .and_then(|width| {
+                usize::try_from(height)
+                    .ok()
+                    .and_then(|height| width.checked_mul(height))
+            })
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or(FramebufferError::SizeOverflow)?;
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(len)
+            .map_err(|_| FramebufferError::AllocationFailed)?;
+        pixels.resize(len, 0);
+        Ok(Self {
             width,
             height,
-            pixels: vec![0; (width as usize) * (height as usize) * 4],
-        }
+            pixels,
+        })
     }
 
     pub fn clear(&mut self, color: Color) {
@@ -2747,6 +2788,21 @@ mod tests {
         let regions = vec![Some(PixelBounds::full(fb.width, fb.height)); layer_count];
         let mut scratch = RasterScratch::default();
         rasterize_with_regions(list, fb, &mut scratch, &regions);
+    }
+
+    #[test]
+    fn framebuffer_try_new_rejects_dimension_overflow_without_allocating() {
+        assert_eq!(
+            Framebuffer::try_new(u32::MAX, u32::MAX).unwrap_err(),
+            FramebufferError::SizeOverflow
+        );
+    }
+
+    #[test]
+    fn framebuffer_try_new_accepts_zero_sized_surfaces() {
+        let framebuffer = Framebuffer::try_new(0, 8).unwrap();
+        assert_eq!((framebuffer.width, framebuffer.height), (0, 8));
+        assert!(framebuffer.pixels.is_empty());
     }
 
     #[test]

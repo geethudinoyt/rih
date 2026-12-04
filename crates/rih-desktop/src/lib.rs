@@ -315,12 +315,25 @@ impl DesktopRunner {
         }
         scaled_list.push(DrawCommand::PopLayer);
 
+        let resize_framebuffer = self.framebuffer.as_ref().is_none_or(|framebuffer| {
+            framebuffer.width != physical_size.width || framebuffer.height != physical_size.height
+        });
+        if resize_framebuffer {
+            match Framebuffer::try_new(physical_size.width, physical_size.height) {
+                Ok(framebuffer) => self.framebuffer = Some(framebuffer),
+                Err(error) => {
+                    self.fail(
+                        event_loop,
+                        format!("failed to allocate desktop framebuffer: {error}"),
+                    );
+                    return;
+                }
+            }
+        }
         let framebuffer = self
             .framebuffer
-            .get_or_insert_with(|| Framebuffer::new(physical_size.width, physical_size.height));
-        if framebuffer.width != physical_size.width || framebuffer.height != physical_size.height {
-            *framebuffer = Framebuffer::new(physical_size.width, physical_size.height);
-        }
+            .as_mut()
+            .expect("framebuffer was allocated above");
         framebuffer.clear(Color::BLACK);
         self.rasterizer.rasterize(&scaled_list, framebuffer);
 
