@@ -1,12 +1,18 @@
 //! Zero-dependency pure-Rust 2D software rasterizer for RIH.
 //!
 //! Renders a [`DisplayList`] directly into an RGBA8 [`Framebuffer`], enabling
-//! instant cross-platform rendering (Desktop, Mobile, Web/WASM) and deterministic
-//! headless visual testing in CI.
+//! deterministic rendering and headless visual tests. Text uses a compact built-in
+//! bitmap fallback; platform backends can provide shaped text using native facilities.
 
 use rih_core::{Color, Point, Rect};
 
-use crate::{BorderRadius, Brush, DisplayList, DrawCommand, LinearGradient};
+use crate::{
+    BorderRadius, Brush, DisplayList, DrawCommand, LinearGradient, Path, PathVerb,
+};
+
+const CURVE_FLATNESS: f32 = 0.25;
+const MAX_CURVE_DEPTH: u8 = 10;
+const PATH_AA_SAMPLES: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
 
 /// An RGBA8 pixel buffer (`width * height * 4` bytes).
 #[derive(Debug, Clone)]
@@ -44,7 +50,7 @@ impl Framebuffer {
 
     /// Alpha-blends `src` over the existing pixel at `(x, y)`.
     pub fn blend_pixel(&mut self, x: u32, y: u32, src: Color) {
-        if x >= self.width || y >= self.height || src.a <= 0.0 {
+        if x >= self.width || y >= self.height || !src.a.is_finite() || src.a <= 0.0 {
             return;
         }
         let idx = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
@@ -65,15 +71,30 @@ impl Framebuffer {
         let out_g = (src.g * sa + dg * da * inv_sa) / out_a;
         let out_b = (src.b * sa + db * da * inv_sa) / out_a;
 
-        self.pixels[idx] = (out_r.clamp(0.0, 1.0) * 255.0).round() as u8;
-        self.pixels[idx + 1] = (out_g.clamp(0.0, 1.0) * 255.0).round() as u8;
-        self.pixels[idx + 2] = (out_b.clamp(0.0, 1.0) * 255.0).round() as u8;
+        self.pixels[idx] = finite_channel(out_r);
+        self.pixels[idx + 1] = finite_channel(out_g);
+        self.pixels[idx + 2] = finite_channel(out_b);
         self.pixels[idx + 3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;
     }
 }
 
-/// Rasterizes all commands in `list` into `fb`.
+fn finite_channel(value: f32) -> u8 {
+    if value.is_finite() {
+        (value.clamp(0.0, 1.0) * 255.0).round() as u8
+    } else {
+        0
+    }
+}
+
+/// Rasterizes all currently supported commands in `list` into `fb`.
+///
+/// `FillRect`, `FillPath`, `StrokePath`, and the built-in `DrawText` fallback
+/// are rendered. Layer effects and backdrop blur are reserved for later passes.
 pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
+    if fb.width == 0 || fb.height == 0 {
+        return;
+    }
+
     let full_clip = Rect::new(0.0, 0.0, fb.width as f32, fb.height as f32);
     let mut clip_stack = vec![full_clip];
 
@@ -88,10 +109,20 @@ pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
                 ..
             } => {
                 fill_rounded_rect(fb, *rect, brush, *radius, active_clip);
-                if let Some(b) = border {
-                    stroke_rect_border(fb, *rect, b.width, b.color, active_clip);
+                if let Some(border) = border {
+                    stroke_rect_border(fb, *rect, border.width, border.color, active_clip);
                 }
             }
+            DrawCommand::FillPath { path, brush } => fill_path(fb, path, brush, active_clip),
+            DrawCommand::StrokePath { path, color, width } => {
+                stroke_path(fb, path, *color, *width, active_clip)
+            }
+            DrawCommand::DrawText {
+                origin,
+                text,
+                color,
+                font_size,
+            } => draw_text(fb, *origin, text, *color, *font_size, active_clip),
             DrawCommand::PushClip { rect, .. } => {
                 let next = active_clip.intersect(rect).unwrap_or(Rect::ZERO);
                 clip_stack.push(next);
@@ -101,13 +132,33 @@ pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
                     clip_stack.pop();
                 }
             }
-            DrawCommand::FillPath { .. }
-            | DrawCommand::StrokePath { .. }
-            | DrawCommand::DrawText { .. }
-            | DrawCommand::PushLayer { .. }
-            | DrawCommand::PopLayer => {}
+            DrawCommand::PushLayer { .. } | DrawCommand::PopLayer => {}
         }
     }
+}
+
+fn pixel_range(fb: &Framebuffer, bounds: Rect, clip: Rect) -> Option<(u32, u32, u32, u32)> {
+    if !rect_is_finite(bounds)
+        || bounds.size.width <= 0.0
+        || bounds.size.height <= 0.0
+        || !rect_is_finite(clip)
+    {
+        return None;
+    }
+
+    let visible = bounds.intersect(&clip)?;
+    let x0 = visible.min_x().floor().max(0.0) as u32;
+    let y0 = visible.min_y().floor().max(0.0) as u32;
+    let x1 = visible.max_x().ceil().min(fb.width as f32) as u32;
+    let y1 = visible.max_y().ceil().min(fb.height as f32) as u32;
+    (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
+}
+
+fn rect_is_finite(rect: Rect) -> bool {
+    rect.origin.x.is_finite()
+        && rect.origin.y.is_finite()
+        && rect.size.width.is_finite()
+        && rect.size.height.is_finite()
 }
 
 fn fill_rounded_rect(
@@ -117,14 +168,9 @@ fn fill_rounded_rect(
     radius: BorderRadius,
     clip: Rect,
 ) {
-    let Some(visible) = rect.intersect(&clip) else {
+    let Some((x0, y0, x1, y1)) = pixel_range(fb, rect, clip) else {
         return;
     };
-
-    let x0 = visible.min_x().floor().max(0.0) as u32;
-    let y0 = visible.min_y().floor().max(0.0) as u32;
-    let x1 = visible.max_x().ceil().min(fb.width as f32) as u32;
-    let y1 = visible.max_y().ceil().min(fb.height as f32) as u32;
 
     let half_w = rect.size.width * 0.5;
     let half_h = rect.size.height * 0.5;
@@ -148,17 +194,12 @@ fn fill_rounded_rect(
 }
 
 fn stroke_rect_border(fb: &mut Framebuffer, rect: Rect, width: f32, color: Color, clip: Rect) {
-    if width <= 0.0 {
+    if !width.is_finite() || width <= 0.0 {
         return;
     }
-    let Some(visible) = rect.intersect(&clip) else {
+    let Some((x0, y0, x1, y1)) = pixel_range(fb, rect, clip) else {
         return;
     };
-
-    let x0 = visible.min_x().floor().max(0.0) as u32;
-    let y0 = visible.min_y().floor().max(0.0) as u32;
-    let x1 = visible.max_x().ceil().min(fb.width as f32) as u32;
-    let y1 = visible.max_y().ceil().min(fb.height as f32) as u32;
 
     for y in y0..y1 {
         let py = y as f32 + 0.5;
@@ -196,12 +237,477 @@ fn rounded_rect_sdf(px: f32, py: f32, half_w: f32, half_h: f32, radius: BorderRa
     outside + inside - r
 }
 
+fn fill_path(fb: &mut Framebuffer, path: &Path, brush: &Brush, clip: Rect) {
+    let contours = flatten_path(path);
+    let Some(bounds) = contours_bounds(&contours) else {
+        return;
+    };
+    let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip) else {
+        return;
+    };
+
+    let sample_count = (PATH_AA_SAMPLES.len() * PATH_AA_SAMPLES.len()) as f32;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let mut covered = 0_u32;
+            for sy in PATH_AA_SAMPLES {
+                for sx in PATH_AA_SAMPLES {
+                    let point = Point::new(x as f32 + sx, y as f32 + sy);
+                    if point_in_path(point, &contours) {
+                        covered += 1;
+                    }
+                }
+            }
+            if covered == 0 {
+                continue;
+            }
+
+            let center = Point::new(x as f32 + 0.5, y as f32 + 0.5);
+            let mut color = sample_brush(brush, bounds, center);
+            color.a *= covered as f32 / sample_count;
+            fb.blend_pixel(x, y, color);
+        }
+    }
+}
+
+fn stroke_path(fb: &mut Framebuffer, path: &Path, color: Color, width: f32, clip: Rect) {
+    if !width.is_finite() || width <= 0.0 {
+        return;
+    }
+    let contours = flatten_path(path);
+    let Some(path_bounds) = contours_bounds(&contours) else {
+        return;
+    };
+    let outset = width * 0.5 + 0.5;
+    let bounds = Rect::new(
+        path_bounds.origin.x - outset,
+        path_bounds.origin.y - outset,
+        path_bounds.size.width + outset * 2.0,
+        path_bounds.size.height + outset * 2.0,
+    );
+    let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip) else {
+        return;
+    };
+
+    let half_width = width * 0.5;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let point = Point::new(x as f32 + 0.5, y as f32 + 0.5);
+            let distance = min_distance_to_path(point, &contours);
+            let coverage = (half_width + 0.5 - distance).clamp(0.0, 1.0);
+            if coverage > 0.0 {
+                let mut src = color;
+                src.a *= coverage;
+                fb.blend_pixel(x, y, src);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Contour {
+    points: Vec<Point>,
+    closed: bool,
+}
+
+fn flatten_path(path: &Path) -> Vec<Contour> {
+    let mut contours = Vec::<Contour>::new();
+    let mut active = None::<usize>;
+    let mut current = None::<Point>;
+
+    for verb in path.verbs() {
+        match *verb {
+            PathVerb::MoveTo(point) if point_is_finite(point) => {
+                contours.push(Contour {
+                    points: vec![point],
+                    closed: false,
+                });
+                active = Some(contours.len() - 1);
+                current = Some(point);
+            }
+            PathVerb::MoveTo(_) => {
+                active = None;
+                current = None;
+            }
+            PathVerb::LineTo(to) => {
+                if let (Some(index), Some(_)) = (active, current) {
+                    if point_is_finite(to) {
+                        push_distinct(&mut contours[index].points, to);
+                        current = Some(to);
+                    } else {
+                        active = None;
+                        current = None;
+                    }
+                }
+            }
+            PathVerb::QuadTo { control, to } => {
+                if let (Some(index), Some(from)) = (active, current) {
+                    if point_is_finite(control) && point_is_finite(to) {
+                        flatten_quad(
+                            from,
+                            control,
+                            to,
+                            0,
+                            &mut contours[index].points,
+                        );
+                        current = Some(to);
+                    } else {
+                        active = None;
+                        current = None;
+                    }
+                }
+            }
+            PathVerb::CubicTo { c1, c2, to } => {
+                if let (Some(index), Some(from)) = (active, current) {
+                    if point_is_finite(c1) && point_is_finite(c2) && point_is_finite(to) {
+                        flatten_cubic(from, c1, c2, to, 0, &mut contours[index].points);
+                        current = Some(to);
+                    } else {
+                        active = None;
+                        current = None;
+                    }
+                }
+            }
+            PathVerb::Arc {
+                center,
+                radius,
+                start_angle,
+                sweep_angle,
+            } => {
+                if !point_is_finite(center)
+                    || !radius.is_finite()
+                    || radius < 0.0
+                    || !start_angle.is_finite()
+                    || !sweep_angle.is_finite()
+                {
+                    active = None;
+                    current = None;
+                    continue;
+                }
+                let start = arc_point(center, radius, start_angle);
+                let Some(start) = start.filter(|p| point_is_finite(*p)) else {
+                    active = None;
+                    current = None;
+                    continue;
+                };
+                if active.is_none() {
+                    contours.push(Contour {
+                        points: vec![start],
+                        closed: false,
+                    });
+                    active = Some(contours.len() - 1);
+                } else if let Some(index) = active {
+                    push_distinct(&mut contours[index].points, start);
+                }
+                let index = active.expect("arc starts a contour");
+                let approximate_length = radius * sweep_angle.abs();
+                let steps = ((approximate_length / 3.0).ceil() as usize).clamp(8, 2048);
+                for step in 1..=steps {
+                    let angle = start_angle + sweep_angle * (step as f32 / steps as f32);
+                    if let Some(point) = arc_point(center, radius, angle) {
+                        if point_is_finite(point) {
+                            push_distinct(&mut contours[index].points, point);
+                            current = Some(point);
+                        }
+                    }
+                }
+            }
+            PathVerb::Close => {
+                if let Some(index) = active {
+                    if !contours[index].points.is_empty() {
+                        contours[index].closed = true;
+                        current = contours[index].points.first().copied();
+                    }
+                }
+            }
+        }
+    }
+
+    contours.retain(|contour| contour.points.len() >= 2);
+    contours
+}
+
+fn arc_point(center: Point, radius: f32, angle: f32) -> Option<Point> {
+    let point = Point::new(
+        center.x + radius * angle.cos(),
+        center.y + radius * angle.sin(),
+    );
+    point_is_finite(point).then_some(point)
+}
+
+fn push_distinct(points: &mut Vec<Point>, point: Point) {
+    if points.last().is_none_or(|last| {
+        let dx = last.x - point.x;
+        let dy = last.y - point.y;
+        dx * dx + dy * dy > 1.0e-12
+    }) {
+        points.push(point);
+    }
+}
+
+fn flatten_quad(from: Point, control: Point, to: Point, depth: u8, out: &mut Vec<Point>) {
+    if depth >= MAX_CURVE_DEPTH || point_line_distance(control, from, to) <= CURVE_FLATNESS {
+        push_distinct(out, to);
+        return;
+    }
+    let p01 = midpoint(from, control);
+    let p12 = midpoint(control, to);
+    let p012 = midpoint(p01, p12);
+    flatten_quad(from, p01, p012, depth + 1, out);
+    flatten_quad(p012, p12, to, depth + 1, out);
+}
+
+fn flatten_cubic(
+    from: Point,
+    c1: Point,
+    c2: Point,
+    to: Point,
+    depth: u8,
+    out: &mut Vec<Point>,
+) {
+    let flatness = point_line_distance(c1, from, to).max(point_line_distance(c2, from, to));
+    if depth >= MAX_CURVE_DEPTH || flatness <= CURVE_FLATNESS {
+        push_distinct(out, to);
+        return;
+    }
+    let p01 = midpoint(from, c1);
+    let p12 = midpoint(c1, c2);
+    let p23 = midpoint(c2, to);
+    let p012 = midpoint(p01, p12);
+    let p123 = midpoint(p12, p23);
+    let p0123 = midpoint(p012, p123);
+    flatten_cubic(from, p01, p012, p0123, depth + 1, out);
+    flatten_cubic(p0123, p123, p23, to, depth + 1, out);
+}
+
+fn midpoint(a: Point, b: Point) -> Point {
+    Point::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
+}
+
+fn point_line_distance(point: Point, a: Point, b: Point) -> f32 {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let length = dx.hypot(dy);
+    if length <= f32::EPSILON {
+        (point.x - a.x).hypot(point.y - a.y)
+    } else {
+        ((point.x - a.x) * dy - (point.y - a.y) * dx).abs() / length
+    }
+}
+
+fn point_is_finite(point: Point) -> bool {
+    point.x.is_finite() && point.y.is_finite()
+}
+
+fn contours_bounds(contours: &[Contour]) -> Option<Rect> {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut found = false;
+
+    for point in contours.iter().flat_map(|contour| contour.points.iter()) {
+        if point_is_finite(*point) {
+            min_x = min_x.min(point.x);
+            min_y = min_y.min(point.y);
+            max_x = max_x.max(point.x);
+            max_y = max_y.max(point.y);
+            found = true;
+        }
+    }
+    found.then(|| Rect::new(min_x, min_y, max_x - min_x, max_y - min_y))
+}
+
+/// Even-odd filling rule. Open contours are implicitly closed for filling.
+fn point_in_path(point: Point, contours: &[Contour]) -> bool {
+    let mut inside = false;
+    for contour in contours {
+        let points = &contour.points;
+        if points.len() < 3 {
+            continue;
+        }
+        let edges = points
+            .iter()
+            .copied()
+            .zip(points.iter().copied().cycle().skip(1))
+            .take(points.len());
+        for (a, b) in edges {
+            if (a.y > point.y) != (b.y > point.y) {
+                let intersection_x = a.x + (point.y - a.y) * (b.x - a.x) / (b.y - a.y);
+                if point.x < intersection_x {
+                    inside = !inside;
+                }
+            }
+        }
+    }
+    inside
+}
+
+fn min_distance_to_path(point: Point, contours: &[Contour]) -> f32 {
+    let mut min_distance = f32::INFINITY;
+    for contour in contours {
+        for pair in contour.points.windows(2) {
+            min_distance = min_distance.min(point_segment_distance(point, pair[0], pair[1]));
+        }
+        if contour.closed && contour.points.len() > 1 {
+            min_distance = min_distance.min(point_segment_distance(
+                point,
+                *contour.points.last().unwrap_or(&contour.points[0]),
+                contour.points[0],
+            ));
+        }
+    }
+    min_distance
+}
+
+fn point_segment_distance(point: Point, a: Point, b: Point) -> f32 {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let length_squared = dx * dx + dy * dy;
+    if length_squared <= f32::EPSILON {
+        return (point.x - a.x).hypot(point.y - a.y);
+    }
+    let projection = (((point.x - a.x) * dx + (point.y - a.y) * dy) / length_squared)
+        .clamp(0.0, 1.0);
+    let closest_x = a.x + projection * dx;
+    let closest_y = a.y + projection * dy;
+    (point.x - closest_x).hypot(point.y - closest_y)
+}
+
+fn draw_text(fb: &mut Framebuffer, origin: Point, text: &str, color: Color, font_size: f32, clip: Rect) {
+    if !point_is_finite(origin) || !font_size.is_finite() || font_size <= 0.0 {
+        return;
+    }
+    let scale = font_size / 7.0;
+    let advance = 6.0 * scale;
+    let line_height = 9.0 * scale;
+    let mut pen_x = origin.x;
+    let mut pen_y = origin.y;
+    let brush = Brush::Solid(color);
+
+    for character in text.chars() {
+        match character {
+            '\n' => {
+                pen_x = origin.x;
+                pen_y += line_height;
+                if pen_y >= clip.max_y() + font_size {
+                    break;
+                }
+                continue;
+            }
+            '\r' => continue,
+            '\t' => {
+                pen_x += advance * 4.0;
+                continue;
+            }
+            _ => {}
+        }
+        if !pen_x.is_finite() || !pen_y.is_finite() {
+            break;
+        }
+
+        let rows = glyph_rows(character);
+        for (row, bits) in rows.into_iter().enumerate() {
+            for column in 0..5 {
+                if bits & (1 << (4 - column)) == 0 {
+                    continue;
+                }
+                let rect = Rect::new(
+                    pen_x + column as f32 * scale,
+                    pen_y + row as f32 * scale,
+                    scale,
+                    scale,
+                );
+                fill_rounded_rect(fb, rect, &brush, BorderRadius::ZERO, clip);
+            }
+        }
+        pen_x += advance;
+    }
+}
+
+/// Compact 5x7 fallback font. Lowercase Latin letters use their uppercase glyph;
+/// unsupported characters map to a question mark. Bits are ordered left-to-right.
+fn glyph_rows(character: char) -> [u8; 7] {
+    match character.to_ascii_uppercase() {
+        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
+        'C' => [0b01111, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b01111],
+        'D' => [0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110],
+        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
+        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+        'G' => [0b01111, 0b10000, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
+        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
+        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
+        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
+        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
+        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
+        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
+        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
+        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
+        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010],
+        'X' => [0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b01010, 0b10001],
+        'Y' => [0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
+        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        '2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
+        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        '5' => [0b11111, 0b10000, 0b10000, 0b11110, 0b00001, 0b00001, 0b11110],
+        '6' => [0b01110, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
+        ' ' => [0; 7],
+        '!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100],
+        '"' => [0b01010, 0b01010, 0b01010, 0b00000, 0b00000, 0b00000, 0b00000],
+        '#' => [0b01010, 0b01010, 0b11111, 0b01010, 0b11111, 0b01010, 0b01010],
+        '$' => [0b00100, 0b01111, 0b10100, 0b01110, 0b00101, 0b11110, 0b00100],
+        '%' => [0b11001, 0b11010, 0b00100, 0b01000, 0b10110, 0b00110, 0b00000],
+        '&' => [0b01100, 0b10010, 0b10100, 0b01000, 0b10101, 0b10010, 0b01101],
+        '\'' => [0b00100, 0b00100, 0b00010, 0b00000, 0b00000, 0b00000, 0b00000],
+        '(' => [0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010],
+        ')' => [0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000],
+        '*' => [0b00000, 0b10101, 0b01110, 0b11111, 0b01110, 0b10101, 0b00000],
+        '+' => [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000],
+        ',' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100, 0b01000],
+        '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
+        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100],
+        '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
+        ':' => [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000],
+        ';' => [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b01000],
+        '<' => [0b00010, 0b00100, 0b01000, 0b10000, 0b01000, 0b00100, 0b00010],
+        '=' => [0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
+        '>' => [0b01000, 0b00100, 0b00010, 0b00001, 0b00010, 0b00100, 0b01000],
+        '?' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b00000, 0b00100],
+        '@' => [0b01110, 0b10001, 0b10111, 0b10101, 0b10111, 0b10000, 0b01110],
+        '[' => [0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110],
+        '\\' => [0b10000, 0b01000, 0b01000, 0b00100, 0b00010, 0b00010, 0b00001],
+        ']' => [0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110],
+        '^' => [0b00100, 0b01010, 0b10001, 0b00000, 0b00000, 0b00000, 0b00000],
+        '_' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111],
+        '`' => [0b01000, 0b00100, 0b00010, 0b00000, 0b00000, 0b00000, 0b00000],
+        '{' => [0b00010, 0b00100, 0b00100, 0b01000, 0b00100, 0b00100, 0b00010],
+        '|' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        '}' => [0b01000, 0b00100, 0b00100, 0b00010, 0b00100, 0b00100, 0b01000],
+        '~' => [0b00000, 0b00000, 0b01001, 0b10110, 0b00000, 0b00000, 0b00000],
+        _ => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b00000, 0b00100],
+    }
+}
+
 fn sample_brush(brush: &Brush, rect: Rect, pt: Point) -> Color {
     match brush {
-        Brush::Solid(c) => *c,
-        Brush::LinearGradient(grad) => sample_linear_gradient(grad, rect, pt),
-        Brush::RadialGradient(grad) => {
-            if grad.stops.is_empty() {
+        Brush::Solid(color) => *color,
+        Brush::LinearGradient(gradient) => sample_linear_gradient(gradient, rect, pt),
+        Brush::RadialGradient(gradient) => {
+            if gradient.stops.is_empty() {
                 return Color::TRANSPARENT;
             }
             let nx = if rect.size.width > 0.0 {
@@ -214,19 +720,19 @@ fn sample_brush(brush: &Brush, rect: Rect, pt: Point) -> Color {
             } else {
                 0.0
             };
-            let dist = (nx - grad.center.x).hypot(ny - grad.center.y);
-            let t = if grad.radius > 0.0 {
-                (dist / grad.radius).clamp(0.0, 1.0)
+            let dist = (nx - gradient.center.x).hypot(ny - gradient.center.y);
+            let t = if gradient.radius > 0.0 {
+                (dist / gradient.radius).clamp(0.0, 1.0)
             } else {
                 0.0
             };
-            sample_stops(&grad.stops, t)
+            sample_stops(&gradient.stops, t)
         }
     }
 }
 
-fn sample_linear_gradient(grad: &LinearGradient, rect: Rect, pt: Point) -> Color {
-    if grad.stops.is_empty() {
+fn sample_linear_gradient(gradient: &LinearGradient, rect: Rect, pt: Point) -> Color {
+    if gradient.stops.is_empty() {
         return Color::TRANSPARENT;
     }
     let nx = if rect.size.width > 0.0 {
@@ -239,37 +745,40 @@ fn sample_linear_gradient(grad: &LinearGradient, rect: Rect, pt: Point) -> Color
     } else {
         0.0
     };
-    let dx = grad.end.x - grad.start.x;
-    let dy = grad.end.y - grad.start.y;
+    let dx = gradient.end.x - gradient.start.x;
+    let dy = gradient.end.y - gradient.start.y;
     let len_sq = dx * dx + dy * dy;
     let t = if len_sq > 0.0 {
-        (((nx - grad.start.x) * dx + (ny - grad.start.y) * dy) / len_sq).clamp(0.0, 1.0)
+        (((nx - gradient.start.x) * dx + (ny - gradient.start.y) * dy) / len_sq).clamp(0.0, 1.0)
     } else {
         0.0
     };
-    sample_stops(&grad.stops, t)
+    sample_stops(&gradient.stops, t)
 }
 
 fn sample_stops(stops: &[crate::GradientStop], t: f32) -> Color {
+    if stops.is_empty() {
+        return Color::TRANSPARENT;
+    }
     if stops.len() == 1 || t <= stops[0].offset {
         return stops[0].color;
     }
     for pair in stops.windows(2) {
-        let a = pair[0];
-        let b = pair[1];
-        if t <= b.offset {
-            let span = (b.offset - a.offset).max(f32::EPSILON);
-            let local_t = (t - a.offset) / span;
-            return a.color.lerp(b.color, local_t);
+        let start = pair[0];
+        let end = pair[1];
+        if t <= end.offset {
+            let span = (end.offset - start.offset).max(f32::EPSILON);
+            let local_t = (t - start.offset) / span;
+            return start.color.lerp(end.color, local_t);
         }
     }
-    stops.last().map(|s| s.color).unwrap_or(Color::TRANSPARENT)
+    stops.last().map(|stop| stop.color).unwrap_or(Color::TRANSPARENT)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::GradientStop;
+    use crate::{GradientStop, PathBuilder};
 
     #[test]
     fn rasterizes_solid_and_clipped_rect() {
@@ -325,5 +834,76 @@ mod tests {
         let mid = fb.pixel(5, 0)[0];
         let right = fb.pixel(9, 0)[0];
         assert!(left < mid && mid < right);
+    }
+
+    #[test]
+    fn fills_and_strokes_vector_paths() {
+        let mut fb = Framebuffer::new(24, 24);
+        fb.clear(Color::BLACK);
+
+        let mut triangle = PathBuilder::new();
+        triangle
+            .move_to(2.0, 2.0)
+            .line_to(22.0, 2.0)
+            .line_to(12.0, 22.0)
+            .close();
+        let triangle = triangle.build();
+
+        let mut fill = DisplayList::new();
+        fill.push(DrawCommand::FillPath {
+            path: triangle.clone(),
+            brush: Brush::Solid(Color::from_hex(0xE11D48)),
+        });
+        rasterize(&fill, &mut fb);
+        assert_eq!(fb.pixel(12, 8), Color::from_hex(0xE11D48).to_rgba8());
+        assert_eq!(fb.pixel(1, 20), Color::BLACK.to_rgba8());
+
+        let mut stroke = DisplayList::new();
+        stroke.push(DrawCommand::StrokePath {
+            path: triangle,
+            color: Color::WHITE,
+            width: 2.0,
+        });
+        rasterize(&stroke, &mut fb);
+        assert_eq!(fb.pixel(12, 2), Color::WHITE.to_rgba8());
+    }
+
+    #[test]
+    fn flattens_quadratic_cubic_and_arc_segments() {
+        let mut builder = PathBuilder::new();
+        builder
+            .move_to(2.0, 20.0)
+            .quad_to(10.0, 0.0, 18.0, 20.0)
+            .cubic_to(20.0, 12.0, 22.0, 12.0, 24.0, 20.0)
+            .arc(16.0, 20.0, 8.0, 0.0, core::f32::consts::PI);
+        let path = builder.build();
+        let contours = flatten_path(&path);
+        assert!(contours[0].points.len() > 10);
+        assert!(contours_bounds(&contours).is_some());
+    }
+
+    #[test]
+    fn renders_bitmap_text_and_respects_clip() {
+        let mut fb = Framebuffer::new(20, 12);
+        fb.clear(Color::BLACK);
+
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::PushClip {
+            rect: Rect::new(0.0, 0.0, 5.0, 12.0),
+            radius: BorderRadius::ZERO,
+        });
+        list.push(DrawCommand::DrawText {
+            origin: Point::new(1.0, 1.0),
+            text: "A".to_string(),
+            color: Color::WHITE,
+            font_size: 7.0,
+        });
+        list.push(DrawCommand::PopClip);
+
+        rasterize(&list, &mut fb);
+
+        assert_eq!(fb.pixel(3, 1), Color::WHITE.to_rgba8());
+        assert_eq!(fb.pixel(1, 1), Color::BLACK.to_rgba8());
+        assert_eq!(fb.pixel(5, 1), Color::BLACK.to_rgba8());
     }
 }
