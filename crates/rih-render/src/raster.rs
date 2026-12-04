@@ -80,6 +80,120 @@ impl Framebuffer {
     }
 }
 
+struct RasterTarget<'a> {
+    framebuffer: &'a mut Framebuffer,
+    origin_x: u32,
+    origin_y: u32,
+    width: u32,
+    height: u32,
+}
+
+impl<'a> RasterTarget<'a> {
+    fn full(framebuffer: &'a mut Framebuffer) -> Self {
+        Self {
+            width: framebuffer.width,
+            height: framebuffer.height,
+            framebuffer,
+            origin_x: 0,
+            origin_y: 0,
+        }
+    }
+
+    fn cropped(
+        framebuffer: &'a mut Framebuffer,
+        region: PixelBounds,
+        viewport_width: u32,
+        viewport_height: u32,
+    ) -> Self {
+        Self {
+            framebuffer,
+            origin_x: region.x0,
+            origin_y: region.y0,
+            width: viewport_width,
+            height: viewport_height,
+        }
+    }
+
+    fn storage_bounds(&self) -> Rect {
+        Rect::new(
+            self.origin_x as f32,
+            self.origin_y as f32,
+            self.framebuffer.width as f32,
+            self.framebuffer.height as f32,
+        )
+    }
+
+    fn contains(&self, x: u32, y: u32) -> bool {
+        x >= self.origin_x
+            && y >= self.origin_y
+            && x < self.origin_x.saturating_add(self.framebuffer.width)
+            && y < self.origin_y.saturating_add(self.framebuffer.height)
+            && x < self.width
+            && y < self.height
+    }
+
+    fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        if self.contains(x, y) {
+            self.framebuffer.pixel(x - self.origin_x, y - self.origin_y)
+        } else {
+            [0; 4]
+        }
+    }
+
+    fn blend_pixel(&mut self, x: u32, y: u32, color: Color) {
+        if self.contains(x, y) {
+            self.framebuffer
+                .blend_pixel(x - self.origin_x, y - self.origin_y, color);
+        }
+    }
+
+    fn set_pixel(&mut self, x: u32, y: u32, pixel: [u8; 4]) {
+        if !self.contains(x, y) {
+            return;
+        }
+        let local_x = (x - self.origin_x) as usize;
+        let local_y = (y - self.origin_y) as usize;
+        let index = (local_y * self.framebuffer.width as usize + local_x) * 4;
+        self.framebuffer.pixels[index..index + 4].copy_from_slice(&pixel);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PixelBounds {
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+}
+
+impl PixelBounds {
+    fn full(width: u32, height: u32) -> Self {
+        Self {
+            x0: 0,
+            y0: 0,
+            x1: width,
+            y1: height,
+        }
+    }
+
+    fn width(self) -> u32 {
+        self.x1 - self.x0
+    }
+
+    fn height(self) -> u32 {
+        self.y1 - self.y0
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
+    }
+}
+
 fn finite_channel(value: f32) -> u8 {
     if value.is_finite() {
         (value.clamp(0.0, 1.0) * 255.0).round() as u8
@@ -93,7 +207,7 @@ fn finite_channel(value: f32) -> u8 {
 /// Fills, vector paths, strokes, the built-in text fallback, shadows, backdrop
 /// filters, and layers (group opacity and affine transforms) are rendered.
 /// Backdrop blur uses a separable box-kernel approximation capped at 128 pixels.
-/// Opacity layers lazily allocate full-size buffers and recycle them within a frame.
+/// Opacity layers lazily use cropped surfaces sized from conservative device-space bounds.
 pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
     let mut scratch = RasterScratch::default();
     rasterize_with_scratch(list, fb, &mut scratch);
@@ -103,11 +217,21 @@ fn rasterize_with_scratch(list: &DisplayList, fb: &mut Framebuffer, scratch: &mu
     if fb.width == 0 || fb.height == 0 {
         return;
     }
+    let layer_regions = analyze_layer_regions(list, fb.width, fb.height);
+    rasterize_with_regions(list, fb, scratch, &layer_regions);
+}
 
+fn rasterize_with_regions(
+    list: &DisplayList,
+    fb: &mut Framebuffer,
+    scratch: &mut RasterScratch,
+    layer_regions: &[Option<PixelBounds>],
+) {
     let full_clip = Rect::new(0.0, 0.0, fb.width as f32, fb.height as f32);
     let mut clip_stack = vec![ClipState::new(full_clip)];
     let mut transform_stack = vec![Transform2D::IDENTITY];
     let mut layers = Vec::<LayerBuffer>::new();
+    let mut next_layer_region = 0;
 
     for cmd in list.commands() {
         let active_clip = clip_stack.last().expect("root clip is always present");
@@ -121,16 +245,16 @@ fn rasterize_with_scratch(list: &DisplayList, fb: &mut Framebuffer, scratch: &mu
                 shadows,
                 backdrop,
             } => {
-                if layers.iter().any(|layer| layer.opacity <= 0.0) {
+                if should_skip_layer_paint(&layers) {
                     continue;
                 }
-                let target = active_target(&mut layers, fb, scratch);
+                let mut target = active_target(&mut layers, fb, scratch);
                 for shadow in shadows {
-                    draw_box_shadow(target, *rect, *radius, *shadow, transform, active_clip);
+                    draw_box_shadow(&mut target, *rect, *radius, *shadow, transform, active_clip);
                 }
                 if let Some(filter) = backdrop {
                     apply_backdrop_blur(
-                        target,
+                        &mut target,
                         *rect,
                         *radius,
                         *filter,
@@ -140,7 +264,7 @@ fn rasterize_with_scratch(list: &DisplayList, fb: &mut Framebuffer, scratch: &mu
                     );
                 }
                 fill_rounded_rect_transformed(
-                    target,
+                    &mut target,
                     *rect,
                     brush,
                     *radius,
@@ -149,7 +273,7 @@ fn rasterize_with_scratch(list: &DisplayList, fb: &mut Framebuffer, scratch: &mu
                 );
                 if let Some(border) = border {
                     stroke_rounded_rect_border_transformed(
-                        target,
+                        &mut target,
                         *rect,
                         *radius,
                         border.width,
@@ -160,29 +284,18 @@ fn rasterize_with_scratch(list: &DisplayList, fb: &mut Framebuffer, scratch: &mu
                 }
             }
             DrawCommand::FillPath { path, brush } => {
-                if layers.iter().any(|layer| layer.opacity <= 0.0) {
+                if should_skip_layer_paint(&layers) {
                     continue;
                 }
-                fill_path(
-                    active_target(&mut layers, fb, scratch),
-                    path,
-                    brush,
-                    transform,
-                    active_clip,
-                );
+                let mut target = active_target(&mut layers, fb, scratch);
+                fill_path(&mut target, path, brush, transform, active_clip);
             }
             DrawCommand::StrokePath { path, color, width } => {
-                if layers.iter().any(|layer| layer.opacity <= 0.0) {
+                if should_skip_layer_paint(&layers) {
                     continue;
                 }
-                stroke_path(
-                    active_target(&mut layers, fb, scratch),
-                    path,
-                    *color,
-                    *width,
-                    transform,
-                    active_clip,
-                );
+                let mut target = active_target(&mut layers, fb, scratch);
+                stroke_path(&mut target, path, *color, *width, transform, active_clip);
             }
             DrawCommand::DrawText {
                 origin,
@@ -190,11 +303,12 @@ fn rasterize_with_scratch(list: &DisplayList, fb: &mut Framebuffer, scratch: &mu
                 color,
                 font_size,
             } => {
-                if layers.iter().any(|layer| layer.opacity <= 0.0) {
+                if should_skip_layer_paint(&layers) {
                     continue;
                 }
+                let mut target = active_target(&mut layers, fb, scratch);
                 draw_text(
-                    active_target(&mut layers, fb, scratch),
+                    &mut target,
                     *origin,
                     text,
                     *color,
@@ -220,8 +334,11 @@ fn rasterize_with_scratch(list: &DisplayList, fb: &mut Framebuffer, scratch: &mu
                 } else {
                     0.0
                 };
+                let region = layer_regions.get(next_layer_region).copied().flatten();
+                next_layer_region += 1;
                 layers.push(LayerBuffer {
                     framebuffer: None,
+                    region,
                     opacity,
                 });
             }
@@ -231,11 +348,11 @@ fn rasterize_with_scratch(list: &DisplayList, fb: &mut Framebuffer, scratch: &mu
                         transform_stack.pop();
                     }
                     if let Some(source) = layer.framebuffer {
-                        composite_layer(
-                            &source,
-                            active_target(&mut layers, fb, scratch),
-                            layer.opacity,
-                        );
+                        let region = layer
+                            .region
+                            .unwrap_or_else(|| PixelBounds::full(fb.width, fb.height));
+                        let mut target = active_target(&mut layers, fb, scratch);
+                        composite_layer(&source, region, &mut target, layer.opacity);
                         scratch.recycle_layer_buffer(source);
                     }
                 }
@@ -248,11 +365,11 @@ fn rasterize_with_scratch(list: &DisplayList, fb: &mut Framebuffer, scratch: &mu
             transform_stack.pop();
         }
         if let Some(source) = layer.framebuffer {
-            composite_layer(
-                &source,
-                active_target(&mut layers, fb, scratch),
-                layer.opacity,
-            );
+            let region = layer
+                .region
+                .unwrap_or_else(|| PixelBounds::full(fb.width, fb.height));
+            let mut target = active_target(&mut layers, fb, scratch);
+            composite_layer(&source, region, &mut target, layer.opacity);
             scratch.recycle_layer_buffer(source);
         }
     }
@@ -260,6 +377,7 @@ fn rasterize_with_scratch(list: &DisplayList, fb: &mut Framebuffer, scratch: &mu
 
 struct LayerBuffer {
     framebuffer: Option<Framebuffer>,
+    region: Option<PixelBounds>,
     opacity: f32,
 }
 
@@ -383,26 +501,361 @@ impl ClipState {
     }
 }
 
+fn analyze_layer_regions(
+    list: &DisplayList,
+    viewport_width: u32,
+    viewport_height: u32,
+) -> Vec<Option<PixelBounds>> {
+    let mut layer_count = 0;
+    let mut needs_cropped_surfaces = false;
+    for command in list.commands() {
+        if let DrawCommand::PushLayer { opacity, .. } = command {
+            layer_count += 1;
+            let opacity = if opacity.is_finite() {
+                opacity.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            needs_cropped_surfaces |= (0.0..1.0).contains(&opacity);
+        }
+    }
+    if layer_count == 0 {
+        return Vec::new();
+    }
+    if !needs_cropped_surfaces {
+        return vec![None; layer_count];
+    }
+
+    let viewport = Rect::new(0.0, 0.0, viewport_width as f32, viewport_height as f32);
+    let mut clip_stack = vec![ClipState::new(viewport)];
+    let mut transform_stack = vec![Transform2D::IDENTITY];
+    let mut layer_stack = Vec::<(usize, f32)>::new();
+    let mut regions = Vec::<Option<PixelBounds>>::new();
+
+    for command in list.commands() {
+        let active_clip = clip_stack.last().expect("root clip is always present");
+        let transform = *transform_stack.last().unwrap_or(&Transform2D::IDENTITY);
+        match command {
+            DrawCommand::FillRect { .. }
+            | DrawCommand::FillPath { .. }
+            | DrawCommand::StrokePath { .. }
+            | DrawCommand::DrawText { .. } => {
+                if layer_stack.is_empty() || layer_stack.iter().any(|(_, opacity)| *opacity <= 0.0)
+                {
+                    continue;
+                }
+                if let Some(bounds) =
+                    command_layer_bounds(command, transform, active_clip, viewport)
+                {
+                    for (index, _) in &layer_stack {
+                        regions[*index] =
+                            Some(regions[*index].map_or(bounds, |current| current.union(bounds)));
+                    }
+                }
+            }
+            DrawCommand::PushClip { rect, radius } => {
+                clip_stack.push(active_clip.push(*rect, *radius, transform));
+            }
+            DrawCommand::PopClip => {
+                if clip_stack.len() > 1 {
+                    clip_stack.pop();
+                }
+            }
+            DrawCommand::PushLayer { opacity, transform } => {
+                let parent = *transform_stack.last().unwrap_or(&Transform2D::IDENTITY);
+                transform_stack.push(compose_transform(parent, *transform));
+                let opacity = if opacity.is_finite() {
+                    opacity.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let index = regions.len();
+                regions.push(None);
+                layer_stack.push((index, opacity));
+            }
+            DrawCommand::PopLayer => {
+                if layer_stack.pop().is_some() && transform_stack.len() > 1 {
+                    transform_stack.pop();
+                }
+            }
+        }
+    }
+
+    regions
+}
+
+fn command_layer_bounds(
+    command: &DrawCommand,
+    transform: Transform2D,
+    clip: &ClipState,
+    viewport: Rect,
+) -> Option<PixelBounds> {
+    let mut result = None;
+    let mut include = |bounds: Option<PixelBounds>| {
+        if let Some(bounds) = bounds {
+            result = Some(result.map_or(bounds, |current: PixelBounds| current.union(bounds)));
+        }
+    };
+
+    match command {
+        DrawCommand::FillRect {
+            rect,
+            shadows,
+            backdrop,
+            ..
+        } => {
+            include(
+                transform_rect_bounds(*rect, transform)
+                    .and_then(|bounds| pixel_bounds_for_rect(bounds, clip.bounds, viewport)),
+            );
+            for shadow in shadows {
+                include(
+                    box_shadow_geometry(*rect, *shadow, transform).and_then(|geometry| {
+                        pixel_bounds_for_rect(geometry.bounds, clip.bounds, viewport)
+                    }),
+                );
+            }
+            if let Some(filter) = backdrop {
+                include(backdrop_source_pixel_bounds(
+                    *rect, *filter, transform, clip, viewport,
+                ));
+            }
+        }
+        DrawCommand::FillPath { path, .. } => {
+            include(
+                transformed_path_bounds(path, transform)
+                    .and_then(|bounds| pixel_bounds_for_rect(bounds, clip.bounds, viewport)),
+            );
+        }
+        DrawCommand::StrokePath { path, width, .. } => {
+            if width.is_finite() && *width > 0.0 {
+                if let (Some(scale), Some(bounds)) = (
+                    transform_scale(transform),
+                    transformed_path_bounds(path, transform),
+                ) {
+                    let screen_width = *width * scale;
+                    let outset = screen_width * 0.5 + 0.5;
+                    if screen_width.is_finite() && screen_width > 0.0 && outset.is_finite() {
+                        include(expand_rect(bounds, outset).and_then(|bounds| {
+                            pixel_bounds_for_rect(bounds, clip.bounds, viewport)
+                        }));
+                    }
+                }
+            }
+        }
+        DrawCommand::DrawText {
+            origin,
+            text,
+            font_size,
+            ..
+        } => {
+            include(
+                text_local_bounds(*origin, text, *font_size, clip.bounds)
+                    .and_then(|bounds| transform_rect_bounds(bounds, transform))
+                    .and_then(|bounds| pixel_bounds_for_rect(bounds, clip.bounds, viewport)),
+            );
+        }
+        DrawCommand::PushClip { .. }
+        | DrawCommand::PopClip
+        | DrawCommand::PushLayer { .. }
+        | DrawCommand::PopLayer => {}
+    }
+
+    result
+}
+
+fn pixel_bounds_for_rect(bounds: Rect, clip: Rect, viewport: Rect) -> Option<PixelBounds> {
+    if !rect_is_finite(bounds) || !rect_is_finite(clip) || !rect_is_finite(viewport) {
+        return None;
+    }
+    let visible = bounds.intersect(&clip)?.intersect(&viewport)?;
+    let x0 = visible.min_x().floor().max(viewport.min_x()).max(0.0) as u32;
+    let y0 = visible.min_y().floor().max(viewport.min_y()).max(0.0) as u32;
+    let x1 = visible.max_x().ceil().min(viewport.max_x()) as u32;
+    let y1 = visible.max_y().ceil().min(viewport.max_y()) as u32;
+    (x0 < x1 && y0 < y1).then_some(PixelBounds { x0, y0, x1, y1 })
+}
+
+fn expand_rect(bounds: Rect, outset: f32) -> Option<Rect> {
+    if !rect_is_finite(bounds) || !outset.is_finite() || outset < 0.0 {
+        return None;
+    }
+    let expanded = Rect::new(
+        bounds.origin.x - outset,
+        bounds.origin.y - outset,
+        bounds.size.width + outset * 2.0,
+        bounds.size.height + outset * 2.0,
+    );
+    rect_is_finite(expanded).then_some(expanded)
+}
+
+fn text_local_bounds(origin: Point, text: &str, font_size: f32, clip_bounds: Rect) -> Option<Rect> {
+    if !point_is_finite(origin) || !font_size.is_finite() || font_size <= 0.0 {
+        return None;
+    }
+    let scale = font_size / 7.0;
+    let advance = 6.0 * scale;
+    let line_height = 9.0 * scale;
+    let mut pen_x = origin.x;
+    let mut pen_y = origin.y;
+    let mut bounds = None;
+
+    for character in text.chars() {
+        match character {
+            '\n' => {
+                pen_x = origin.x;
+                pen_y += line_height;
+                if pen_y >= clip_bounds.max_y() + font_size {
+                    break;
+                }
+                continue;
+            }
+            '\r' => continue,
+            '\t' => {
+                pen_x += advance * 4.0;
+                continue;
+            }
+            _ => {}
+        }
+        if !pen_x.is_finite() || !pen_y.is_finite() {
+            break;
+        }
+        let glyph_bounds = Rect::new(pen_x, pen_y, 5.0 * scale, 7.0 * scale);
+        if !rect_is_finite(glyph_bounds) {
+            break;
+        }
+        if glyph_bounds.size.width > 0.0 && glyph_bounds.size.height > 0.0 {
+            bounds = Some(bounds.map_or(glyph_bounds, |current: Rect| {
+                union_rect(current, glyph_bounds)
+            }));
+        }
+        pen_x += advance;
+    }
+    bounds
+}
+
+fn union_rect(first: Rect, second: Rect) -> Rect {
+    let min_x = first.min_x().min(second.min_x());
+    let min_y = first.min_y().min(second.min_y());
+    let max_x = first.max_x().max(second.max_x());
+    let max_y = first.max_y().max(second.max_y());
+    Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)
+}
+
+fn transformed_path_bounds(path: &Path, transform: Transform2D) -> Option<Rect> {
+    let local_contours = flatten_path(path);
+    let transformed = transform_contours(&local_contours, transform)?;
+    contours_bounds(&transformed)
+}
+
+struct BoxShadowGeometry {
+    rect: Rect,
+    scale: f32,
+    sigma: f32,
+    bounds: Rect,
+}
+
+fn box_shadow_geometry(
+    rect: Rect,
+    shadow: BoxShadow,
+    transform: Transform2D,
+) -> Option<BoxShadowGeometry> {
+    if !shadow.offset_x.is_finite()
+        || !shadow.offset_y.is_finite()
+        || !shadow.blur_radius.is_finite()
+        || !shadow.spread.is_finite()
+        || shadow.blur_radius < 0.0
+    {
+        return None;
+    }
+    let scale = transform_scale(transform)?;
+    let shadow_rect = Rect::new(
+        rect.origin.x + shadow.offset_x - shadow.spread,
+        rect.origin.y + shadow.offset_y - shadow.spread,
+        rect.size.width + shadow.spread * 2.0,
+        rect.size.height + shadow.spread * 2.0,
+    );
+    let sigma = shadow.blur_radius * 0.5 * scale;
+    let outset = sigma * 3.0 + 0.5;
+    let device_bounds = transform_rect_bounds(shadow_rect, transform)?;
+    let bounds = expand_rect(device_bounds, outset)?;
+    (sigma.is_finite() && outset.is_finite()).then_some(BoxShadowGeometry {
+        rect: shadow_rect,
+        scale,
+        sigma,
+        bounds,
+    })
+}
+
+fn backdrop_source_pixel_bounds(
+    rect: Rect,
+    filter: BackdropFilter,
+    transform: Transform2D,
+    clip: &ClipState,
+    viewport: Rect,
+) -> Option<PixelBounds> {
+    if !filter.blur_radius.is_finite() || filter.blur_radius <= 0.0 {
+        return None;
+    }
+    let scale = transform_scale(transform)?;
+    let device_bounds = transform_rect_bounds(rect, transform)?;
+    let visible_bounds = device_bounds
+        .intersect(&clip.bounds)?
+        .intersect(&viewport)?;
+    let sigma = filter.blur_radius * 0.5 * scale;
+    if !sigma.is_finite() || sigma <= 0.0 {
+        return None;
+    }
+    let max_radius = (viewport.size.width as u32)
+        .max(viewport.size.height as u32)
+        .min(MAX_BACKDROP_BLUR_RADIUS_PIXELS as u32) as f32;
+    let blur_radius = (sigma * 1.732_050_8).ceil().min(max_radius) as u32;
+    if blur_radius == 0 {
+        return None;
+    }
+    let source_bounds = expand_rect(visible_bounds, blur_radius as f32)?;
+    pixel_bounds_for_rect(source_bounds, viewport, viewport)
+}
+
+fn should_skip_layer_paint(layers: &[LayerBuffer]) -> bool {
+    layers
+        .iter()
+        .any(|layer| layer.opacity <= 0.0 || (layer.opacity < 1.0 && layer.region.is_none()))
+}
+
 fn active_target<'a>(
     layers: &'a mut [LayerBuffer],
     root: &'a mut Framebuffer,
     scratch: &mut RasterScratch,
-) -> &'a mut Framebuffer {
+) -> RasterTarget<'a> {
     let width = root.width;
     let height = root.height;
+    let full_region = PixelBounds::full(width, height);
     for layer in layers.iter_mut().rev() {
+        let region = layer
+            .region
+            .filter(|region| region.width() > 0 && region.height() > 0)
+            .unwrap_or(full_region);
         if layer.framebuffer.is_none() && layer.opacity < 1.0 {
-            layer.framebuffer = Some(scratch.acquire_layer_buffer(width, height));
+            layer.framebuffer = Some(scratch.acquire_layer_buffer(region.width(), region.height()));
         }
         if let Some(framebuffer) = layer.framebuffer.as_mut() {
-            return framebuffer;
+            return RasterTarget::cropped(framebuffer, region, width, height);
         }
     }
-    root
+    RasterTarget::full(root)
 }
 
-fn composite_layer(source: &Framebuffer, target: &mut Framebuffer, opacity: f32) {
-    if opacity <= 0.0 || source.width != target.width || source.height != target.height {
+fn composite_layer(
+    source: &Framebuffer,
+    source_region: PixelBounds,
+    target: &mut RasterTarget,
+    opacity: f32,
+) {
+    if opacity <= 0.0
+        || source.width != source_region.width()
+        || source.height != source_region.height()
+    {
         return;
     }
     let (pixels, _) = source.pixels.as_chunks::<4>();
@@ -410,8 +863,8 @@ fn composite_layer(source: &Framebuffer, target: &mut Framebuffer, opacity: f32)
         if pixel[3] == 0 {
             continue;
         }
-        let x = (index as u32) % source.width;
-        let y = (index as u32) / source.width;
+        let x = index as u32 % source.width + source_region.x0;
+        let y = index as u32 / source.width + source_region.y0;
         let color = Color::rgba(
             pixel[0] as f32 / 255.0,
             pixel[1] as f32 / 255.0,
@@ -510,20 +963,37 @@ fn transform_rect_bounds(rect: Rect, transform: Transform2D) -> Option<Rect> {
     Some(Rect::new(min_x, min_y, max_x - min_x, max_y - min_y))
 }
 
-fn pixel_range(fb: &Framebuffer, bounds: Rect, clip: Rect) -> Option<(u32, u32, u32, u32)> {
+fn pixel_range(fb: &RasterTarget<'_>, bounds: Rect, clip: Rect) -> Option<(u32, u32, u32, u32)> {
+    pixel_range_in_bounds(bounds, clip, fb.storage_bounds())
+}
+
+fn pixel_range_in_viewport(
+    fb: &RasterTarget<'_>,
+    bounds: Rect,
+    clip: Rect,
+) -> Option<(u32, u32, u32, u32)> {
+    pixel_range_in_bounds(
+        bounds,
+        clip,
+        Rect::new(0.0, 0.0, fb.width as f32, fb.height as f32),
+    )
+}
+
+fn pixel_range_in_bounds(bounds: Rect, clip: Rect, limit: Rect) -> Option<(u32, u32, u32, u32)> {
     if !rect_is_finite(bounds)
         || bounds.size.width <= 0.0
         || bounds.size.height <= 0.0
         || !rect_is_finite(clip)
+        || !rect_is_finite(limit)
     {
         return None;
     }
 
-    let visible = bounds.intersect(&clip)?;
-    let x0 = visible.min_x().floor().max(0.0) as u32;
-    let y0 = visible.min_y().floor().max(0.0) as u32;
-    let x1 = visible.max_x().ceil().min(fb.width as f32) as u32;
-    let y1 = visible.max_y().ceil().min(fb.height as f32) as u32;
+    let visible = bounds.intersect(&clip)?.intersect(&limit)?;
+    let x0 = visible.min_x().floor().max(limit.min_x()).max(0.0) as u32;
+    let y0 = visible.min_y().floor().max(limit.min_y()).max(0.0) as u32;
+    let x1 = visible.max_x().ceil().min(limit.max_x()) as u32;
+    let y1 = visible.max_y().ceil().min(limit.max_y()) as u32;
     (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
 }
 
@@ -535,7 +1005,7 @@ fn rect_is_finite(rect: Rect) -> bool {
 }
 
 fn fill_rounded_rect_transformed(
-    fb: &mut Framebuffer,
+    fb: &mut RasterTarget<'_>,
     rect: Rect,
     brush: &Brush,
     radius: BorderRadius,
@@ -578,55 +1048,32 @@ fn fill_rounded_rect_transformed(
     }
 }
 fn draw_box_shadow(
-    fb: &mut Framebuffer,
+    fb: &mut RasterTarget<'_>,
     rect: Rect,
     radius: BorderRadius,
     shadow: BoxShadow,
     transform: Transform2D,
     clip: &ClipState,
 ) {
-    if !shadow.offset_x.is_finite()
-        || !shadow.offset_y.is_finite()
-        || !shadow.blur_radius.is_finite()
-        || !shadow.spread.is_finite()
-        || shadow.blur_radius < 0.0
-    {
-        return;
-    }
-    let (Some(inverse), Some(scale)) = (inverse_transform(transform), transform_scale(transform))
-    else {
+    let Some(inverse) = inverse_transform(transform) else {
         return;
     };
-
-    let spread = shadow.spread;
-    let shadow_rect = Rect::new(
-        rect.origin.x + shadow.offset_x - spread,
-        rect.origin.y + shadow.offset_y - spread,
-        rect.size.width + spread * 2.0,
-        rect.size.height + spread * 2.0,
-    );
-    if shadow_rect.size.width <= 0.0 || shadow_rect.size.height <= 0.0 {
+    let Some(geometry) = box_shadow_geometry(rect, shadow, transform) else {
         return;
-    }
+    };
+    let BoxShadowGeometry {
+        rect: shadow_rect,
+        scale,
+        sigma,
+        bounds,
+    } = geometry;
+    let spread = shadow.spread;
     let shadow_radius = BorderRadius {
         top_left: (radius.top_left + spread).max(0.0),
         top_right: (radius.top_right + spread).max(0.0),
         bottom_right: (radius.bottom_right + spread).max(0.0),
         bottom_left: (radius.bottom_left + spread).max(0.0),
     };
-    // The public blur radius is treated as an approximate CSS-like blur diameter;
-    // three sigma contains nearly all of the Gaussian tail.
-    let sigma = shadow.blur_radius * 0.5 * scale;
-    let outset = sigma * 3.0 + 0.5;
-    let Some(device_bounds) = transform_rect_bounds(shadow_rect, transform) else {
-        return;
-    };
-    let bounds = Rect::new(
-        device_bounds.origin.x - outset,
-        device_bounds.origin.y - outset,
-        device_bounds.size.width + outset * 2.0,
-        device_bounds.size.height + outset * 2.0,
-    );
     let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip.bounds) else {
         return;
     };
@@ -662,7 +1109,7 @@ fn draw_box_shadow(
     }
 }
 fn apply_backdrop_blur(
-    fb: &mut Framebuffer,
+    fb: &mut RasterTarget<'_>,
     rect: Rect,
     radius: BorderRadius,
     filter: BackdropFilter,
@@ -693,16 +1140,18 @@ fn apply_backdrop_blur(
         return;
     }
 
-    let outset = blur_radius as f32;
-    let input_bounds = Rect::new(
-        device_bounds.origin.x - outset,
-        device_bounds.origin.y - outset,
-        device_bounds.size.width + outset * 2.0,
-        device_bounds.size.height + outset * 2.0,
-    );
-    let frame_bounds = Rect::new(0.0, 0.0, fb.width as f32, fb.height as f32);
+    let viewport_bounds = Rect::new(0.0, 0.0, fb.width as f32, fb.height as f32);
+    let Some(output_bounds) = device_bounds
+        .intersect(&clip.bounds)
+        .and_then(|bounds| bounds.intersect(&viewport_bounds))
+    else {
+        return;
+    };
+    let Some(input_bounds) = expand_rect(output_bounds, blur_radius as f32) else {
+        return;
+    };
     let Some((source_x0, source_y0, source_x1, source_y1)) =
-        pixel_range(fb, input_bounds, frame_bounds)
+        pixel_range_in_viewport(fb, input_bounds, viewport_bounds)
     else {
         return;
     };
@@ -746,7 +1195,6 @@ fn apply_backdrop_blur(
     let half_h = rect.size.height * 0.5;
     let center_x = rect.origin.x + half_w;
     let center_y = rect.origin.y + half_h;
-    let pixel_width = fb.width as usize;
     for y in target_y0..target_y1 {
         for x in target_x0..target_x1 {
             let device_point = Point::new(x as f32 + 0.5, y as f32 + 0.5);
@@ -780,21 +1228,26 @@ fn apply_backdrop_blur(
                 before[3] + (after[3] - before[3]) * coverage,
             ];
             let alpha = mixed[3].clamp(0.0, 1.0);
-            let index = ((y as usize) * pixel_width + x as usize) * 4;
             if alpha <= f32::EPSILON {
-                fb.pixels[index..index + 4].fill(0);
+                fb.set_pixel(x, y, [0; 4]);
             } else {
-                fb.pixels[index] = finite_channel(mixed[0] / alpha);
-                fb.pixels[index + 1] = finite_channel(mixed[1] / alpha);
-                fb.pixels[index + 2] = finite_channel(mixed[2] / alpha);
-                fb.pixels[index + 3] = finite_channel(alpha);
+                fb.set_pixel(
+                    x,
+                    y,
+                    [
+                        finite_channel(mixed[0] / alpha),
+                        finite_channel(mixed[1] / alpha),
+                        finite_channel(mixed[2] / alpha),
+                        finite_channel(alpha),
+                    ],
+                );
             }
         }
     }
 }
 
 fn horizontal_box_blur_framebuffer(
-    fb: &Framebuffer,
+    fb: &RasterTarget<'_>,
     origin_x: u32,
     origin_y: u32,
     width: usize,
@@ -890,7 +1343,7 @@ fn average_rgba8(sum: [u32; 4], window_size: u32) -> [u8; 4] {
     ]
 }
 fn stroke_rounded_rect_border_transformed(
-    fb: &mut Framebuffer,
+    fb: &mut RasterTarget<'_>,
     rect: Rect,
     radius: BorderRadius,
     width: f32,
@@ -972,7 +1425,7 @@ fn rounded_rect_sdf(px: f32, py: f32, half_w: f32, half_h: f32, radius: BorderRa
 }
 
 fn fill_path(
-    fb: &mut Framebuffer,
+    fb: &mut RasterTarget<'_>,
     path: &Path,
     brush: &Brush,
     transform: Transform2D,
@@ -1020,7 +1473,7 @@ fn fill_path(
     }
 }
 fn stroke_path(
-    fb: &mut Framebuffer,
+    fb: &mut RasterTarget<'_>,
     path: &Path,
     color: Color,
     width: f32,
@@ -1335,7 +1788,7 @@ fn point_segment_distance(point: Point, a: Point, b: Point) -> f32 {
 }
 
 fn draw_text(
-    fb: &mut Framebuffer,
+    fb: &mut RasterTarget<'_>,
     origin: Point,
     text: &str,
     color: Color,
@@ -1696,6 +2149,17 @@ mod tests {
     use super::*;
     use crate::{GradientStop, PathBuilder};
 
+    fn rasterize_with_full_layer_surfaces(list: &DisplayList, fb: &mut Framebuffer) {
+        let layer_count = list
+            .commands()
+            .iter()
+            .filter(|command| matches!(command, DrawCommand::PushLayer { .. }))
+            .count();
+        let regions = vec![Some(PixelBounds::full(fb.width, fb.height)); layer_count];
+        let mut scratch = RasterScratch::default();
+        rasterize_with_regions(list, fb, &mut scratch, &regions);
+    }
+
     #[test]
     fn rasterizes_solid_and_clipped_rect() {
         let mut fb = Framebuffer::new(20, 20);
@@ -1878,8 +2342,22 @@ mod tests {
             backdrop: Some(BackdropFilter { blur_radius: 8.0 }),
         });
         empty.push(DrawCommand::PopLayer);
+        empty.push(DrawCommand::PushLayer {
+            opacity: 0.5,
+            transform: Transform2D::IDENTITY,
+        });
+        empty.push(DrawCommand::FillRect {
+            rect: Rect::new(-20.0, -20.0, 4.0, 4.0),
+            brush: Brush::Solid(Color::from_hex(0xFF0000)),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        empty.push(DrawCommand::PopLayer);
         rasterize_with_scratch(&empty, &mut fb, &mut scratch);
         assert!(scratch.recycled_layers.is_empty());
+        assert_eq!(fb.pixel(0, 0), Color::BLACK.to_rgba8());
 
         let mut list = DisplayList::new();
         list.push(DrawCommand::PushLayer {
@@ -2042,6 +2520,140 @@ mod tests {
         // The two opaque commands were composited together first, then opacity was applied once.
         assert_eq!(fb.pixel(6, 5), [128, 0, 0, 255]);
         assert_eq!(fb.pixel(1, 1), Color::BLACK.to_rgba8());
+    }
+
+    #[test]
+    fn cropped_layers_match_full_viewport_reference() {
+        let mut path = PathBuilder::new();
+        path.move_to(4.0, 4.0)
+            .line_to(11.0, 4.0)
+            .line_to(7.0, 10.0)
+            .close();
+        let path = path.build();
+
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::PushClip {
+            rect: Rect::new(6.0, 5.0, 18.0, 16.0),
+            radius: BorderRadius::all(4.0),
+        });
+        list.push(DrawCommand::PushLayer {
+            opacity: 0.6,
+            transform: Transform2D::translate(3.0, 2.0),
+        });
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(2.0, 2.0, 8.0, 6.0),
+            brush: Brush::Solid(Color::from_hex(0xE11D48)),
+            radius: BorderRadius::all(2.0),
+            border: Some(crate::Border {
+                width: 1.0,
+                color: Color::WHITE,
+            }),
+            shadows: vec![BoxShadow {
+                offset_x: 1.0,
+                offset_y: 1.0,
+                blur_radius: 2.0,
+                spread: 1.0,
+                color: Color::from_hex(0x000000),
+            }],
+            backdrop: None,
+        });
+        list.push(DrawCommand::PushLayer {
+            opacity: 0.7,
+            transform: Transform2D {
+                m: [1.25, 0.15, 0.1, 1.1, 0.0, 0.0],
+            },
+        });
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(4.0, 4.0, 7.0, 5.0),
+            brush: Brush::Solid(Color::from_hex(0x16A34A)),
+            radius: BorderRadius::all(1.5),
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(6.0, 4.0, 6.0, 5.0),
+            brush: Brush::Solid(Color::TRANSPARENT),
+            radius: BorderRadius::all(1.0),
+            border: None,
+            shadows: Vec::new(),
+            backdrop: Some(BackdropFilter { blur_radius: 3.0 }),
+        });
+        list.push(DrawCommand::FillPath {
+            path: path.clone(),
+            brush: Brush::Solid(Color::from_hex(0xFACC15)),
+        });
+        list.push(DrawCommand::StrokePath {
+            path,
+            color: Color::WHITE,
+            width: 1.5,
+        });
+        list.push(DrawCommand::DrawText {
+            origin: Point::new(12.0, 5.0),
+            text: "Hi\nA".to_string(),
+            color: Color::WHITE,
+            font_size: 5.0,
+        });
+        list.push(DrawCommand::PopLayer);
+        list.push(DrawCommand::PopClip);
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(28.0, 2.0, 8.0, 7.0),
+            brush: Brush::Solid(Color::from_hex(0x2563EB)),
+            radius: BorderRadius::all(2.0),
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        list.push(DrawCommand::PopLayer);
+        list.push(DrawCommand::PushLayer {
+            opacity: 0.5,
+            transform: Transform2D::translate(-2.0, 0.0),
+        });
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(0.0, 26.0, 7.0, 8.0),
+            brush: Brush::Solid(Color::from_hex(0xF97316)),
+            radius: BorderRadius::all(2.0),
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(0.0, 26.0, 7.0, 8.0),
+            brush: Brush::Solid(Color::TRANSPARENT),
+            radius: BorderRadius::all(2.0),
+            border: None,
+            shadows: Vec::new(),
+            backdrop: Some(BackdropFilter { blur_radius: 2.0 }),
+        });
+        list.push(DrawCommand::PopLayer);
+
+        let layer_regions = analyze_layer_regions(&list, 48, 36);
+        assert_eq!(layer_regions.len(), 3);
+        assert!(layer_regions.iter().all(Option::is_some));
+        assert!(layer_regions
+            .iter()
+            .flatten()
+            .all(|region| { region.width() < 48 && region.height() < 36 }));
+
+        let mut cropped = Framebuffer::new(48, 36);
+        cropped.clear(Color::from_hex(0x202020));
+        let mut full_viewport = cropped.clone();
+        let mut scratch = RasterScratch::default();
+        rasterize_with_scratch(&list, &mut cropped, &mut scratch);
+        rasterize_with_full_layer_surfaces(&list, &mut full_viewport);
+        assert_eq!(cropped.pixels, full_viewport.pixels);
+        assert!(!scratch.recycled_layers.is_empty());
+        assert!(scratch
+            .recycled_layers
+            .iter()
+            .all(|buffer| buffer.width < 48 && buffer.height < 36));
+        let cropped_bytes = scratch
+            .recycled_layers
+            .iter()
+            .map(|buffer| buffer.pixels.len())
+            .sum::<usize>();
+        let full_surface_bytes = 3 * 48 * 36 * 4;
+        assert!(cropped_bytes < full_surface_bytes);
     }
 
     #[test]
