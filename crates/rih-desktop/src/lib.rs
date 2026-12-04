@@ -106,14 +106,12 @@ pub fn run_ci_smoke() -> Result<(), DesktopError> {
     if let Some(error) = runner.failure {
         return Err(DesktopError(error));
     }
-    let window = runner
+    runner
         .window
         .as_ref()
         .ok_or_else(|| DesktopError("native runtime smoke did not create a window".to_string()))?;
-    let logical_size =
-        physical_to_logical_size(target_size.0, target_size.1, window.scale_factor()).ok_or_else(
-            || DesktopError("native runtime smoke got a zero-sized target".to_string()),
-        )?;
+    let logical_size = physical_to_logical_size(target_size.0, target_size.1, runner.scale_factor)
+        .ok_or_else(|| DesktopError("native runtime smoke got a zero-sized target".to_string()))?;
     if runner.surface_size != Some(target_size)
         || runner.exit_after_logical_size != Some(logical_size)
         || !runner.last_resize_event.is_some_and(|size| {
@@ -167,6 +165,7 @@ struct DesktopRunner {
     rasterizer: Rasterizer,
     framebuffer: Option<Framebuffer>,
     surface_size: Option<(u32, u32)>,
+    scale_factor: f64,
     last_resize_event: Option<Size>,
     pending_resize: Option<(u32, u32)>,
     exit_after_size: Option<(u32, u32)>,
@@ -195,6 +194,7 @@ impl DesktopRunner {
             rasterizer: Rasterizer::new(),
             framebuffer: None,
             surface_size: None,
+            scale_factor: 1.0,
             last_resize_event: None,
             pending_resize: None,
             exit_after_size: None,
@@ -226,6 +226,7 @@ impl DesktopRunner {
         let surface =
             Surface::new(&context, Arc::clone(&window)).map_err(|error| error.to_string())?;
 
+        self.scale_factor = finite_scale(window.scale_factor());
         self.window = Some(Arc::clone(&window));
         self.context = Some(context);
         self.surface = Some(surface);
@@ -234,7 +235,7 @@ impl DesktopRunner {
         }
         if let Some((width, height)) = self.pending_resize.take() {
             self.exit_after_logical_size =
-                physical_to_logical_size(width, height, window.scale_factor());
+                physical_to_logical_size(width, height, self.scale_factor);
             let _ = window.request_inner_size(PhysicalSize::new(width, height));
         }
         window.request_redraw();
@@ -283,14 +284,12 @@ impl DesktopRunner {
             self.surface_size = Some(dimensions);
         }
 
-        let Some(logical_size) = physical_to_logical_size(
-            physical_size.width,
-            physical_size.height,
-            window.scale_factor(),
-        ) else {
+        let Some(logical_size) =
+            physical_to_logical_size(physical_size.width, physical_size.height, self.scale_factor)
+        else {
             return;
         };
-        let scale = finite_scale(window.scale_factor());
+        let scale = finite_scale(self.scale_factor);
         let frame = self.app.render_frame(logical_size);
         let ime_area = self.app.ime_cursor_area();
         let ime_allowed = self.window_focused && ime_area.is_some();
@@ -398,9 +397,13 @@ impl DesktopRunner {
             })
     }
 
-    fn handle_physical_resize(&mut self, physical_size: PhysicalSize<u32>, scale_factor: f64) {
+    fn update_scale_factor(&mut self, scale_factor: f64) {
+        self.scale_factor = finite_scale(scale_factor);
+    }
+
+    fn handle_physical_resize(&mut self, physical_size: PhysicalSize<u32>) {
         if let Some(size) =
-            physical_to_logical_size(physical_size.width, physical_size.height, scale_factor)
+            physical_to_logical_size(physical_size.width, physical_size.height, self.scale_factor)
         {
             self.handle_input(Event::Resized(size));
             self.last_resize_event = Some(size);
@@ -408,12 +411,7 @@ impl DesktopRunner {
     }
 
     fn logical_position(&self, position: PhysicalPosition<f64>) -> Point {
-        let scale = self
-            .window
-            .as_ref()
-            .map(|window| window.scale_factor())
-            .unwrap_or(1.0);
-        physical_to_logical_position(position, scale)
+        physical_to_logical_position(position, self.scale_factor)
     }
 
     fn modifiers(&self) -> Modifiers {
@@ -448,7 +446,7 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
             self.exit_after_size = Some((width, height));
             if let Some(window) = &self.window {
                 self.exit_after_logical_size =
-                    physical_to_logical_size(width, height, window.scale_factor());
+                    physical_to_logical_size(width, height, self.scale_factor);
                 let _ = window.request_inner_size(PhysicalSize::new(width, height));
             } else {
                 self.pending_resize = Some((width, height));
@@ -481,12 +479,13 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
                 event_loop.exit();
             }
             WindowEvent::Resized(physical_size) => {
-                self.handle_physical_resize(physical_size, window.scale_factor());
+                self.handle_physical_resize(physical_size);
                 window.request_redraw();
             }
-            WindowEvent::ScaleFactorChanged { .. } => {
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 // Winit may still expose the old physical size while delivering this event.
-                // Let its subsequent Resized event publish the new logical viewport.
+                // Use the new factor now and let its subsequent Resized event publish the viewport.
+                self.update_scale_factor(scale_factor);
                 window.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -528,7 +527,7 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
                 let (delta_x, delta_y) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (x, y),
                     MouseScrollDelta::PixelDelta(position) => {
-                        physical_to_logical_scroll_delta(position, window.scale_factor())
+                        physical_to_logical_scroll_delta(position, self.scale_factor)
                     }
                 };
                 self.handle_input(Event::Scroll { delta_x, delta_y });
@@ -1044,8 +1043,10 @@ mod tests {
         let mut runner = DesktopRunner::new(UiApp::new(root), DesktopOptions::default());
         runner.app.render_frame(Size::new(800.0, 600.0));
 
-        runner.handle_physical_resize(PhysicalSize::new(800, 600), 1.0);
-        runner.handle_physical_resize(PhysicalSize::new(1200, 900), 1.5);
+        runner.update_scale_factor(1.0);
+        runner.handle_physical_resize(PhysicalSize::new(800, 600));
+        runner.update_scale_factor(1.5);
+        runner.handle_physical_resize(PhysicalSize::new(1200, 900));
 
         assert_eq!(
             *observed_sizes.lock().unwrap(),
@@ -1053,6 +1054,7 @@ mod tests {
             "a monitor scale transition should keep the logical viewport stable"
         );
         assert_eq!(runner.last_resize_event, Some(Size::new(800.0, 600.0)));
+        assert_eq!(runner.scale_factor, 1.5);
     }
 
     #[test]
