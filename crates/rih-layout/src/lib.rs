@@ -114,7 +114,7 @@ fn layout_div(numerator: f32, denominator: f32) -> f32 {
 /// Layout style properties for a single node.
 ///
 /// Non-finite explicit and maximum dimensions are treated as unspecified; non-finite or negative
-/// minimum dimensions, padding, gaps, and flex growth are treated as zero. Finite negative margins
+/// minimum dimensions, padding, gaps, and flex factors are treated as zero. Finite negative margins
 /// remain valid. These rules are applied when a style is inserted into a [`LayoutTree`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LayoutStyle {
@@ -128,6 +128,8 @@ pub struct LayoutStyle {
     pub min_height: f32,
     pub max_height: Option<f32>,
     pub flex_grow: f32,
+    /// Proportional reduction factor when the main axis is over-constrained. Zero disables shrink.
+    pub flex_shrink: f32,
     pub padding: Edges,
     pub margin: Edges,
     pub gap: f32,
@@ -154,6 +156,7 @@ impl LayoutStyle {
             .filter(|value| value.is_finite())
             .map(|value| finite_nonnegative(value).max(self.min_height));
         self.flex_grow = finite_nonnegative(self.flex_grow);
+        self.flex_shrink = finite_nonnegative(self.flex_shrink);
         self.gap = finite_nonnegative(self.gap);
         self.padding = Edges {
             top: finite_nonnegative(self.padding.top),
@@ -218,6 +221,85 @@ fn main_axis_max(style: LayoutStyle, is_row: bool) -> Option<f32> {
     }
 }
 
+fn main_axis_min(style: LayoutStyle, is_row: bool) -> f32 {
+    if is_row {
+        style.min_width
+    } else {
+        style.min_height
+    }
+}
+
+fn shrink_main_sizes(
+    styles: &[LayoutStyle],
+    is_row: bool,
+    mut sizes: Vec<f32>,
+    overflow: f32,
+) -> Vec<f32> {
+    let bases = sizes.clone();
+    let mut active: Vec<_> = styles
+        .iter()
+        .zip(&sizes)
+        .map(|(style, size)| style.flex_shrink > 0.0 && *size > main_axis_min(*style, is_row))
+        .collect();
+    let mut remaining = overflow;
+
+    loop {
+        let total_weight: f64 = styles
+            .iter()
+            .zip(&bases)
+            .zip(&active)
+            .filter(|((_, _), is_active)| **is_active)
+            .map(|((style, base), _)| f64::from(style.flex_shrink) * f64::from(*base))
+            .sum();
+        if remaining <= 0.0 || total_weight <= 0.0 {
+            break;
+        }
+
+        let shares: Vec<f64> = styles
+            .iter()
+            .zip(&bases)
+            .zip(&active)
+            .map(|((style, base), is_active)| {
+                if *is_active {
+                    f64::from(remaining)
+                        * (f64::from(style.flex_shrink) * f64::from(*base) / total_weight)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+
+        let mut capped_any = false;
+        for (index, share) in shares.iter().enumerate() {
+            if !active[index] {
+                continue;
+            }
+            let min_size = main_axis_min(styles[index], is_row);
+            let capacity = layout_sub(sizes[index], min_size).max(0.0);
+            if *share >= f64::from(capacity) {
+                sizes[index] = min_size;
+                active[index] = false;
+                remaining = layout_sub(remaining, capacity).max(0.0);
+                capped_any = true;
+            }
+        }
+
+        if capped_any {
+            continue;
+        }
+
+        for (index, share) in shares.iter().enumerate() {
+            if active[index] {
+                sizes[index] = layout_sub(sizes[index], bounded_f32(*share))
+                    .max(main_axis_min(styles[index], is_row));
+            }
+        }
+        break;
+    }
+
+    sizes
+}
+
 fn allocate_main_sizes(
     styles: &[LayoutStyle],
     is_row: bool,
@@ -238,7 +320,13 @@ fn allocate_main_sizes(
         );
     }
 
-    let mut remaining = layout_sub(layout_sub(available, base_sum), total_gap).max(0.0);
+    let free_space = layout_sub(layout_sub(available, base_sum), total_gap);
+    if free_space < 0.0 {
+        let overflow = layout_sub(0.0, free_space);
+        return (shrink_main_sizes(styles, is_row, sizes, overflow), 0.0);
+    }
+
+    let mut remaining = free_space;
     loop {
         let total_weight: f64 = styles
             .iter()
@@ -572,6 +660,144 @@ mod tests {
     }
 
     #[test]
+    fn flex_shrink_reduces_overflowing_children_proportionally() {
+        let mut tree = LayoutTree::new();
+        let first = tree.new_leaf(LayoutStyle {
+            width: Some(120.0),
+            flex_shrink: 1.0,
+            min_width: 40.0,
+            ..Default::default()
+        });
+        let second = tree.new_leaf(LayoutStyle {
+            width: Some(120.0),
+            flex_shrink: 1.0,
+            min_width: 40.0,
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                ..Default::default()
+            },
+            vec![first, second],
+        );
+
+        tree.compute(root, Size::new(180.0, 100.0));
+
+        assert_eq!(tree.layout(first).size.width, 90.0);
+        assert_eq!(tree.layout(second).size.width, 90.0);
+    }
+
+    #[test]
+    fn flex_shrink_weights_reduction_by_base_size() {
+        let mut tree = LayoutTree::new();
+        let smaller = tree.new_leaf(LayoutStyle {
+            width: Some(100.0),
+            flex_shrink: 1.0,
+            ..Default::default()
+        });
+        let larger = tree.new_leaf(LayoutStyle {
+            width: Some(200.0),
+            flex_shrink: 1.0,
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                ..Default::default()
+            },
+            vec![smaller, larger],
+        );
+
+        tree.compute(root, Size::new(240.0, 100.0));
+
+        assert_eq!(tree.layout(smaller).size.width, 80.0);
+        assert_eq!(tree.layout(larger).size.width, 160.0);
+    }
+
+    #[test]
+    fn flex_shrink_is_opt_in_and_preserves_legacy_overflow_without_it() {
+        let mut tree = LayoutTree::new();
+        let first = tree.new_leaf(LayoutStyle {
+            width: Some(120.0),
+            ..Default::default()
+        });
+        let second = tree.new_leaf(LayoutStyle {
+            width: Some(120.0),
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                ..Default::default()
+            },
+            vec![first, second],
+        );
+
+        tree.compute(root, Size::new(180.0, 100.0));
+
+        assert_eq!(tree.layout(first).size.width, 120.0);
+        assert_eq!(tree.layout(second).size.width, 120.0);
+    }
+
+    #[test]
+    fn flex_shrink_redistributes_when_a_child_reaches_its_minimum() {
+        let mut tree = LayoutTree::new();
+        let constrained = tree.new_leaf(LayoutStyle {
+            width: Some(100.0),
+            min_width: 80.0,
+            flex_shrink: 1.0,
+            ..Default::default()
+        });
+        let flexible = tree.new_leaf(LayoutStyle {
+            width: Some(100.0),
+            flex_shrink: 1.0,
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                ..Default::default()
+            },
+            vec![constrained, flexible],
+        );
+
+        tree.compute(root, Size::new(150.0, 100.0));
+
+        assert_eq!(tree.layout(constrained).size.width, 80.0);
+        assert_eq!(tree.layout(flexible).size.width, 70.0);
+    }
+
+    #[test]
+    fn column_flex_shrink_uses_min_height() {
+        let mut tree = LayoutTree::new();
+        let first = tree.new_leaf(LayoutStyle {
+            height: Some(120.0),
+            min_height: 50.0,
+            flex_shrink: 1.0,
+            ..Default::default()
+        });
+        let second = tree.new_leaf(LayoutStyle {
+            height: Some(120.0),
+            min_height: 50.0,
+            flex_shrink: 1.0,
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Column,
+                ..Default::default()
+            },
+            vec![first, second],
+        );
+
+        tree.compute(root, Size::new(100.0, 180.0));
+
+        assert_eq!(tree.layout(first).size.height, 90.0);
+        assert_eq!(tree.layout(second).size.height, 90.0);
+    }
+
+    #[test]
     fn invalid_numeric_inputs_are_sanitized_to_finite_layout_geometry() {
         let mut tree = LayoutTree::new();
         let child = tree.new_leaf(LayoutStyle {
@@ -582,6 +808,7 @@ mod tests {
             max_width: Some(f32::INFINITY),
             max_height: Some(-f32::INFINITY),
             flex_grow: f32::NAN,
+            flex_shrink: f32::NAN,
             margin: Edges {
                 top: f32::INFINITY,
                 right: f32::NEG_INFINITY,
