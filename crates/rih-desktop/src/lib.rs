@@ -16,7 +16,7 @@ use rih_render::{DisplayList, DrawCommand, Framebuffer, Rasterizer, Transform2D}
 use rih_widgets::UiApp;
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -97,6 +97,8 @@ struct DesktopRunner {
     exit_after_frame: bool,
     modifiers: ModifiersState,
     ime_composing: bool,
+    ime_allowed: bool,
+    window_focused: bool,
     cursor_position: Option<Point>,
     failure: Option<String>,
 }
@@ -118,6 +120,8 @@ impl DesktopRunner {
             exit_after_frame: false,
             modifiers: ModifiersState::empty(),
             ime_composing: false,
+            ime_allowed: false,
+            window_focused: false,
             cursor_position: None,
             failure: None,
         }
@@ -132,7 +136,6 @@ impl DesktopRunner {
                 .create_window(attributes)
                 .map_err(|error| error.to_string())?,
         );
-        window.set_ime_allowed(true);
         let context = Context::new(Arc::clone(&window)).map_err(|error| error.to_string())?;
         let surface =
             Surface::new(&context, Arc::clone(&window)).map_err(|error| error.to_string())?;
@@ -195,6 +198,20 @@ impl DesktopRunner {
             (physical_size.height as f64 / scale) as f32,
         );
         let frame = self.app.render_frame(logical_size);
+        let ime_area = self.app.ime_cursor_area();
+        let ime_allowed = self.window_focused && ime_area.is_some();
+        if self.ime_allowed != ime_allowed {
+            window.set_ime_allowed(ime_allowed);
+            self.ime_allowed = ime_allowed;
+        }
+        if ime_allowed {
+            if let Some(area) = ime_area {
+                window.set_ime_cursor_area(
+                    LogicalPosition::new(f64::from(area.origin.x), f64::from(area.origin.y)),
+                    LogicalSize::new(f64::from(area.size.width), f64::from(area.size.height)),
+                );
+            }
+        }
         let mut scaled_list = DisplayList::new();
         scaled_list.push(DrawCommand::PushLayer {
             opacity: 1.0,
@@ -461,6 +478,7 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
                 self.handle_input(Event::ImePreedit(String::new()));
             }
             WindowEvent::Focused(focused) => {
+                self.window_focused = focused;
                 if !focused {
                     self.ime_composing = false;
                 }

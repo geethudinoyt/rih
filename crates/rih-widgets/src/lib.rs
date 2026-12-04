@@ -30,6 +30,11 @@ pub trait Widget {
 
     fn set_focused(&mut self, _focused: bool) {}
 
+    /// Returns the logical IME candidate-window area for this widget, if it owns text input.
+    fn ime_cursor_area(&self, _bounds: Rect) -> Option<Rect> {
+        None
+    }
+
     fn perform_action(&mut self, _action: SemanticAction) -> bool {
         false
     }
@@ -115,6 +120,18 @@ impl UiApp {
             display_list,
             semantic_root,
         }
+    }
+
+    /// Returns the focused widget's logical IME candidate-window area, if any.
+    pub fn ime_cursor_area(&self) -> Option<Rect> {
+        self.root_node?;
+        let mut cursor = 0;
+        find_ime_cursor_area(
+            self.root.as_ref(),
+            &self.layout_tree,
+            &self.node_map,
+            &mut cursor,
+        )
     }
 
     /// Dispatches a platform [`Event`] through the laid-out widget tree. Pointer events are
@@ -354,6 +371,26 @@ fn paint_and_build_semantics(
     widget.semantic(bounds, child_semantics)
 }
 
+fn find_ime_cursor_area(
+    widget: &dyn Widget,
+    tree: &LayoutTree,
+    node_map: &[NodeId],
+    cursor: &mut usize,
+) -> Option<Rect> {
+    let node_index = *cursor;
+    *cursor += 1;
+    let bounds = tree.layout(node_map[node_index]);
+    if let Some(area) = widget.ime_cursor_area(bounds) {
+        return Some(area);
+    }
+    for child in widget.children() {
+        if let Some(area) = find_ime_cursor_area(child.as_ref(), tree, node_map, cursor) {
+            return Some(area);
+        }
+    }
+    None
+}
+
 fn dispatch_recursive(
     widget: &mut dyn Widget,
     event: &Event,
@@ -497,7 +534,12 @@ mod tests {
             initial.semantic_root.children[0].role,
             SemanticRole::TextInput
         );
+        assert!(app.ime_cursor_area().is_none());
         assert!(app.perform_action("search", SemanticAction::Focus));
+        let initial_caret = app
+            .ime_cursor_area()
+            .expect("focused TextField exposes an IME caret");
+        assert_eq!(initial_caret.size.width, 1.0);
         assert!(app.dispatch_event(&Event::ImePreedit("नम".into())));
         let composing = app.render_frame(Size::new(300.0, 60.0));
         assert_eq!(
@@ -514,6 +556,10 @@ mod tests {
             )));
         assert!(app.dispatch_event(&Event::TextInput("हैलो 🌏".into())));
         let edited = app.render_frame(Size::new(300.0, 60.0));
+        let edited_caret = app
+            .ime_cursor_area()
+            .expect("focused TextField keeps its IME caret");
+        assert!(edited_caret.origin.x > initial_caret.origin.x);
         assert_eq!(
             edited.semantic_root.children[0].value.as_deref(),
             Some("हैलो 🌏")

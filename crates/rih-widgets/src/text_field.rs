@@ -722,8 +722,51 @@ impl Widget for TextField {
         self.focused = focused;
         if !focused {
             self.selection_anchor = None;
+            self.preedit = None;
             self.drag_pointer = None;
         }
+    }
+
+    fn ime_cursor_area(&self, bounds: Rect) -> Option<Rect> {
+        if !self.focused {
+            return None;
+        }
+        let display_value = self.display_value();
+        if let Some(layout) = self.shaped_layout_for(&display_value) {
+            if let Some(point) = layout
+                .caret_position_for(&display_value, self.visual_cursor_byte_index())
+                .ok()
+                .flatten()
+            {
+                let scroll_byte = grapheme_to_byte(&display_value, self.horizontal_scroll);
+                let scroll_x = layout
+                    .caret_position_for(&display_value, scroll_byte)
+                    .ok()
+                    .flatten()
+                    .map_or(self.horizontal_scroll as f32 * TEXT_ADVANCE, |point| {
+                        point.x
+                    });
+                let origin_y =
+                    bounds.origin.y + (bounds.size.height - layout.size.height).max(0.0) * 0.5;
+                let height = (layout.metrics.ascent + layout.metrics.descent).max(1.0);
+                return Some(Rect::new(
+                    bounds.origin.x + LEFT_INSET + point.x - scroll_x,
+                    origin_y + point.y - layout.metrics.ascent,
+                    1.0,
+                    height,
+                ));
+            }
+        }
+
+        let cursor_chars = self
+            .visual_cursor_graphemes()
+            .saturating_sub(self.horizontal_scroll);
+        Some(Rect::new(
+            bounds.origin.x + LEFT_INSET + cursor_chars as f32 * TEXT_ADVANCE,
+            bounds.origin.y + 11.0,
+            1.0,
+            11.0,
+        ))
     }
 
     fn set_value(&mut self, value: &str) -> bool {
@@ -935,6 +978,8 @@ mod tests {
             field.value, "Wxi",
             "pointer hit-testing ignored shaped advances"
         );
+        let ime_area = field.ime_cursor_area(bounds).unwrap();
+        assert!((ime_area.origin.x - 26.0).abs() < 0.01);
 
         let narrow_bounds = Rect::new(0.0, 0.0, 50.0, 40.0);
         let mut long_field = TextField::new("long", "W".repeat(10))
