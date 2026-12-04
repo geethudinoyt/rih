@@ -24,7 +24,7 @@
 
 ## Current renderer support
 
-The software rasterizer currently draws rounded rectangles, solid/linear/radial fills, soft box shadows, rounded borders, rectangular clipping, vector path fills/strokes (including flattened quadratic/cubic curves and circular arcs), nested layer group opacity and affine transforms, and a deterministic built-in 5×7 text fallback. Layers use full-viewport offscreen RGBA buffers; transformed rectangular clips currently use axis-aligned bounds. The fallback maps lowercase Latin letters to uppercase glyphs and unsupported characters to `?`; it is intended for demos/tests, not production typography.
+The software rasterizer currently draws rounded rectangles, solid/linear/radial fills, soft box shadows, rounded borders, per-corner rounded clipping, vector path fills/strokes (including flattened quadratic/cubic curves and circular arcs), nested layer group opacity and affine transforms, and a deterministic built-in 5×7 text fallback. Non-unit-opacity layers use full-viewport offscreen RGBA buffers; transformed rounded clips are evaluated in local coordinates with axis-aligned bounds used only for culling. The fallback maps lowercase Latin letters to uppercase glyphs and unsupported characters to `?`; it is intended for demos/tests, not production typography.
 
 Not implemented yet: native text shaping, OS/window surfaces, GPU acceleration, shadows, backdrop blur, layer opacity/transforms, accessibility bridges, and the interactive Studio. These are planned milestones, not current features.
 

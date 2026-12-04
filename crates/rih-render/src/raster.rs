@@ -98,12 +98,12 @@ pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
     }
 
     let full_clip = Rect::new(0.0, 0.0, fb.width as f32, fb.height as f32);
-    let mut clip_stack = vec![full_clip];
+    let mut clip_stack = vec![ClipState::new(full_clip)];
     let mut transform_stack = vec![Transform2D::IDENTITY];
     let mut layers = Vec::<LayerBuffer>::new();
 
     for cmd in list.commands() {
-        let active_clip = *clip_stack.last().unwrap_or(&full_clip);
+        let active_clip = clip_stack.last().expect("root clip is always present");
         let transform = *transform_stack.last().unwrap_or(&Transform2D::IDENTITY);
         match cmd {
             DrawCommand::FillRect {
@@ -167,9 +167,8 @@ pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
                 transform,
                 active_clip,
             ),
-            DrawCommand::PushClip { rect, .. } => {
-                let transformed = transform_rect_bounds(*rect, transform).unwrap_or(Rect::ZERO);
-                let next = active_clip.intersect(&transformed).unwrap_or(Rect::ZERO);
+            DrawCommand::PushClip { rect, radius } => {
+                let next = active_clip.push(*rect, *radius, transform);
                 clip_stack.push(next);
             }
             DrawCommand::PopClip => {
@@ -220,6 +219,91 @@ pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
 struct LayerBuffer {
     framebuffer: Option<Framebuffer>,
     opacity: f32,
+}
+
+#[derive(Clone, Copy)]
+struct ClipRegion {
+    rect: Rect,
+    radius: BorderRadius,
+    inverse: Transform2D,
+    scale: f32,
+}
+
+#[derive(Clone)]
+struct ClipState {
+    bounds: Rect,
+    regions: Vec<ClipRegion>,
+}
+
+impl ClipState {
+    fn new(bounds: Rect) -> Self {
+        Self {
+            bounds,
+            regions: Vec::new(),
+        }
+    }
+
+    fn push(&self, rect: Rect, radius: BorderRadius, transform: Transform2D) -> Self {
+        let (Some(inverse), Some(scale), Some(device_bounds)) = (
+            inverse_transform(transform),
+            transform_scale(transform),
+            transform_rect_bounds(rect, transform),
+        ) else {
+            return Self {
+                bounds: Rect::ZERO,
+                regions: self.regions.clone(),
+            };
+        };
+        let bounds = self.bounds.intersect(&device_bounds).unwrap_or(Rect::ZERO);
+        let mut regions = self.regions.clone();
+        regions.push(ClipRegion {
+            rect,
+            radius,
+            inverse,
+            scale,
+        });
+        Self { bounds, regions }
+    }
+
+    fn coverage(&self, point: Point) -> f32 {
+        let mut coverage = 1.0;
+        for region in &self.regions {
+            let local = transform_point(region.inverse, point);
+            let half_w = region.rect.size.width * 0.5;
+            let half_h = region.rect.size.height * 0.5;
+            let center_x = region.rect.origin.x + half_w;
+            let center_y = region.rect.origin.y + half_h;
+            let distance = rounded_rect_sdf(
+                local.x - center_x,
+                local.y - center_y,
+                half_w,
+                half_h,
+                region.radius,
+            ) * region.scale;
+            coverage *= (0.5 - distance).clamp(0.0, 1.0);
+            if coverage <= 0.0 {
+                return 0.0;
+            }
+        }
+        coverage
+    }
+
+    fn contains(&self, point: Point) -> bool {
+        self.regions.iter().all(|region| {
+            let local = transform_point(region.inverse, point);
+            let half_w = region.rect.size.width * 0.5;
+            let half_h = region.rect.size.height * 0.5;
+            let center_x = region.rect.origin.x + half_w;
+            let center_y = region.rect.origin.y + half_h;
+            rounded_rect_sdf(
+                local.x - center_x,
+                local.y - center_y,
+                half_w,
+                half_h,
+                region.radius,
+            ) <= 0.0
+        })
+    }
 }
 
 fn active_target<'a>(
@@ -373,31 +457,8 @@ fn fill_rounded_rect_transformed(
     brush: &Brush,
     radius: BorderRadius,
     transform: Transform2D,
-    clip: Rect,
+    clip: &ClipState,
 ) {
-    if transform.m == Transform2D::IDENTITY.m {
-        let Some((x0, y0, x1, y1)) = pixel_range(fb, rect, clip) else {
-            return;
-        };
-        let half_w = rect.size.width * 0.5;
-        let half_h = rect.size.height * 0.5;
-        let cx = rect.origin.x + half_w;
-        let cy = rect.origin.y + half_h;
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let point = Point::new(x as f32 + 0.5, y as f32 + 0.5);
-                let distance = rounded_rect_sdf(point.x - cx, point.y - cy, half_w, half_h, radius);
-                let coverage = (0.5 - distance).clamp(0.0, 1.0);
-                if coverage > 0.0 {
-                    let mut color = sample_brush(brush, rect, point);
-                    color.a *= coverage;
-                    fb.blend_pixel(x, y, color);
-                }
-            }
-        }
-        return;
-    }
-
     let (Some(inverse), Some(scale), Some(bounds)) = (
         inverse_transform(transform),
         transform_scale(transform),
@@ -405,26 +466,26 @@ fn fill_rounded_rect_transformed(
     ) else {
         return;
     };
-    let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip) else {
+    let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip.bounds) else {
         return;
     };
 
     let half_w = rect.size.width * 0.5;
     let half_h = rect.size.height * 0.5;
-    let cx = rect.origin.x + half_w;
-    let cy = rect.origin.y + half_h;
+    let center_x = rect.origin.x + half_w;
+    let center_y = rect.origin.y + half_h;
     for y in y0..y1 {
         for x in x0..x1 {
             let device_point = Point::new(x as f32 + 0.5, y as f32 + 0.5);
             let local_point = transform_point(inverse, device_point);
             let distance = rounded_rect_sdf(
-                local_point.x - cx,
-                local_point.y - cy,
+                local_point.x - center_x,
+                local_point.y - center_y,
                 half_w,
                 half_h,
                 radius,
             ) * scale;
-            let coverage = (0.5 - distance).clamp(0.0, 1.0);
+            let coverage = (0.5 - distance).clamp(0.0, 1.0) * clip.coverage(device_point);
             if coverage > 0.0 {
                 let mut color = sample_brush(brush, rect, local_point);
                 color.a *= coverage;
@@ -433,14 +494,13 @@ fn fill_rounded_rect_transformed(
         }
     }
 }
-
 fn draw_box_shadow(
     fb: &mut Framebuffer,
     rect: Rect,
     radius: BorderRadius,
     shadow: BoxShadow,
     transform: Transform2D,
-    clip: Rect,
+    clip: &ClipState,
 ) {
     if !shadow.offset_x.is_finite()
         || !shadow.offset_y.is_finite()
@@ -484,7 +544,7 @@ fn draw_box_shadow(
         device_bounds.size.width + outset * 2.0,
         device_bounds.size.height + outset * 2.0,
     );
-    let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip) else {
+    let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip.bounds) else {
         return;
     };
 
@@ -509,7 +569,7 @@ fn draw_box_shadow(
                 1.0
             } else {
                 (-0.5 * (distance / sigma).powi(2)).exp()
-            };
+            } * clip.coverage(device_point);
             if coverage > 0.0 {
                 let mut color = shadow.color;
                 color.a *= coverage;
@@ -518,7 +578,6 @@ fn draw_box_shadow(
         }
     }
 }
-
 fn stroke_rounded_rect_border_transformed(
     fb: &mut Framebuffer,
     rect: Rect,
@@ -526,7 +585,7 @@ fn stroke_rounded_rect_border_transformed(
     width: f32,
     color: Color,
     transform: Transform2D,
-    clip: Rect,
+    clip: &ClipState,
 ) {
     if !width.is_finite() || width <= 0.0 {
         return;
@@ -538,7 +597,7 @@ fn stroke_rounded_rect_border_transformed(
     ) else {
         return;
     };
-    let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip) else {
+    let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip.bounds) else {
         return;
     };
 
@@ -574,15 +633,13 @@ fn stroke_rounded_rect_border_transformed(
                     rounded_rect_sdf(local_x, local_y, inner_half_w, inner_half_h, inner_radius)
                         * scale;
                 outer_coverage * (inner_distance + 0.5).clamp(0.0, 1.0)
-            };
+            } * clip.coverage(device_point);
             let mut src = color;
             src.a *= coverage;
             fb.blend_pixel(x, y, src);
         }
     }
 }
-
-/// Signed distance function for a box with per-corner border radius.
 fn rounded_rect_sdf(px: f32, py: f32, half_w: f32, half_h: f32, radius: BorderRadius) -> f32 {
     let r = if px >= 0.0 {
         if py >= 0.0 {
@@ -603,7 +660,13 @@ fn rounded_rect_sdf(px: f32, py: f32, half_w: f32, half_h: f32, radius: BorderRa
     outside + inside - r
 }
 
-fn fill_path(fb: &mut Framebuffer, path: &Path, brush: &Brush, transform: Transform2D, clip: Rect) {
+fn fill_path(
+    fb: &mut Framebuffer,
+    path: &Path,
+    brush: &Brush,
+    transform: Transform2D,
+    clip: &ClipState,
+) {
     let local_contours = flatten_path(path);
     let Some(local_bounds) = contours_bounds(&local_contours) else {
         return;
@@ -617,7 +680,7 @@ fn fill_path(fb: &mut Framebuffer, path: &Path, brush: &Brush, transform: Transf
     let Some(bounds) = contours_bounds(&contours) else {
         return;
     };
-    let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip) else {
+    let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip.bounds) else {
         return;
     };
 
@@ -628,7 +691,7 @@ fn fill_path(fb: &mut Framebuffer, path: &Path, brush: &Brush, transform: Transf
             for sy in PATH_AA_SAMPLES {
                 for sx in PATH_AA_SAMPLES {
                     let point = Point::new(x as f32 + sx, y as f32 + sy);
-                    if point_in_path(point, &contours) {
+                    if point_in_path(point, &contours) && clip.contains(point) {
                         covered += 1;
                     }
                 }
@@ -645,14 +708,13 @@ fn fill_path(fb: &mut Framebuffer, path: &Path, brush: &Brush, transform: Transf
         }
     }
 }
-
 fn stroke_path(
     fb: &mut Framebuffer,
     path: &Path,
     color: Color,
     width: f32,
     transform: Transform2D,
-    clip: Rect,
+    clip: &ClipState,
 ) {
     if !width.is_finite() || width <= 0.0 {
         return;
@@ -678,7 +740,7 @@ fn stroke_path(
         path_bounds.size.width + outset * 2.0,
         path_bounds.size.height + outset * 2.0,
     );
-    let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip) else {
+    let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip.bounds) else {
         return;
     };
 
@@ -687,7 +749,7 @@ fn stroke_path(
         for x in x0..x1 {
             let point = Point::new(x as f32 + 0.5, y as f32 + 0.5);
             let distance = min_distance_to_path(point, &contours);
-            let coverage = (half_width + 0.5 - distance).clamp(0.0, 1.0);
+            let coverage = (half_width + 0.5 - distance).clamp(0.0, 1.0) * clip.coverage(point);
             if coverage > 0.0 {
                 let mut src = color;
                 src.a *= coverage;
@@ -696,7 +758,6 @@ fn stroke_path(
         }
     }
 }
-
 #[derive(Debug, Default)]
 struct Contour {
     points: Vec<Point>,
@@ -969,7 +1030,7 @@ fn draw_text(
     color: Color,
     font_size: f32,
     transform: Transform2D,
-    clip: Rect,
+    clip: &ClipState,
 ) {
     if !point_is_finite(origin) || !font_size.is_finite() || font_size <= 0.0 {
         return;
@@ -986,7 +1047,7 @@ fn draw_text(
             '\n' => {
                 pen_x = origin.x;
                 pen_y += line_height;
-                if pen_y >= clip.max_y() + font_size {
+                if pen_y >= clip.bounds.max_y() + font_size {
                     break;
                 }
                 continue;
@@ -1348,6 +1409,31 @@ mod tests {
 
         assert_eq!(fb.pixel(5, 5), [255, 255, 255, 255]);
         assert_eq!(fb.pixel(15, 5), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn rounded_clip_masks_its_corners() {
+        let mut fb = Framebuffer::new(20, 20);
+        fb.clear(Color::BLACK);
+
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::PushClip {
+            rect: Rect::new(4.0, 4.0, 12.0, 12.0),
+            radius: BorderRadius::all(6.0),
+        });
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(0.0, 0.0, 20.0, 20.0),
+            brush: Brush::Solid(Color::WHITE),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        list.push(DrawCommand::PopClip);
+        rasterize(&list, &mut fb);
+
+        assert_eq!(fb.pixel(4, 4), Color::BLACK.to_rgba8());
+        assert_eq!(fb.pixel(10, 10), Color::WHITE.to_rgba8());
     }
 
     #[test]
