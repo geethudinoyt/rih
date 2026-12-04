@@ -990,3 +990,48 @@ fn main() {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    const COMMITTED_HERO_PNG: &[u8] = include_bytes!("../../../docs/hero.png");
+
+    #[test]
+    fn committed_hero_image_matches_the_current_rih_rasterizer() {
+        let mut display_list = DisplayList::new();
+        build_scene(&mut display_list);
+
+        let mut framebuffer = Framebuffer::new(W, H);
+        framebuffer.clear(hex(0x060910));
+        Rasterizer::new().rasterize(&display_list, &mut framebuffer);
+
+        let decoder = png::Decoder::new(Cursor::new(COMMITTED_HERO_PNG));
+        let mut reader = decoder.read_info().expect("committed hero should be a PNG");
+        let mut decoded = vec![
+            0;
+            reader
+                .output_buffer_size()
+                .expect("hero PNG buffer size should fit in memory")
+        ];
+        let info = reader
+            .next_frame(&mut decoded)
+            .expect("committed hero PNG frame should decode");
+
+        assert_eq!((info.width, info.height), (W, H));
+        assert_eq!(info.color_type, png::ColorType::Rgb);
+        assert_eq!(info.bit_depth, png::BitDepth::Eight);
+
+        let mut rendered_rgb = Vec::with_capacity((W * H * 3) as usize);
+        for rgba in framebuffer.pixels.chunks_exact(4) {
+            rendered_rgb.extend_from_slice(&rgba[..3]);
+        }
+        assert_eq!(
+            &decoded[..info.buffer_size()],
+            rendered_rgb,
+            "docs/hero.png is stale; regenerate it with `cargo run -p rih --example hero -- docs/hero.png`"
+        );
+    }
+}

@@ -26,6 +26,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run tests
         run: cargo test --workspace
+      - name: Check committed hero render against RIH rasterizer
+        run: cargo test -p rih --example hero
       - name: Check optional Cosmic Text backend
         run: cargo clippy -p rih-text --all-targets --features cosmic-text -- -D warnings
       - name: Test optional Cosmic Text backend
