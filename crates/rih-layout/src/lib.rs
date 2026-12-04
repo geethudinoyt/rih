@@ -75,7 +75,23 @@ impl Edges {
     }
 }
 
+fn finite_or_zero(value: f32) -> f32 {
+    if value.is_finite() {
+        value
+    } else {
+        0.0
+    }
+}
+
+fn finite_nonnegative(value: f32) -> f32 {
+    finite_or_zero(value).max(0.0)
+}
+
 /// Layout style properties for a single node.
+///
+/// Non-finite explicit and maximum dimensions are treated as unspecified; non-finite or negative
+/// minimum dimensions, padding, gaps, and flex growth are treated as zero. Finite negative margins
+/// remain valid. These rules are applied when a style is inserted into a [`LayoutTree`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LayoutStyle {
     pub direction: FlexDirection,
@@ -94,6 +110,42 @@ pub struct LayoutStyle {
 }
 
 impl LayoutStyle {
+    fn sanitized(mut self) -> Self {
+        self.width = self
+            .width
+            .filter(|value| value.is_finite())
+            .map(finite_nonnegative);
+        self.height = self
+            .height
+            .filter(|value| value.is_finite())
+            .map(finite_nonnegative);
+        self.min_width = finite_nonnegative(self.min_width);
+        self.min_height = finite_nonnegative(self.min_height);
+        self.max_width = self
+            .max_width
+            .filter(|value| value.is_finite())
+            .map(|value| finite_nonnegative(value).max(self.min_width));
+        self.max_height = self
+            .max_height
+            .filter(|value| value.is_finite())
+            .map(|value| finite_nonnegative(value).max(self.min_height));
+        self.flex_grow = finite_nonnegative(self.flex_grow);
+        self.gap = finite_nonnegative(self.gap);
+        self.padding = Edges {
+            top: finite_nonnegative(self.padding.top),
+            right: finite_nonnegative(self.padding.right),
+            bottom: finite_nonnegative(self.padding.bottom),
+            left: finite_nonnegative(self.padding.left),
+        };
+        self.margin = Edges {
+            top: finite_or_zero(self.margin.top),
+            right: finite_or_zero(self.margin.right),
+            bottom: finite_or_zero(self.margin.bottom),
+            left: finite_or_zero(self.margin.left),
+        };
+        self
+    }
+
     fn clamp_width(&self, w: f32) -> f32 {
         let w = w.max(self.min_width);
         match self.max_width {
@@ -133,7 +185,7 @@ impl LayoutTree {
     pub fn new_leaf(&mut self, style: LayoutStyle) -> NodeId {
         let id = NodeId(self.nodes.len());
         self.nodes.push(LayoutNode {
-            style,
+            style: style.sanitized(),
             children: Vec::new(),
             computed: Rect::ZERO,
         });
@@ -144,7 +196,7 @@ impl LayoutTree {
     pub fn new_with_children(&mut self, style: LayoutStyle, children: Vec<NodeId>) -> NodeId {
         let id = NodeId(self.nodes.len());
         self.nodes.push(LayoutNode {
-            style,
+            style: style.sanitized(),
             children,
             computed: Rect::ZERO,
         });
@@ -164,8 +216,10 @@ impl LayoutTree {
     /// Computes layout for `root` and all descendants inside `viewport`.
     pub fn compute(&mut self, root: NodeId, viewport: Size) {
         let style = self.nodes[root.0].style;
-        let width = style.clamp_width(style.width.unwrap_or(viewport.width));
-        let height = style.clamp_height(style.height.unwrap_or(viewport.height));
+        let viewport_width = finite_nonnegative(viewport.width);
+        let viewport_height = finite_nonnegative(viewport.height);
+        let width = style.clamp_width(style.width.unwrap_or(viewport_width));
+        let height = style.clamp_height(style.height.unwrap_or(viewport_height));
         let root_rect = Rect::new(style.margin.left, style.margin.top, width, height);
         self.layout_node(root, root_rect);
     }
@@ -325,6 +379,62 @@ mod tests {
 
         assert_eq!(tree.layout(left), Rect::new(10.0, 10.0, 100.0, 180.0));
         assert_eq!(tree.layout(right), Rect::new(120.0, 10.0, 270.0, 180.0));
+    }
+
+    #[test]
+    fn invalid_numeric_inputs_are_sanitized_to_finite_layout_geometry() {
+        let mut tree = LayoutTree::new();
+        let child = tree.new_leaf(LayoutStyle {
+            width: Some(f32::NAN),
+            height: Some(f32::INFINITY),
+            min_width: f32::NEG_INFINITY,
+            min_height: f32::NAN,
+            max_width: Some(f32::INFINITY),
+            max_height: Some(-f32::INFINITY),
+            flex_grow: f32::NAN,
+            margin: Edges {
+                top: f32::INFINITY,
+                right: f32::NEG_INFINITY,
+                bottom: f32::NAN,
+                left: f32::NEG_INFINITY,
+            },
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                gap: f32::INFINITY,
+                padding: Edges::all(f32::NAN),
+                ..Default::default()
+            },
+            vec![child],
+        );
+
+        tree.compute(root, Size::new(f32::NAN, f32::INFINITY));
+
+        for rect in [tree.layout(root), tree.layout(child)] {
+            assert!(rect.origin.x.is_finite());
+            assert!(rect.origin.y.is_finite());
+            assert!(rect.size.width.is_finite() && rect.size.width >= 0.0);
+            assert!(rect.size.height.is_finite() && rect.size.height >= 0.0);
+        }
+        assert_eq!(tree.layout(root), Rect::ZERO);
+        assert_eq!(tree.layout(child), Rect::ZERO);
+    }
+
+    #[test]
+    fn min_constraints_take_precedence_over_smaller_max_constraints() {
+        let mut tree = LayoutTree::new();
+        let child = tree.new_leaf(LayoutStyle {
+            width: Some(2.0),
+            min_width: 20.0,
+            max_width: Some(10.0),
+            ..Default::default()
+        });
+        let root = tree.new_with_children(LayoutStyle::default(), vec![child]);
+
+        tree.compute(root, Size::new(100.0, 100.0));
+
+        assert_eq!(tree.layout(child).size.width, 20.0);
     }
 
     #[test]
