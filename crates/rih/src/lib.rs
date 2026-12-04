@@ -24,7 +24,7 @@ pub mod prelude {
     #[cfg(feature = "cosmic-text")]
     pub use rih_text::CosmicTextShaper;
     pub use rih_text::{
-        FontId, FontMetrics, FontSlant, FontWeight, GlyphId, GlyphRaster, GlyphRun,
+        CaretAffinity, FontId, FontMetrics, FontSlant, FontWeight, GlyphId, GlyphRaster, GlyphRun,
         PositionedGlyph, TextAlignment, TextConstraints, TextDirection, TextError, TextLayout,
         TextLine, TextShaper, TextStyle, TextWrap, ValidatedTextShaper,
     };
@@ -35,8 +35,13 @@ pub mod prelude {
 
 #[cfg(all(test, feature = "cosmic-text"))]
 mod text_pipeline_tests {
-    use super::prelude::{CosmicTextShaper, Text, TextConstraints, TextShaper, TextStyle, Widget};
-    use rih_core::{Rect, Size};
+    use std::sync::Arc;
+
+    use super::prelude::{
+        CaretAffinity, CosmicTextShaper, Event, KeyEvent, Modifiers, PointerButton, PointerEvent,
+        PointerKind, Text, TextConstraints, TextShaper, TextStyle, TextWrap, Widget,
+    };
+    use rih_core::{Point, Rect, Size};
     use rih_render::{DisplayList, DrawCommand};
     use rih_widgets::{Container, TextField, UiApp};
 
@@ -56,6 +61,84 @@ mod text_pipeline_tests {
             display_list.commands().first(),
             Some(DrawCommand::DrawTextLayout { .. })
         ));
+    }
+
+    #[test]
+    fn cosmic_shaper_drives_mixed_script_text_field_pointer_affinity() {
+        let source = "abc אבג xyz";
+        let style = TextStyle {
+            font_size: 14.0,
+            wrap: TextWrap::NoWrap,
+            ..TextStyle::default()
+        };
+        let shaper = Arc::new(CosmicTextShaper::new());
+        let layout = shaper
+            .shape(source, &style, TextConstraints::default())
+            .unwrap();
+        let boundaries = source
+            .char_indices()
+            .map(|(index, _)| index)
+            .chain(std::iter::once(source.len()))
+            .collect::<Vec<_>>();
+        let upstream = layout
+            .caret_positions_for_with_affinity(source, &boundaries, CaretAffinity::Upstream)
+            .unwrap();
+        let downstream = layout
+            .caret_positions_for_with_affinity(source, &boundaries, CaretAffinity::Downstream)
+            .unwrap();
+        let (index, target) = boundaries
+            .iter()
+            .copied()
+            .zip(upstream.iter().zip(&downstream))
+            .find_map(
+                |(index, (upstream, downstream))| match (upstream, downstream) {
+                    (Some(upstream), Some(downstream))
+                        if (upstream.x - downstream.x).abs() > f32::EPSILON
+                            || (upstream.y - downstream.y).abs() > f32::EPSILON =>
+                    {
+                        Some((index, *downstream))
+                    }
+                    _ => None,
+                },
+            )
+            .expect("mixed-script layout should expose an affinity-distinct boundary");
+        assert!(index > 0);
+
+        let field = TextField::new("mixed", source)
+            .with_shared_shaper(shaper)
+            .with_text_style(style);
+        let root = Container::new("root").with_child(field);
+        let mut app = UiApp::new(root);
+        let frame = app.render_frame(Size::new(400.0, 64.0));
+        let bounds = frame.semantic_root.children[0].bounds;
+        let scroll_point = layout
+            .caret_position_for(source, 0)
+            .unwrap()
+            .expect("initial text edge should be positioned");
+        let pointer = PointerEvent {
+            id: 7,
+            kind: PointerKind::Mouse,
+            position: Point::new(
+                bounds.origin.x + 10.0 + target.x - scroll_point.x,
+                bounds.origin.y + bounds.size.height * 0.5,
+            ),
+            button: Some(PointerButton::Primary),
+            modifiers: Modifiers::default(),
+        };
+        assert!(app.dispatch_event(&Event::PointerDown(pointer)));
+        let caret = app
+            .ime_cursor_area()
+            .expect("pointer interaction should focus the shaped TextField");
+        let expected_x = bounds.origin.x + 10.0 + target.x - scroll_point.x;
+        assert!((caret.origin.x - expected_x).abs() < 1.0);
+        assert!(app.dispatch_event(&Event::Key(KeyEvent {
+            key: "ArrowLeft".into(),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        })));
+        let moved_caret = app.ime_cursor_area().unwrap();
+        assert!(moved_caret.origin.x < caret.origin.x);
     }
 
     #[test]
