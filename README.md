@@ -24,9 +24,21 @@
 
 ## Current renderer support
 
-The software rasterizer currently draws rounded rectangles, solid/linear/radial fills, soft box shadows, rounded borders, per-corner rounded clipping, vector path fills/strokes (including flattened quadratic/cubic curves and circular arcs), nested layer group opacity and affine transforms, backdrop filters, and a deterministic built-in 5×7 text fallback. Non-unit-opacity layers use lazily allocated, cropped RGBA surfaces sized to conservative transformed paint/effect bounds, including blur sampling halos; surfaces are recycled during a render call, and layers spanning the viewport may still need full-size storage. Filter scratch is reused between backdrop passes. Transformed rounded clips are evaluated in local coordinates with axis-aligned bounds used only for culling. Backdrop blur is a separable box-filter approximation capped at 128 raster pixels and samples the active render target; inside an isolated opacity layer it does not yet blur the parent surface. The fallback maps lowercase Latin letters to uppercase glyphs and unsupported characters to `?`; it is intended for demos/tests, not production typography.
+The software rasterizer currently draws rounded rectangles, solid/linear/radial fills, soft box shadows, rounded borders, per-corner rounded clipping, vector path fills/strokes (including flattened quadratic/cubic curves and circular arcs), nested layer group opacity and affine transforms, backdrop filters, and a deterministic built-in 5×7 text fallback. Non-unit-opacity layers use lazily allocated, cropped RGBA surfaces sized to conservative transformed paint/effect bounds, including blur sampling halos; surfaces are recycled during a render call, and layers spanning the viewport may still need full-size storage. The reusable `Rasterizer` retains compatible layer surfaces and filter scratch across frames; the free `rasterize` function retains scratch only within one call. Transformed rounded clips are evaluated in local coordinates with axis-aligned bounds used only for culling. Backdrop blur is a separable box-filter approximation capped at 128 raster pixels and samples the active render target; inside an isolated opacity layer it does not yet blur the parent surface. The fallback maps lowercase Latin letters to uppercase glyphs and unsupported characters to `?`; it is intended for demos/tests, not production typography.
 
-Path fills retain the 4×4 antialiasing pattern and even-odd semantics while using sorted scanline edge crossings to avoid repeating full edge walks for every pixel sample. Path strokes conservatively cull distant segments per row and still evaluate exact point-to-segment distances for candidates. Layer compositing walks overlapping rows without per-pixel coordinate division, and opaque destination pixels use a parity-tested fast blend path. Path indexing falls back to the point-sampled implementation if its temporary storage cannot be reserved. Compare direct and opacity-layer cases with the dependency-free release benchmarks: `cargo bench -p rih-render --bench path_fill`, `cargo bench -p rih-render --bench path_stroke`, and `cargo bench -p rih-render --bench rect_layers`.
+Path fills retain the 4×4 antialiasing pattern and even-odd semantics while using sorted scanline edge crossings to avoid repeating full edge walks for every pixel sample. Path strokes conservatively cull distant segments per row and still evaluate exact point-to-segment distances for candidates. Layer compositing walks overlapping rows without per-pixel coordinate division, and opaque destination pixels use a parity-tested fast blend path. Use the reusable `rih_render::Rasterizer` in frame loops to retain filter scratch and up to 16 opacity-layer buffers (32 MiB total) across calls; call `clear_cache` to release them. The free `rasterize` function remains a one-shot convenience API. Path indexing falls back to the point-sampled implementation if its temporary storage cannot be reserved. Compare direct and opacity-layer cases with the dependency-free release benchmarks: `cargo bench -p rih-render --bench path_fill`, `cargo bench -p rih-render --bench path_stroke`, `cargo bench -p rih-render --bench rect_layers`, and `cargo bench -p rih-render --bench rasterizer_reuse`.
+
+For a frame loop, keep one rasterizer and clear the framebuffer yourself before each render:
+
+```rust
+let mut rasterizer = rih_render::Rasterizer::new();
+let mut framebuffer = rih_render::Framebuffer::new(800, 600);
+loop {
+    framebuffer.clear(rih_core::Color::BLACK);
+    rasterizer.rasterize(&display_list, &mut framebuffer);
+    // Present framebuffer.pixels through the chosen platform backend.
+}
+```
 
 Not implemented yet: native text shaping, OS/window surfaces, GPU acceleration, accessibility bridges, and the interactive Studio. These are planned milestones, not current features.
 
@@ -47,7 +59,7 @@ The local sandbox is intentionally kept light; CI is the source of truth for wor
 - [x] Workspace foundation and GitHub Actions CI
 - [x] Core geometry, colors, reactive signals, unified input events, and initial Flexbox tree
 - [x] Initial DisplayList, style primitives, semantic nodes, software rasterizer, and widget runtime
-- [x] Reuse backdrop-filter scratch, lazily allocate/recycle opacity-layer buffers, and add deterministic pixel goldens
+- [x] Reuse backdrop-filter scratch and bounded opacity-layer buffers across frames; add deterministic pixel goldens
 - [x] Bound opacity-layer surfaces to conservative transformed paint/effect bounds
 - [ ] Profile remaining renderer hotspots and broaden golden-image coverage
 - [ ] Production text pipeline and native desktop window/input backend

@@ -21,3 +21,7 @@ harness = false
 [[bench]]
 name = "rect_layers"
 harness = false
+
+[[bench]]
+name = "rasterizer_reuse"
+harness = false

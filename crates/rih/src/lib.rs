@@ -18,7 +18,7 @@ pub mod prelude {
     pub use rih_render::{
         rasterize, BackdropFilter, Border, BorderRadius, BoxShadow, Brush, DisplayList,
         DrawCommand, Framebuffer, GradientStop, LinearGradient, Path, PathBuilder, RadialGradient,
-        SemanticAction, SemanticNode, SemanticRole, Transform2D,
+        Rasterizer, SemanticAction, SemanticNode, SemanticRole, Transform2D,
     };
     pub use rih_widgets::{Button, Container, CustomCanvas, FrameOutput, Text, UiApp, Widget};
 }

@@ -14,6 +14,8 @@ use crate::{
 const CURVE_FLATNESS: f32 = 0.25;
 const MAX_CURVE_DEPTH: u8 = 10;
 const MAX_BACKDROP_BLUR_RADIUS_PIXELS: usize = 128;
+const MAX_RETAINED_LAYER_BUFFERS: usize = 16;
+const MAX_RETAINED_LAYER_BYTES: usize = 32 * 1024 * 1024;
 const PATH_AA_SAMPLES: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
 
 /// An RGBA8 pixel buffer (`width * height * 4` bytes).
@@ -216,10 +218,11 @@ fn finite_channel(value: f32) -> u8 {
     }
 }
 
-/// Rasterizes all currently supported commands in `list` into `fb`.
+/// Rasterizes all currently supported commands in `list` into `fb` using one-shot scratch.
 ///
-/// Fills, vector paths, strokes, the built-in text fallback, shadows, backdrop
-/// filters, and layers (group opacity and affine transforms) are rendered.
+/// Use [`Rasterizer`] when repeatedly rendering frames so layer and filter scratch can be reused.
+/// Fills, vector paths, strokes, the built-in text fallback, shadows, backdrop filters, and layers
+/// (group opacity and affine transforms) are rendered.
 /// Backdrop blur uses a separable box-kernel approximation capped at 128 pixels.
 /// Opacity layers lazily use cropped surfaces sized from conservative device-space bounds.
 pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
@@ -418,7 +421,49 @@ impl RasterScratch {
     }
 
     fn recycle_layer_buffer(&mut self, buffer: Framebuffer) {
+        let buffer_bytes = buffer.pixels.len();
+        if buffer_bytes > MAX_RETAINED_LAYER_BYTES {
+            return;
+        }
+
+        let mut retained_bytes = self
+            .recycled_layers
+            .iter()
+            .map(|cached| cached.pixels.len())
+            .sum::<usize>();
+        while !self.recycled_layers.is_empty()
+            && (self.recycled_layers.len() >= MAX_RETAINED_LAYER_BUFFERS
+                || retained_bytes.saturating_add(buffer_bytes) > MAX_RETAINED_LAYER_BYTES)
+        {
+            retained_bytes -= self.recycled_layers.swap_remove(0).pixels.len();
+        }
         self.recycled_layers.push(buffer);
+    }
+}
+
+/// A reusable software rasterizer that retains layer and filter scratch between renders.
+///
+/// At most 16 opacity-layer surfaces and 32 MiB of layer-buffer data are retained.
+/// Call [`clear_cache`](Self::clear_cache) to release cached buffers, or drop the rasterizer.
+#[derive(Default)]
+pub struct Rasterizer {
+    scratch: RasterScratch,
+}
+
+impl Rasterizer {
+    /// Creates a rasterizer with an empty scratch-buffer cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Rasterizes into `fb` without clearing it, reusing compatible scratch from earlier calls.
+    pub fn rasterize(&mut self, list: &DisplayList, fb: &mut Framebuffer) {
+        rasterize_with_scratch(list, fb, &mut self.scratch);
+    }
+
+    /// Drops cached layer surfaces and filter buffers to release retained capacity.
+    pub fn clear_cache(&mut self) {
+        self.scratch = RasterScratch::default();
     }
 }
 
@@ -2635,6 +2680,115 @@ mod tests {
             rasterize(&one_filter, &mut rendered_separately);
         }
         assert_eq!(rendered_together.pixels, rendered_separately.pixels);
+    }
+
+    #[test]
+    fn rasterizer_reuses_scratch_across_frames_and_can_clear_it() {
+        let make_scene = |layer_x, filter_width, blur_radius| {
+            let mut list = DisplayList::new();
+            list.push(DrawCommand::FillRect {
+                rect: Rect::new(0.0, 0.0, 16.0, 24.0),
+                brush: Brush::Solid(Color::from_hex(0xE11D48)),
+                radius: BorderRadius::ZERO,
+                border: None,
+                shadows: Vec::new(),
+                backdrop: None,
+            });
+            list.push(DrawCommand::FillRect {
+                rect: Rect::new(16.0, 0.0, 16.0, 24.0),
+                brush: Brush::Solid(Color::from_hex(0x2563EB)),
+                radius: BorderRadius::ZERO,
+                border: None,
+                shadows: Vec::new(),
+                backdrop: None,
+            });
+            list.push(DrawCommand::FillRect {
+                rect: Rect::new(10.0, 4.0, filter_width, 16.0),
+                brush: Brush::Solid(Color::TRANSPARENT),
+                radius: BorderRadius::ZERO,
+                border: None,
+                shadows: Vec::new(),
+                backdrop: Some(BackdropFilter { blur_radius }),
+            });
+            list.push(DrawCommand::PushLayer {
+                opacity: 0.5,
+                transform: Transform2D::IDENTITY,
+            });
+            list.push(DrawCommand::FillRect {
+                rect: Rect::new(layer_x, 10.0, 4.0, 4.0),
+                brush: Brush::Solid(Color::from_hex(0x22C55E)),
+                radius: BorderRadius::ZERO,
+                border: None,
+                shadows: Vec::new(),
+                backdrop: None,
+            });
+            list.push(DrawCommand::PopLayer);
+            list
+        };
+        let first_scene = make_scene(2.0, 16.0, 4.0);
+        let second_scene = make_scene(26.0, 8.0, 2.0);
+        let mut rasterizer = Rasterizer::new();
+        let mut actual = Framebuffer::new(32, 24);
+        actual.clear(Color::BLACK);
+        rasterizer.rasterize(&first_scene, &mut actual);
+
+        assert_eq!(rasterizer.scratch.recycled_layers.len(), 1);
+        assert!(!rasterizer.scratch.horizontal_blur.is_empty());
+        assert!(!rasterizer.scratch.blurred.is_empty());
+        let layer_pixels = rasterizer.scratch.recycled_layers[0].pixels.as_ptr();
+        let horizontal_blur = rasterizer.scratch.horizontal_blur.as_ptr();
+        let blurred = rasterizer.scratch.blurred.as_ptr();
+
+        actual.clear(Color::BLACK);
+        rasterizer.rasterize(&second_scene, &mut actual);
+        assert_eq!(rasterizer.scratch.recycled_layers.len(), 1);
+        assert_eq!(
+            rasterizer.scratch.recycled_layers[0].pixels.as_ptr(),
+            layer_pixels
+        );
+        assert_eq!(rasterizer.scratch.horizontal_blur.as_ptr(), horizontal_blur);
+        assert_eq!(rasterizer.scratch.blurred.as_ptr(), blurred);
+
+        let mut expected = Framebuffer::new(32, 24);
+        expected.clear(Color::BLACK);
+        rasterize(&second_scene, &mut expected);
+        assert_eq!(actual.pixels, expected.pixels);
+
+        rasterizer.clear_cache();
+        assert!(rasterizer.scratch.recycled_layers.is_empty());
+        assert_eq!(rasterizer.scratch.horizontal_blur.capacity(), 0);
+        assert_eq!(rasterizer.scratch.blurred.capacity(), 0);
+    }
+
+    #[test]
+    fn layer_scratch_cache_obeys_its_buffer_count_limit() {
+        let mut scratch = RasterScratch::default();
+        for width in 1..=(MAX_RETAINED_LAYER_BUFFERS as u32 + 2) {
+            scratch.recycle_layer_buffer(Framebuffer::new(width, 1));
+        }
+        assert_eq!(scratch.recycled_layers.len(), MAX_RETAINED_LAYER_BUFFERS);
+        let retained_bytes = scratch
+            .recycled_layers
+            .iter()
+            .map(|buffer| buffer.pixels.len())
+            .sum::<usize>();
+        assert!(retained_bytes <= MAX_RETAINED_LAYER_BYTES);
+    }
+
+    #[test]
+    fn layer_scratch_cache_obeys_its_byte_limit() {
+        let mut scratch = RasterScratch::default();
+        let buffer_width = 2_u32 * 1024 * 1024;
+        for _ in 0..5 {
+            scratch.recycle_layer_buffer(Framebuffer::new(buffer_width, 1));
+        }
+        assert_eq!(scratch.recycled_layers.len(), 4);
+        let retained_bytes = scratch
+            .recycled_layers
+            .iter()
+            .map(|buffer| buffer.pixels.len())
+            .sum::<usize>();
+        assert_eq!(retained_bytes, MAX_RETAINED_LAYER_BYTES);
     }
 
     #[test]
