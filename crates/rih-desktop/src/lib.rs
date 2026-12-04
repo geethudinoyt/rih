@@ -76,6 +76,45 @@ pub fn run(app: UiApp, options: DesktopOptions) -> Result<(), DesktopError> {
     }
 }
 
+/// Runs one native frame and exits; this is only enabled for cross-platform CI smoke coverage.
+#[cfg(feature = "ci-smoke")]
+#[doc(hidden)]
+pub fn run_ci_smoke() -> Result<(), DesktopError> {
+    let color = Color::from_hex(0x123456);
+    let app =
+        UiApp::new(rih_widgets::Container::new("native-runtime-smoke").with_background(color));
+    let mut runner = DesktopRunner::new(
+        app,
+        DesktopOptions {
+            title: "RIH native runtime smoke".to_string(),
+            width: 320,
+            height: 200,
+        },
+    );
+    runner.exit_after_frame = true;
+
+    let event_loop = EventLoop::<DesktopUserEvent>::with_user_event()
+        .build()
+        .map_err(|error| DesktopError(error.to_string()))?;
+    event_loop
+        .run_app(&mut runner)
+        .map_err(|error| DesktopError(error.to_string()))?;
+
+    if let Some(error) = runner.failure {
+        return Err(DesktopError(error));
+    }
+    let framebuffer = runner
+        .framebuffer
+        .as_ref()
+        .ok_or_else(|| DesktopError("native runtime smoke did not present a frame".to_string()))?;
+    if framebuffer.pixel(framebuffer.width / 2, framebuffer.height / 2) != color.to_rgba8() {
+        return Err(DesktopError(
+            "native runtime smoke presented unexpected framebuffer pixels".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 struct DesktopUserEvent {
     resize_to: Option<(u32, u32)>,
     exit_after_frame: bool,

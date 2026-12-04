@@ -7,6 +7,14 @@ repository.workspace = true
 authors.workspace = true
 description = "Native desktop window and software presentation backend for RIH"
 
+[features]
+ci-smoke = []
+
+[[example]]
+name = "native_runtime_smoke"
+path = "examples/native_runtime_smoke.rs"
+required-features = ["ci-smoke"]
+
 [dependencies]
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 rih-core.workspace = true

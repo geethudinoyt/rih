@@ -47,7 +47,10 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
       - name: Compile native desktop backend and examples
-        run: cargo check -p rih-desktop --all-targets
+        run: cargo check -p rih-desktop --all-targets --features ci-smoke
+      - name: Create a native window, present a frame, and exit
+        timeout-minutes: 5
+        run: cargo run -p rih-desktop --example native_runtime_smoke --features ci-smoke
 
   native-desktop-smoke:
     runs-on: ubuntu-latest
