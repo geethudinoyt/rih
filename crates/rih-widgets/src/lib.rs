@@ -351,7 +351,13 @@ fn dispatch_recursive(
         })
         .collect::<Vec<_>>();
 
-    let broadcast = matches!(event, Event::PointerMove(_));
+    let broadcast = matches!(
+        event,
+        Event::PointerMove(_)
+            | Event::PointerLeave { .. }
+            | Event::FocusChanged(_)
+            | Event::Resized(_)
+    );
     let mut handled = false;
     for index in (0..child_starts.len()).rev() {
         if dispatch_recursive(
@@ -490,6 +496,88 @@ mod tests {
 
         assert!(!first_clicked.get());
         assert!(second_clicked.get());
+    }
+
+    #[test]
+    fn window_focus_loss_clears_pressed_button_state() {
+        let clicked = Signal::new(false);
+        let clicked_clone = clicked.clone();
+        let root = Container::new("root").with_child(
+            Button::new("button", "Release on focus loss").on_click(move || {
+                clicked_clone.set(true);
+            }),
+        );
+        let mut app = UiApp::new(root);
+        app.render_frame(Size::new(180.0, 60.0));
+        let pointer = PointerEvent {
+            id: 10,
+            kind: PointerKind::Mouse,
+            position: Point::new(8.0, 8.0),
+            button: Some(PointerButton::Primary),
+            modifiers: Modifiers::default(),
+        };
+
+        assert!(app.dispatch_event(&Event::PointerDown(pointer)));
+        assert!(!app.dispatch_event(&Event::FocusChanged(false)));
+        assert!(!app.dispatch_event(&Event::PointerUp(pointer)));
+        assert!(!clicked.get());
+    }
+
+    #[test]
+    fn unrelated_button_release_does_not_finish_primary_press() {
+        let clicked = Signal::new(false);
+        let clicked_clone = clicked.clone();
+        let root = Container::new("root").with_child(
+            Button::new("button", "Primary only").on_click(move || {
+                clicked_clone.set(true);
+            }),
+        );
+        let mut app = UiApp::new(root);
+        app.render_frame(Size::new(160.0, 60.0));
+        let primary_down = PointerEvent {
+            id: 2,
+            kind: PointerKind::Mouse,
+            position: Point::new(8.0, 8.0),
+            button: Some(PointerButton::Primary),
+            modifiers: Modifiers::default(),
+        };
+        let secondary_up = PointerEvent {
+            button: Some(PointerButton::Secondary),
+            ..primary_down
+        };
+        let primary_up = PointerEvent {
+            button: Some(PointerButton::Primary),
+            ..primary_down
+        };
+
+        assert!(app.dispatch_event(&Event::PointerDown(primary_down)));
+        assert!(!app.dispatch_event(&Event::PointerUp(secondary_up)));
+        assert!(!clicked.get());
+        assert!(app.dispatch_event(&Event::PointerUp(primary_up)));
+        assert!(clicked.get());
+    }
+
+    #[test]
+    fn canceled_pointer_press_does_not_activate_button() {
+        let clicked = Signal::new(false);
+        let clicked_clone = clicked.clone();
+        let root = Container::new("root").with_child(
+            Button::new("button", "Cancel me").on_click(move || clicked_clone.set(true)),
+        );
+        let mut app = UiApp::new(root);
+        app.render_frame(Size::new(160.0, 60.0));
+        let pointer = PointerEvent {
+            id: 9,
+            kind: PointerKind::Touch,
+            position: Point::new(8.0, 8.0),
+            button: Some(PointerButton::Primary),
+            modifiers: Modifiers::default(),
+        };
+
+        assert!(app.dispatch_event(&Event::PointerDown(pointer)));
+        assert!(app.dispatch_event(&Event::PointerCancel(pointer)));
+        assert!(!app.dispatch_event(&Event::PointerUp(pointer)));
+        assert!(!clicked.get());
     }
 
     #[test]

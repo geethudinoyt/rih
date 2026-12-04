@@ -1,0 +1,471 @@
+//! Native desktop window, input translation, and software presentation for RIH.
+//!
+//! The desktop backend stays in its own crate so the default core/widget crates remain free of
+//! window-system dependencies. It uses Winit for the event loop and Softbuffer to present the
+//! existing deterministic software rasterizer output.
+
+use std::error::Error;
+use std::fmt;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use rih_core::{
+    Color, Event, KeyEvent, Modifiers, Point, PointerButton, PointerEvent, PointerKind, Size,
+};
+use rih_render::{DisplayList, DrawCommand, Framebuffer, Rasterizer, Transform2D};
+use rih_widgets::UiApp;
+use softbuffer::{Context, Surface};
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{Window, WindowId};
+
+/// Initial native window configuration. Dimensions are logical (DPI-independent) pixels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopOptions {
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for DesktopOptions {
+    fn default() -> Self {
+        Self {
+            title: "RIH Application".to_string(),
+            width: 960,
+            height: 640,
+        }
+    }
+}
+
+/// Errors returned while starting or running the native desktop event loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopError(String);
+
+impl fmt::Display for DesktopError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl Error for DesktopError {}
+
+/// Starts a native window and runs `app` until the user closes it.
+///
+/// UI coordinates and input positions are logical pixels. The display list is scaled by the
+/// window's current DPI factor before the software framebuffer is presented.
+pub fn run(app: UiApp, options: DesktopOptions) -> Result<(), DesktopError> {
+    if options.width == 0 || options.height == 0 {
+        return Err(DesktopError(
+            "initial desktop window dimensions must be non-zero".to_string(),
+        ));
+    }
+
+    let event_loop = EventLoop::new().map_err(|error| DesktopError(error.to_string()))?;
+    let mut runner = DesktopRunner::new(app, options);
+    event_loop
+        .run_app(&mut runner)
+        .map_err(|error| DesktopError(error.to_string()))?;
+    match runner.failure {
+        Some(error) => Err(DesktopError(error)),
+        None => Ok(()),
+    }
+}
+
+struct DesktopRunner {
+    app: UiApp,
+    options: DesktopOptions,
+    window: Option<Arc<Window>>,
+    context: Option<Context<Arc<Window>>>,
+    surface: Option<Surface<Arc<Window>, Arc<Window>>>,
+    rasterizer: Rasterizer,
+    framebuffer: Option<Framebuffer>,
+    surface_size: Option<(u32, u32)>,
+    modifiers: ModifiersState,
+    cursor_position: Option<Point>,
+    failure: Option<String>,
+}
+
+impl DesktopRunner {
+    fn new(app: UiApp, options: DesktopOptions) -> Self {
+        Self {
+            app,
+            options,
+            window: None,
+            context: None,
+            surface: None,
+            rasterizer: Rasterizer::new(),
+            framebuffer: None,
+            surface_size: None,
+            modifiers: ModifiersState::empty(),
+            cursor_position: None,
+            failure: None,
+        }
+    }
+
+    fn initialize(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        let attributes = Window::default_attributes()
+            .with_title(self.options.title.clone())
+            .with_inner_size(LogicalSize::new(self.options.width, self.options.height));
+        let window = Arc::new(
+            event_loop
+                .create_window(attributes)
+                .map_err(|error| error.to_string())?,
+        );
+        window.set_ime_allowed(true);
+        let context = Context::new(Arc::clone(&window)).map_err(|error| error.to_string())?;
+        let surface =
+            Surface::new(&context, Arc::clone(&window)).map_err(|error| error.to_string())?;
+
+        self.window = Some(Arc::clone(&window));
+        self.context = Some(context);
+        self.surface = Some(surface);
+        window.request_redraw();
+        Ok(())
+    }
+
+    fn handle_input(&mut self, event: Event) {
+        self.app.dispatch_event(&event);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    fn present_frame(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(window) = self.window.as_ref().cloned() else {
+            return;
+        };
+        if self.surface.is_none() {
+            return;
+        }
+
+        let physical_size = window.inner_size();
+        if physical_size.width == 0 || physical_size.height == 0 {
+            return;
+        }
+        let Some(width) = NonZeroU32::new(physical_size.width) else {
+            return;
+        };
+        let Some(height) = NonZeroU32::new(physical_size.height) else {
+            return;
+        };
+        let dimensions = (physical_size.width, physical_size.height);
+        if self.surface_size != Some(dimensions) {
+            let resize_result = self
+                .surface
+                .as_mut()
+                .expect("surface was checked above")
+                .resize(width, height);
+            if let Err(error) = resize_result {
+                self.fail(
+                    event_loop,
+                    format!("failed to resize desktop surface: {error}"),
+                );
+                return;
+            }
+            self.surface_size = Some(dimensions);
+        }
+
+        let scale = finite_scale(window.scale_factor());
+        let logical_size = Size::new(
+            (physical_size.width as f64 / scale) as f32,
+            (physical_size.height as f64 / scale) as f32,
+        );
+        let frame = self.app.render_frame(logical_size);
+        let mut scaled_list = DisplayList::new();
+        scaled_list.push(DrawCommand::PushLayer {
+            opacity: 1.0,
+            transform: Transform2D::scale(scale as f32, scale as f32),
+        });
+        for command in frame.display_list.commands() {
+            scaled_list.push(command.clone());
+        }
+        scaled_list.push(DrawCommand::PopLayer);
+
+        let framebuffer = self
+            .framebuffer
+            .get_or_insert_with(|| Framebuffer::new(physical_size.width, physical_size.height));
+        if framebuffer.width != physical_size.width || framebuffer.height != physical_size.height {
+            *framebuffer = Framebuffer::new(physical_size.width, physical_size.height);
+        }
+        framebuffer.clear(Color::BLACK);
+        self.rasterizer.rasterize(&scaled_list, framebuffer);
+
+        let present_result = match self
+            .surface
+            .as_mut()
+            .expect("surface was checked above")
+            .buffer_mut()
+        {
+            Ok(mut buffer) => {
+                if buffer.len() != framebuffer.pixels.len() / 4 {
+                    Err("desktop surface and framebuffer pixel counts do not match".to_string())
+                } else {
+                    for (destination, rgba) in
+                        buffer.iter_mut().zip(framebuffer.pixels.as_chunks::<4>().0)
+                    {
+                        let [red, green, blue, _alpha] = [rgba[0], rgba[1], rgba[2], rgba[3]];
+                        *destination =
+                            (u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue);
+                    }
+                    window.pre_present_notify();
+                    buffer.present().map_err(|error| error.to_string())
+                }
+            }
+            Err(error) => Err(format!("failed to acquire desktop buffer: {error}")),
+        };
+        if let Err(error) = present_result {
+            self.fail(
+                event_loop,
+                format!("failed to present desktop frame: {error}"),
+            );
+        }
+    }
+
+    fn fail(&mut self, event_loop: &ActiveEventLoop, message: String) {
+        self.failure = Some(message);
+        event_loop.exit();
+    }
+
+    fn logical_position(&self, position: PhysicalPosition<f64>) -> Point {
+        let scale = self
+            .window
+            .as_ref()
+            .map(|window| finite_scale(window.scale_factor()))
+            .unwrap_or(1.0);
+        Point::new((position.x / scale) as f32, (position.y / scale) as f32)
+    }
+
+    fn modifiers(&self) -> Modifiers {
+        Modifiers {
+            shift: self.modifiers.shift_key(),
+            ctrl: self.modifiers.control_key(),
+            alt: self.modifiers.alt_key(),
+            meta: self.modifiers.super_key(),
+        }
+    }
+}
+
+impl ApplicationHandler for DesktopRunner {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        if let Err(error) = self.initialize(event_loop) {
+            self.fail(
+                event_loop,
+                format!("failed to initialize desktop window: {error}"),
+            );
+        }
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        let Some(window) = self.window.as_ref().cloned() else {
+            return;
+        };
+        if window.id() != window_id {
+            return;
+        }
+
+        match event {
+            WindowEvent::CloseRequested => {
+                self.handle_input(Event::CloseRequested);
+                event_loop.exit();
+            }
+            WindowEvent::Resized(_size) => {
+                if let Some(size) = logical_inner_size(&window) {
+                    self.handle_input(Event::Resized(size));
+                }
+                window.request_redraw();
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(size) = logical_inner_size(&window) {
+                    self.handle_input(Event::Resized(size));
+                }
+                window.request_redraw();
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let position = self.logical_position(position);
+                self.cursor_position = Some(position);
+                self.handle_input(Event::PointerMove(PointerEvent {
+                    id: 0,
+                    kind: PointerKind::Mouse,
+                    position,
+                    button: None,
+                    modifiers: self.modifiers(),
+                }));
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor_position = None;
+                self.handle_input(Event::PointerLeave {
+                    id: 0,
+                    kind: PointerKind::Mouse,
+                });
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let (Some(button), Some(position)) =
+                    (map_mouse_button(button), self.cursor_position)
+                {
+                    let event = PointerEvent {
+                        id: 0,
+                        kind: PointerKind::Mouse,
+                        position,
+                        button: Some(button),
+                        modifiers: self.modifiers(),
+                    };
+                    self.handle_input(match state {
+                        ElementState::Pressed => Event::PointerDown(event),
+                        ElementState::Released => Event::PointerUp(event),
+                    });
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (delta_x, delta_y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x, y),
+                    MouseScrollDelta::PixelDelta(position) => {
+                        let scale = finite_scale(window.scale_factor());
+                        ((position.x / scale) as f32, (position.y / scale) as f32)
+                    }
+                };
+                self.handle_input(Event::Scroll { delta_x, delta_y });
+            }
+            WindowEvent::Touch(touch) => {
+                let pointer = PointerEvent {
+                    id: touch.id,
+                    kind: PointerKind::Touch,
+                    position: self.logical_position(touch.location),
+                    button: Some(PointerButton::Primary),
+                    modifiers: self.modifiers(),
+                };
+                self.handle_input(match touch.phase {
+                    TouchPhase::Started => Event::PointerDown(pointer),
+                    TouchPhase::Moved => Event::PointerMove(pointer),
+                    TouchPhase::Ended => Event::PointerUp(pointer),
+                    TouchPhase::Cancelled => Event::PointerCancel(pointer),
+                });
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let key = logical_key_name(&event.logical_key);
+                let pressed = event.state == ElementState::Pressed;
+                let modifiers = self.modifiers();
+                self.handle_input(Event::Key(KeyEvent {
+                    key,
+                    pressed,
+                    repeat: event.repeat,
+                    modifiers,
+                }));
+                if pressed && !modifiers.ctrl && !modifiers.alt && !modifiers.meta {
+                    if let Key::Character(text) = &event.logical_key {
+                        self.handle_input(Event::TextInput(text.to_string()));
+                    }
+                }
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => self.handle_input(Event::TextInput(text)),
+            WindowEvent::Focused(focused) => self.handle_input(Event::FocusChanged(focused)),
+            WindowEvent::RedrawRequested => self.present_frame(event_loop),
+            _ => {}
+        }
+    }
+}
+
+fn map_mouse_button(button: MouseButton) -> Option<PointerButton> {
+    match button {
+        MouseButton::Left => Some(PointerButton::Primary),
+        MouseButton::Right => Some(PointerButton::Secondary),
+        MouseButton::Middle => Some(PointerButton::Middle),
+        MouseButton::Back | MouseButton::Forward | MouseButton::Other(_) => None,
+    }
+}
+
+fn logical_key_name(key: &Key) -> String {
+    match key {
+        Key::Character(character) => character.to_string(),
+        Key::Named(NamedKey::Enter) => "Enter".to_string(),
+        Key::Named(NamedKey::Space) => "Space".to_string(),
+        Key::Named(NamedKey::Tab) => "Tab".to_string(),
+        Key::Named(NamedKey::Escape) => "Escape".to_string(),
+        Key::Named(NamedKey::Backspace) => "Backspace".to_string(),
+        Key::Named(NamedKey::Delete) => "Delete".to_string(),
+        _ => format!("{key:?}"),
+    }
+}
+
+fn logical_inner_size(window: &Window) -> Option<Size> {
+    let physical = window.inner_size();
+    let scale = finite_scale(window.scale_factor());
+    (physical.width > 0 && physical.height > 0).then(|| {
+        Size::new(
+            (physical.width as f64 / scale) as f32,
+            (physical.height as f64 / scale) as f32,
+        )
+    })
+}
+
+fn finite_scale(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 && scale <= f32::MAX as f64 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rih_widgets::Container;
+
+    #[test]
+    fn rejects_zero_sized_windows_before_creating_an_event_loop() {
+        let result = run(
+            UiApp::new(Container::new("root")),
+            DesktopOptions {
+                width: 0,
+                ..DesktopOptions::default()
+            },
+        );
+        assert!(matches!(result, Err(DesktopError(_))));
+    }
+
+    #[test]
+    fn maps_mouse_buttons_to_core_buttons() {
+        assert_eq!(
+            map_mouse_button(MouseButton::Left),
+            Some(PointerButton::Primary)
+        );
+        assert_eq!(
+            map_mouse_button(MouseButton::Right),
+            Some(PointerButton::Secondary)
+        );
+        assert_eq!(
+            map_mouse_button(MouseButton::Middle),
+            Some(PointerButton::Middle)
+        );
+        assert_eq!(map_mouse_button(MouseButton::Other(8)), None);
+    }
+
+    #[test]
+    fn maps_common_logical_keys_for_widget_shortcuts() {
+        assert_eq!(logical_key_name(&Key::Named(NamedKey::Enter)), "Enter");
+        assert_eq!(logical_key_name(&Key::Named(NamedKey::Space)), "Space");
+        assert_eq!(logical_key_name(&Key::Named(NamedKey::Tab)), "Tab");
+        assert_eq!(logical_key_name(&Key::Character("a".into())), "a");
+    }
+
+    #[test]
+    fn invalid_dpi_factors_fall_back_safely() {
+        assert_eq!(finite_scale(0.0), 1.0);
+        assert_eq!(finite_scale(f64::NAN), 1.0);
+        assert_eq!(finite_scale(f64::MAX), 1.0);
+        assert_eq!(finite_scale(2.0), 2.0);
+    }
+}

@@ -118,13 +118,35 @@ impl Widget for Button {
                 self.pressed = true;
                 true
             }
-            Event::PointerUp(pe) if self.pressed_pointer == Some(pe.id) => {
+            Event::PointerUp(pe)
+                if pe.button == Some(rih_core::PointerButton::Primary)
+                    && self.pressed_pointer == Some(pe.id) =>
+            {
                 self.pressed_pointer = None;
                 self.pressed = self.pressed_by_keyboard;
                 if bounds.contains(pe.position) {
                     self.activate();
                 }
                 true
+            }
+            Event::PointerCancel(pe) if self.pressed_pointer == Some(pe.id) => {
+                self.pressed_pointer = None;
+                self.pressed = self.pressed_by_keyboard;
+                true
+            }
+            Event::PointerLeave {
+                kind: rih_core::PointerKind::Mouse,
+                ..
+            } => {
+                self.hovered = false;
+                false
+            }
+            Event::FocusChanged(false) => {
+                self.pressed_pointer = None;
+                self.pressed_by_keyboard = false;
+                self.pressed = false;
+                self.hovered = false;
+                false
             }
             Event::Key(key) if self.focused && is_activation_key(&key.key) => {
                 if key.repeat {

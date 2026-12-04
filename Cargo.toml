@@ -9,6 +9,7 @@ members = [
     "crates/rih-widgets",
     "crates/rih-studio",
     "crates/rih-web",
+    "crates/rih-desktop",
 ]
 
 [workspace.package]

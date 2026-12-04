@@ -26,6 +26,7 @@
 | `rih-widgets` | Initial widget tree/runtime with Container, Button, Text, and CustomCanvas |
 | `rih-studio` | Visual designer schema prototype; interactive editor is not implemented yet |
 | `rih-web` | WASM backend stub; browser surface is not implemented yet |
+| `rih-desktop` | Winit desktop event loop and Softbuffer software presentation adapter |
 
 ## Current renderer support
 
@@ -45,7 +46,11 @@ loop {
 }
 ```
 
-Not implemented yet: native OS/window surfaces, GPU acceleration, platform accessibility bridges, text editing/IME, and the interactive Studio. These are planned milestones, not current features.
+Not implemented yet: GPU acceleration, platform accessibility bridges, text editing and IME composition UI, advanced window management (menus/multiple windows), and the interactive Studio. These are planned milestones, not current features.
+
+## Native desktop preview
+
+The optional-at-the-framework-boundary `rih-desktop` crate provides a Winit window/event loop and presents RIH's software-rendered framebuffer with Softbuffer. It translates mouse, touch, wheel, keyboard, modifiers, focus, resize, and IME commit events into `rih-core::Event`; UI coordinates are DPI-independent, with the display list scaled at presentation. Try the runnable example with `cargo run -p rih-desktop --example basic`. Native windows are not opened by headless tests; CI compiles the backend and tests its event/key mapping helpers.
 
 ## Development checks
 
@@ -77,7 +82,7 @@ The local sandbox is intentionally kept light; CI is the source of truth for wor
 - [x] Thread caller-supplied shaped layouts through `Text` and the display list while preserving bitmap fallback
 - [x] Add an opt-in Cosmic Text shaper for system-font shaping and layout
 - [x] Rasterize and render positioned glyph masks; keep the deterministic bitmap font as fallback
-- [ ] Native desktop window and input backend
+- [x] Add the initial Winit/Softbuffer desktop window, software presentation, and core input adapter
 - [x] Add initial Tab/Shift-Tab focus traversal, keyboard button activation, and operable semantic Click/Focus actions
 - [ ] Expand widgets, accessibility bridges, text editing/IME, and automated visual tests
 - [ ] Interactive `rih-studio` with live preview and code/schema synchronization

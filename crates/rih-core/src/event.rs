@@ -52,7 +52,17 @@ pub enum Event {
     PointerDown(PointerEvent),
     PointerMove(PointerEvent),
     PointerUp(PointerEvent),
-    Scroll { delta_x: f32, delta_y: f32 },
+    /// A pointer press was canceled (for example, a touch gesture was interrupted).
+    PointerCancel(PointerEvent),
+    /// A pointer left the application surface without a final move event.
+    PointerLeave {
+        id: u64,
+        kind: PointerKind,
+    },
+    Scroll {
+        delta_x: f32,
+        delta_y: f32,
+    },
     Key(KeyEvent),
     TextInput(String),
     Resized(Size),
