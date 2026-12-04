@@ -19,9 +19,14 @@ fn main() {
         ("linear_gradient_tiles", make_gradient_tiles(false)),
         ("radial_gradient_tiles", make_gradient_tiles(true)),
         ("nested_rounded_clips", make_nested_clip_scene()),
-        ("soft_shadow_cards", make_shadow_scene()),
+        ("solid_card_baseline", make_shadow_scene(false)),
+        ("soft_shadow_cards", make_shadow_scene(true)),
         ("fallback_text", make_text_scene()),
-        ("backdrop_filter_panels", make_backdrop_scene()),
+        ("backdrop_background", make_backdrop_background()),
+        ("backdrop_one_panel_r4", make_backdrop_scene(4.0, 1)),
+        ("backdrop_one_panel_r14", make_backdrop_scene(14.0, 1)),
+        ("backdrop_one_panel_r32", make_backdrop_scene(32.0, 1)),
+        ("backdrop_two_panels_r14", make_backdrop_scene(14.0, 2)),
         ("mixed_dashboard", make_dashboard_scene()),
     ];
 
@@ -105,7 +110,7 @@ fn make_nested_clip_scene() -> DisplayList {
     list
 }
 
-fn make_shadow_scene() -> DisplayList {
+fn make_shadow_scene(with_shadow: bool) -> DisplayList {
     let mut list = DisplayList::new();
     for row in 0..2 {
         for column in 0..4 {
@@ -123,13 +128,17 @@ fn make_shadow_scene() -> DisplayList {
                     width: 1.0,
                     color: Color::from_hex(0x475569),
                 }),
-                shadows: vec![BoxShadow {
-                    offset_x: 1.0,
-                    offset_y: 4.0,
-                    blur_radius: 12.0,
-                    spread: 1.0,
-                    color: Color::rgba(0.0, 0.0, 0.0, 0.55),
-                }],
+                shadows: if with_shadow {
+                    vec![BoxShadow {
+                        offset_x: 1.0,
+                        offset_y: 4.0,
+                        blur_radius: 12.0,
+                        spread: 1.0,
+                        color: Color::rgba(0.0, 0.0, 0.0, 0.55),
+                    }]
+                } else {
+                    Vec::new()
+                },
                 backdrop: None,
             });
         }
@@ -153,7 +162,7 @@ fn make_text_scene() -> DisplayList {
     list
 }
 
-fn make_backdrop_scene() -> DisplayList {
+fn make_backdrop_background() -> DisplayList {
     let mut list = DisplayList::new();
     list.push(DrawCommand::FillRect {
         rect: Rect::new(0.0, 0.0, 160.0, 240.0),
@@ -171,10 +180,20 @@ fn make_backdrop_scene() -> DisplayList {
         shadows: Vec::new(),
         backdrop: None,
     });
-    for rect in [
-        Rect::new(48.0, 28.0, 96.0, 184.0),
-        Rect::new(176.0, 28.0, 96.0, 184.0),
-    ] {
+    list
+}
+
+fn make_backdrop_scene(blur_radius: f32, panel_count: usize) -> DisplayList {
+    let mut list = make_backdrop_background();
+    let panel_rects = if panel_count == 1 {
+        vec![Rect::new(112.0, 28.0, 96.0, 184.0)]
+    } else {
+        vec![
+            Rect::new(64.0, 28.0, 96.0, 184.0),
+            Rect::new(160.0, 28.0, 96.0, 184.0),
+        ]
+    };
+    for rect in panel_rects {
         list.push(DrawCommand::FillRect {
             rect,
             brush: Brush::Solid(Color::rgba(1.0, 1.0, 1.0, 0.08)),
@@ -184,7 +203,7 @@ fn make_backdrop_scene() -> DisplayList {
                 color: Color::rgba(1.0, 1.0, 1.0, 0.35),
             }),
             shadows: Vec::new(),
-            backdrop: Some(BackdropFilter { blur_radius: 14.0 }),
+            backdrop: Some(BackdropFilter { blur_radius }),
         });
     }
     list
