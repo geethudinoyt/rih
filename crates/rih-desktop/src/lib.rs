@@ -511,10 +511,59 @@ mod tests {
     use rih_core::{Rect, Size};
     use rih_layout::LayoutStyle;
     use rih_render::{DisplayList, SemanticNode, SemanticRole};
-    use rih_widgets::{Container, Widget};
+    use rih_widgets::{Container, TextField, Widget};
 
     struct ResizeProbe {
         observed_sizes: Arc<Mutex<Vec<Size>>>,
+    }
+
+    fn type_native_text(window_title: &str, text: &str) -> Result<(), String> {
+        use std::process::Command;
+        use std::time::Duration;
+
+        let mut window_id = None;
+        for _ in 0..30 {
+            let result = Command::new("xdotool")
+                .args(["search", "--name", window_title])
+                .output()
+                .map_err(|error| format!("could not run xdotool search: {error}"))?;
+            if result.status.success() {
+                window_id = String::from_utf8_lossy(&result.stdout)
+                    .lines()
+                    .next()
+                    .map(str::to_owned);
+                if window_id.is_some() {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let window_id =
+            window_id.ok_or_else(|| "xdotool could not find the RIH window".to_string())?;
+        let focus = Command::new("xdotool")
+            .args(["windowfocus", "--sync", &window_id])
+            .status()
+            .map_err(|error| format!("could not run xdotool windowfocus: {error}"))?;
+        if !focus.success() {
+            return Err("xdotool could not focus the RIH window".to_string());
+        }
+
+        // Allow the first redraw to complete before sending Tab and a printable key.
+        std::thread::sleep(Duration::from_millis(200));
+        for args in [
+            vec!["key", "--clearmodifiers", "Tab"],
+            vec!["type", "--clearmodifiers", text],
+        ] {
+            let status = Command::new("xdotool")
+                .args(args)
+                .status()
+                .map_err(|error| format!("could not run xdotool input: {error}"))?;
+            if !status.success() {
+                return Err("xdotool failed to send keyboard input".to_string());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        Ok(())
     }
 
     impl Widget for ResizeProbe {
@@ -545,7 +594,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires an X11 display; CI executes this under Xvfb"]
-    fn native_window_smoke_resizes_presents_and_exits_cleanly() {
+    fn native_window_smoke_handles_keyboard_resize_and_presents() {
         use std::time::Duration;
         use winit::platform::x11::EventLoopBuilderExtX11;
 
@@ -556,8 +605,13 @@ mod tests {
             .expect("Xvfb should provide an X11 event loop");
         let proxy = event_loop.create_proxy();
         let observed_sizes = Arc::new(Mutex::new(Vec::new()));
+        let input_value = Arc::new(Mutex::new(String::new()));
+        let input_value_for_callback = Arc::clone(&input_value);
         let root = Container::new("smoke-root")
             .with_background(Color::from_hex(0x123456))
+            .with_child(TextField::new("input", "").on_change(move |value| {
+                *input_value_for_callback.lock().unwrap() = value.to_string();
+            }))
             .with_child(ResizeProbe {
                 observed_sizes: Arc::clone(&observed_sizes),
             });
@@ -570,8 +624,10 @@ mod tests {
             },
         );
         let (finished_sender, finished_receiver) = std::sync::mpsc::channel();
+        let (input_result_sender, input_result_receiver) = std::sync::mpsc::channel();
         let exit_thread = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
+            let input_result = type_native_text("RIH native smoke test", "x");
+            let _ = input_result_sender.send(input_result);
             let _ = proxy.send_event(DesktopUserEvent {
                 resize_to: Some((480, 300)),
                 exit_after_frame: true,
@@ -596,6 +652,11 @@ mod tests {
         exit_thread
             .join()
             .expect("smoke-test exit thread should finish");
+        input_result_receiver
+            .recv()
+            .expect("keyboard driver did not report its result")
+            .expect("xdotool should deliver keyboard input to the native window");
+        assert_eq!(*input_value.lock().unwrap(), "x");
 
         assert!(
             runner.failure.is_none(),
