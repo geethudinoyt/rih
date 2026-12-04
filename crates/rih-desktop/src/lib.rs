@@ -84,6 +84,7 @@ struct DesktopRunner {
     framebuffer: Option<Framebuffer>,
     surface_size: Option<(u32, u32)>,
     modifiers: ModifiersState,
+    ime_composing: bool,
     cursor_position: Option<Point>,
     failure: Option<String>,
 }
@@ -100,6 +101,7 @@ impl DesktopRunner {
             framebuffer: None,
             surface_size: None,
             modifiers: ModifiersState::empty(),
+            ime_composing: false,
             cursor_position: None,
             failure: None,
         }
@@ -358,20 +360,41 @@ impl ApplicationHandler for DesktopRunner {
                 let key = logical_key_name(&event.logical_key);
                 let pressed = event.state == ElementState::Pressed;
                 let modifiers = self.modifiers();
+                let text = event.text.as_deref().map(str::to_owned);
                 self.handle_input(Event::Key(KeyEvent {
                     key,
                     pressed,
                     repeat: event.repeat,
                     modifiers,
                 }));
-                if pressed && !modifiers.ctrl && !modifiers.alt && !modifiers.meta {
-                    if let Key::Character(text) = &event.logical_key {
-                        self.handle_input(Event::TextInput(text.to_string()));
+                if should_forward_key_text(
+                    pressed,
+                    modifiers,
+                    self.ime_composing,
+                    text.as_deref().is_some_and(|text| !text.is_empty()),
+                ) {
+                    if let Some(text) = text {
+                        self.handle_input(Event::TextInput(text));
                     }
                 }
             }
-            WindowEvent::Ime(Ime::Commit(text)) => self.handle_input(Event::TextInput(text)),
-            WindowEvent::Focused(focused) => self.handle_input(Event::FocusChanged(focused)),
+            WindowEvent::Ime(Ime::Enabled) => self.ime_composing = false,
+            WindowEvent::Ime(Ime::Preedit(text, _)) => {
+                if !text.is_empty() {
+                    self.ime_composing = true;
+                }
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                self.ime_composing = false;
+                self.handle_input(Event::TextInput(text));
+            }
+            WindowEvent::Ime(Ime::Disabled) => self.ime_composing = false,
+            WindowEvent::Focused(focused) => {
+                if !focused {
+                    self.ime_composing = false;
+                }
+                self.handle_input(Event::FocusChanged(focused));
+            }
             WindowEvent::RedrawRequested => self.present_frame(event_loop),
             _ => {}
         }
@@ -385,6 +408,15 @@ fn map_mouse_button(button: MouseButton) -> Option<PointerButton> {
         MouseButton::Middle => Some(PointerButton::Middle),
         MouseButton::Back | MouseButton::Forward | MouseButton::Other(_) => None,
     }
+}
+
+fn should_forward_key_text(
+    pressed: bool,
+    modifiers: Modifiers,
+    ime_composing: bool,
+    has_text: bool,
+) -> bool {
+    pressed && has_text && !ime_composing && !modifiers.ctrl && !modifiers.alt && !modifiers.meta
 }
 
 fn logical_key_name(key: &Key) -> String {
@@ -463,6 +495,30 @@ mod tests {
         assert_eq!(logical_key_name(&Key::Named(NamedKey::Space)), "Space");
         assert_eq!(logical_key_name(&Key::Named(NamedKey::Tab)), "Tab");
         assert_eq!(logical_key_name(&Key::Character("a".into())), "a");
+    }
+
+    #[test]
+    fn only_forwards_unmodified_text_outside_ime_composition() {
+        let plain = Modifiers::default();
+        assert!(should_forward_key_text(true, plain, false, true));
+        assert!(!should_forward_key_text(false, plain, false, true));
+        assert!(!should_forward_key_text(true, plain, false, false));
+        assert!(!should_forward_key_text(true, plain, true, true));
+        assert!(!should_forward_key_text(
+            true,
+            Modifiers {
+                ctrl: true,
+                ..plain
+            },
+            false,
+            true,
+        ));
+        assert!(!should_forward_key_text(
+            true,
+            Modifiers { alt: true, ..plain },
+            false,
+            true,
+        ));
     }
 
     #[test]
