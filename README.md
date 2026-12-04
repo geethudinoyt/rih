@@ -4,7 +4,7 @@
 
 *Every pixel above — the gradients, soft shadows, area chart, ring gauge and the backdrop blur behind the glass card — was painted by `rih-render`'s pure-Rust software rasterizer. No GPU, no image crates, no font files. Regenerate it with `cargo run -p rih --example hero -- docs/hero.png`.*
 
-**RIH** is an early-stage, zero-dependency Rust GUI framework project aiming to support Desktop (Windows, macOS, Linux), Mobile (Android, iOS), and WebAssembly, with a visual designer (`rih-studio`) planned as part of the framework. The repository currently contains the foundational core, layout, software-rendering, and widget-runtime prototypes; it is **not yet a production GUI framework** and does not yet ship native window or GPU backends.
+**RIH** is an early-stage Rust GUI framework project aiming to support Desktop (Windows, macOS, Linux), Mobile (Android, iOS), and WebAssembly, with a visual designer (`rih-studio`) planned as part of the framework. The repository contains foundational core, layout, software-rendering, widget-runtime prototypes, and an initial native desktop window backend; it is **not yet a production GUI framework**. GPU rendering, browser/mobile backends, and several platform services remain unimplemented.
 
 ## Project goals
 
