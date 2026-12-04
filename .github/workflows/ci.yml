@@ -46,4 +46,4 @@ jobs:
       - name: Install Xvfb and X11 keyboard runtime
         run: sudo apt-get update && sudo apt-get install --yes xvfb libxkbcommon-x11-0 xdotool
       - name: Test native keyboard input, resize, and presentation under Xvfb
-        run: xvfb-run -a cargo test -p rih-desktop native_window_smoke_resizes_presents_and_exits_cleanly -- --ignored --nocapture
+        run: xvfb-run -a cargo test -p rih-desktop native_window_smoke_handles_keyboard_resize_and_presents -- --ignored --nocapture

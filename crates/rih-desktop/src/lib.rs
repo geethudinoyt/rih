@@ -91,6 +91,7 @@ struct DesktopRunner {
     rasterizer: Rasterizer,
     framebuffer: Option<Framebuffer>,
     surface_size: Option<(u32, u32)>,
+    last_resize_event: Option<Size>,
     pending_resize: Option<(u32, u32)>,
     exit_after_size: Option<(u32, u32)>,
     exit_after_frame: bool,
@@ -111,6 +112,7 @@ impl DesktopRunner {
             rasterizer: Rasterizer::new(),
             framebuffer: None,
             surface_size: None,
+            last_resize_event: None,
             pending_resize: None,
             exit_after_size: None,
             exit_after_frame: false,
@@ -244,6 +246,12 @@ impl DesktopRunner {
             && self
                 .exit_after_size
                 .is_none_or(|expected_size| self.surface_size == Some(expected_size))
+            && self.exit_after_size.is_none_or(|(width, height)| {
+                self.last_resize_event.is_some_and(|size| {
+                    (size.width - width as f32).abs() < 0.1
+                        && (size.height - height as f32).abs() < 0.1
+                })
+            })
         {
             event_loop.exit();
         }
@@ -304,6 +312,12 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
             && self
                 .exit_after_size
                 .is_none_or(|expected_size| self.surface_size == Some(expected_size))
+            && self.exit_after_size.is_none_or(|(width, height)| {
+                self.last_resize_event.is_some_and(|size| {
+                    (size.width - width as f32).abs() < 0.1
+                        && (size.height - height as f32).abs() < 0.1
+                })
+            })
         {
             event_loop.exit();
         } else if let Some(window) = &self.window {
@@ -332,12 +346,14 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
             WindowEvent::Resized(_size) => {
                 if let Some(size) = logical_inner_size(&window) {
                     self.handle_input(Event::Resized(size));
+                    self.last_resize_event = Some(size);
                 }
                 window.request_redraw();
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(size) = logical_inner_size(&window) {
                     self.handle_input(Event::Resized(size));
+                    self.last_resize_event = Some(size);
                 }
                 window.request_redraw();
             }
