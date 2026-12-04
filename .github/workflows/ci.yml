@@ -66,13 +66,16 @@ jobs:
       - name: Set up headless Chrome
         id: chrome
         uses: browser-actions/setup-chrome@v1
+        with:
+          install-chromedriver: true
       - name: Install wasm-bindgen test runner
         run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - name: Run Web backend browser smoke tests
         env:
           CHROME_BIN: ${{ steps.chrome.outputs.chrome-path }}
+          CHROMEDRIVER: ${{ steps.chrome.outputs.chromedriver-path }}
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
-        run: cargo test -p rih-web --target wasm32-unknown-unknown --test browser -- --headless --chrome
+        run: cargo test -p rih-web --target wasm32-unknown-unknown --test browser
 
   native-desktop-smoke:
     runs-on: ubuntu-latest

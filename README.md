@@ -67,7 +67,7 @@ cargo check -p rih-web --target wasm32-unknown-unknown
 cargo clippy -p rih-web --target wasm32-unknown-unknown --all-targets -- -D warnings
 ```
 
-CI additionally checks the committed hero image, builds and runs native resize/presentation smokes on macOS and Windows, exercises Linux desktop input/presentation under Xvfb at static 100% and 150% scale, and is configured to run the `rih-web` wasm-bindgen browser smoke tests in headless Chrome. Browser testing requires the wasm32 target, `wasm-bindgen-test-runner`, and Chrome; the workflow installs these. The local sandbox may not have a browser, so local compilation alone is not browser-runtime evidence.
+CI additionally checks the committed hero image, builds and runs native resize/presentation smokes on macOS and Windows, exercises Linux desktop input/presentation under Xvfb at static 100% and 150% scale, and is configured to run the `rih-web` wasm-bindgen browser smoke tests in headless Chrome (runtime CI validation is pending). Browser testing requires the wasm32 target, `wasm-bindgen-test-runner`, Chrome, and ChromeDriver; the workflow installs these. The local sandbox may not have a browser, so local compilation alone is not browser-runtime evidence.
 
 ## Roadmap
 
