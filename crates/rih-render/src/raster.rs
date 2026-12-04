@@ -7,12 +7,13 @@
 use rih_core::{Color, Point, Rect};
 
 use crate::{
-    BorderRadius, BoxShadow, Brush, DisplayList, DrawCommand, LinearGradient, Path, PathVerb,
-    Transform2D,
+    BackdropFilter, BorderRadius, BoxShadow, Brush, DisplayList, DrawCommand, LinearGradient, Path,
+    PathVerb, Transform2D,
 };
 
 const CURVE_FLATNESS: f32 = 0.25;
 const MAX_CURVE_DEPTH: u8 = 10;
+const MAX_BACKDROP_BLUR_RADIUS_PIXELS: usize = 128;
 const PATH_AA_SAMPLES: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
 
 /// An RGBA8 pixel buffer (`width * height * 4` bytes).
@@ -89,9 +90,10 @@ fn finite_channel(value: f32) -> u8 {
 
 /// Rasterizes all currently supported commands in `list` into `fb`.
 ///
-/// Fills, vector paths, strokes, the built-in text fallback, shadows, and layers
-/// (group opacity and affine transforms) are rendered. Backdrop blur is reserved
-/// for a later pass. Non-unit-opacity layers use full-size transparent offscreen buffers.
+/// Fills, vector paths, strokes, the built-in text fallback, shadows, backdrop
+/// filters, and layers (group opacity and affine transforms) are rendered.
+/// Backdrop blur uses a separable box-kernel approximation capped at 128 pixels;
+/// non-unit-opacity layers use full-size transparent offscreen buffers.
 pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
     if fb.width == 0 || fb.height == 0 {
         return;
@@ -112,11 +114,14 @@ pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
                 radius,
                 border,
                 shadows,
-                ..
+                backdrop,
             } => {
                 let target = active_target(&mut layers, fb);
                 for shadow in shadows {
                     draw_box_shadow(target, *rect, *radius, *shadow, transform, active_clip);
+                }
+                if let Some(filter) = backdrop {
+                    apply_backdrop_blur(target, *rect, *radius, *filter, transform, active_clip);
                 }
                 fill_rounded_rect_transformed(
                     target,
@@ -577,6 +582,224 @@ fn draw_box_shadow(
             }
         }
     }
+}
+fn apply_backdrop_blur(
+    fb: &mut Framebuffer,
+    rect: Rect,
+    radius: BorderRadius,
+    filter: BackdropFilter,
+    transform: Transform2D,
+    clip: &ClipState,
+) {
+    if !filter.blur_radius.is_finite() || filter.blur_radius <= 0.0 {
+        return;
+    }
+    let (Some(inverse), Some(scale), Some(device_bounds)) = (
+        inverse_transform(transform),
+        transform_scale(transform),
+        transform_rect_bounds(rect, transform),
+    ) else {
+        return;
+    };
+    let sigma = filter.blur_radius * 0.5 * scale;
+    if !sigma.is_finite() || sigma <= 0.0 {
+        return;
+    }
+    let max_radius = fb
+        .width
+        .max(fb.height)
+        .min(MAX_BACKDROP_BLUR_RADIUS_PIXELS as u32) as f32;
+    let blur_radius = (sigma * 1.732_050_8).ceil().min(max_radius) as usize;
+    if blur_radius == 0 {
+        return;
+    }
+
+    let outset = blur_radius as f32;
+    let input_bounds = Rect::new(
+        device_bounds.origin.x - outset,
+        device_bounds.origin.y - outset,
+        device_bounds.size.width + outset * 2.0,
+        device_bounds.size.height + outset * 2.0,
+    );
+    let frame_bounds = Rect::new(0.0, 0.0, fb.width as f32, fb.height as f32);
+    let Some((source_x0, source_y0, source_x1, source_y1)) =
+        pixel_range(fb, input_bounds, frame_bounds)
+    else {
+        return;
+    };
+    let Some((target_x0, target_y0, target_x1, target_y1)) =
+        pixel_range(fb, device_bounds, clip.bounds)
+    else {
+        return;
+    };
+
+    let width = (source_x1 - source_x0) as usize;
+    let height = (source_y1 - source_y0) as usize;
+    let Some(pixel_count) = width.checked_mul(height) else {
+        return;
+    };
+    let horizontal_radius = blur_radius.min(width.saturating_sub(1));
+    let vertical_radius = blur_radius.min(height.saturating_sub(1));
+    // Store intermediate samples as premultiplied RGBA8 to keep filter memory bounded.
+    let mut horizontal = vec![[0_u8; 4]; pixel_count];
+    let mut blurred = vec![[0_u8; 4]; pixel_count];
+    horizontal_box_blur_framebuffer(
+        fb,
+        source_x0,
+        source_y0,
+        width,
+        height,
+        horizontal_radius,
+        &mut horizontal,
+    );
+    vertical_box_blur(&horizontal, width, height, vertical_radius, &mut blurred);
+
+    let half_w = rect.size.width * 0.5;
+    let half_h = rect.size.height * 0.5;
+    let center_x = rect.origin.x + half_w;
+    let center_y = rect.origin.y + half_h;
+    let pixel_width = fb.width as usize;
+    for y in target_y0..target_y1 {
+        for x in target_x0..target_x1 {
+            let device_point = Point::new(x as f32 + 0.5, y as f32 + 0.5);
+            let local_point = transform_point(inverse, device_point);
+            let distance = rounded_rect_sdf(
+                local_point.x - center_x,
+                local_point.y - center_y,
+                half_w,
+                half_h,
+                radius,
+            ) * scale;
+            let coverage = (0.5 - distance).clamp(0.0, 1.0) * clip.coverage(device_point);
+            if coverage <= 0.0 {
+                continue;
+            }
+
+            let sample_index = (y - source_y0) as usize * width + (x - source_x0) as usize;
+            let original = fb.pixel(x, y);
+            let original_alpha = original[3] as f32 / 255.0;
+            let before = [
+                original[0] as f32 / 255.0 * original_alpha,
+                original[1] as f32 / 255.0 * original_alpha,
+                original[2] as f32 / 255.0 * original_alpha,
+                original_alpha,
+            ];
+            let after = blurred[sample_index].map(|channel| channel as f32 / 255.0);
+            let mixed = [
+                before[0] + (after[0] - before[0]) * coverage,
+                before[1] + (after[1] - before[1]) * coverage,
+                before[2] + (after[2] - before[2]) * coverage,
+                before[3] + (after[3] - before[3]) * coverage,
+            ];
+            let alpha = mixed[3].clamp(0.0, 1.0);
+            let index = ((y as usize) * pixel_width + x as usize) * 4;
+            if alpha <= f32::EPSILON {
+                fb.pixels[index..index + 4].fill(0);
+            } else {
+                fb.pixels[index] = finite_channel(mixed[0] / alpha);
+                fb.pixels[index + 1] = finite_channel(mixed[1] / alpha);
+                fb.pixels[index + 2] = finite_channel(mixed[2] / alpha);
+                fb.pixels[index + 3] = finite_channel(alpha);
+            }
+        }
+    }
+}
+
+fn horizontal_box_blur_framebuffer(
+    fb: &Framebuffer,
+    origin_x: u32,
+    origin_y: u32,
+    width: usize,
+    height: usize,
+    radius: usize,
+    output: &mut [[u8; 4]],
+) {
+    let radius = radius.min(width.saturating_sub(1));
+    let radius_signed = radius as isize;
+    let window_size = (radius * 2 + 1) as u32;
+    for y in 0..height {
+        let mut sum = [0_u32; 4];
+        for offset in -radius_signed..=radius_signed {
+            let sample_x = offset.clamp(0, width as isize - 1) as usize;
+            let pixel =
+                premultiply_rgba8(fb.pixel(origin_x + sample_x as u32, origin_y + y as u32));
+            add_rgba8(&mut sum, pixel);
+        }
+        for x in 0..width {
+            output[y * width + x] = average_rgba8(sum, window_size);
+            if x + 1 < width {
+                let leaving = (x as isize - radius_signed).clamp(0, width as isize - 1) as usize;
+                let entering = (x + radius + 1).min(width - 1);
+                let leaving_pixel =
+                    premultiply_rgba8(fb.pixel(origin_x + leaving as u32, origin_y + y as u32));
+                let entering_pixel =
+                    premultiply_rgba8(fb.pixel(origin_x + entering as u32, origin_y + y as u32));
+                subtract_rgba8(&mut sum, leaving_pixel);
+                add_rgba8(&mut sum, entering_pixel);
+            }
+        }
+    }
+}
+
+fn vertical_box_blur(
+    input: &[[u8; 4]],
+    width: usize,
+    height: usize,
+    radius: usize,
+    output: &mut [[u8; 4]],
+) {
+    let radius = radius.min(height.saturating_sub(1));
+    let radius_signed = radius as isize;
+    let window_size = (radius * 2 + 1) as u32;
+    for x in 0..width {
+        let mut sum = [0_u32; 4];
+        for offset in -radius_signed..=radius_signed {
+            let sample_y = offset.clamp(0, height as isize - 1) as usize;
+            add_rgba8(&mut sum, input[sample_y * width + x]);
+        }
+        for y in 0..height {
+            output[y * width + x] = average_rgba8(sum, window_size);
+            if y + 1 < height {
+                let leaving = (y as isize - radius_signed).clamp(0, height as isize - 1) as usize;
+                let entering = (y + radius + 1).min(height - 1);
+                subtract_rgba8(&mut sum, input[leaving * width + x]);
+                add_rgba8(&mut sum, input[entering * width + x]);
+            }
+        }
+    }
+}
+
+fn premultiply_rgba8(pixel: [u8; 4]) -> [u8; 4] {
+    let alpha = pixel[3] as f32 / 255.0;
+    [
+        (pixel[0] as f32 * alpha).round() as u8,
+        (pixel[1] as f32 * alpha).round() as u8,
+        (pixel[2] as f32 * alpha).round() as u8,
+        pixel[3],
+    ]
+}
+
+fn add_rgba8(sum: &mut [u32; 4], pixel: [u8; 4]) {
+    sum[0] += pixel[0] as u32;
+    sum[1] += pixel[1] as u32;
+    sum[2] += pixel[2] as u32;
+    sum[3] += pixel[3] as u32;
+}
+
+fn subtract_rgba8(sum: &mut [u32; 4], pixel: [u8; 4]) {
+    sum[0] -= pixel[0] as u32;
+    sum[1] -= pixel[1] as u32;
+    sum[2] -= pixel[2] as u32;
+    sum[3] -= pixel[3] as u32;
+}
+
+fn average_rgba8(sum: [u32; 4], window_size: u32) -> [u8; 4] {
+    [
+        ((sum[0] + window_size / 2) / window_size) as u8,
+        ((sum[1] + window_size / 2) / window_size) as u8,
+        ((sum[2] + window_size / 2) / window_size) as u8,
+        ((sum[3] + window_size / 2) / window_size) as u8,
+    ]
 }
 fn stroke_rounded_rect_border_transformed(
     fb: &mut Framebuffer,
@@ -1409,6 +1632,46 @@ mod tests {
 
         assert_eq!(fb.pixel(5, 5), [255, 255, 255, 255]);
         assert_eq!(fb.pixel(15, 5), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn backdrop_blur_blends_pixels_across_a_color_boundary() {
+        let mut fb = Framebuffer::new(20, 10);
+        fb.clear(Color::BLACK);
+
+        let mut background = DisplayList::new();
+        background.push(DrawCommand::FillRect {
+            rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+            brush: Brush::Solid(Color::from_hex(0xFF0000)),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        background.push(DrawCommand::FillRect {
+            rect: Rect::new(10.0, 0.0, 10.0, 10.0),
+            brush: Brush::Solid(Color::from_hex(0x0000FF)),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        rasterize(&background, &mut fb);
+
+        let mut glass = DisplayList::new();
+        glass.push(DrawCommand::FillRect {
+            rect: Rect::new(8.0, 0.0, 4.0, 10.0),
+            brush: Brush::Solid(Color::TRANSPARENT),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: Some(BackdropFilter { blur_radius: 4.0 }),
+        });
+        rasterize(&glass, &mut fb);
+
+        let blurred = fb.pixel(9, 5);
+        assert!(blurred[0] < 255, "red should blend with neighboring blue");
+        assert!(blurred[2] > 0, "blue should bleed into the blurred region");
     }
 
     #[test]
