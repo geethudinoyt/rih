@@ -24,7 +24,7 @@
 
 ## Current renderer support
 
-The software rasterizer currently draws rounded rectangles, solid/linear/radial fills, borders, clipping, vector path fills/strokes (including flattened quadratic/cubic curves and circular arcs), and a deterministic built-in 5×7 text fallback. The fallback maps lowercase Latin letters to uppercase glyphs and unsupported characters to `?`; it is intended for demos/tests, not production typography.
+The software rasterizer currently draws rounded rectangles, solid/linear/radial fills, soft box shadows, rounded borders, rectangular clipping, vector path fills/strokes (including flattened quadratic/cubic curves and circular arcs), and a deterministic built-in 5×7 text fallback. The fallback maps lowercase Latin letters to uppercase glyphs and unsupported characters to `?`; it is intended for demos/tests, not production typography.
 
 Not implemented yet: native text shaping, OS/window surfaces, GPU acceleration, shadows, backdrop blur, layer opacity/transforms, accessibility bridges, and the interactive Studio. These are planned milestones, not current features.
 
@@ -45,7 +45,7 @@ The local sandbox is intentionally kept light; CI is the source of truth for wor
 - [x] Workspace foundation and GitHub Actions CI
 - [x] Core geometry, colors, reactive signals, unified input events, and initial Flexbox tree
 - [x] Initial DisplayList, style primitives, semantic nodes, software rasterizer, and widget runtime
-- [ ] Complete renderer effects (shadows, layer opacity/transforms, blur, rounded clipping) and improve performance
+- [ ] Complete renderer effects (layer opacity/transforms, backdrop blur, rounded clipping) and improve performance
 - [ ] Production text pipeline and native desktop window/input backend
 - [ ] Expand widgets, accessibility, keyboard/focus, IME, and automated visual tests
 - [ ] Interactive `rih-studio` with live preview and code/schema synchronization

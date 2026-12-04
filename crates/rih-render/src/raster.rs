@@ -6,7 +6,9 @@
 
 use rih_core::{Color, Point, Rect};
 
-use crate::{BorderRadius, Brush, DisplayList, DrawCommand, LinearGradient, Path, PathVerb};
+use crate::{
+    BorderRadius, BoxShadow, Brush, DisplayList, DrawCommand, LinearGradient, Path, PathVerb,
+};
 
 const CURVE_FLATNESS: f32 = 0.25;
 const MAX_CURVE_DEPTH: u8 = 10;
@@ -104,11 +106,22 @@ pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
                 brush,
                 radius,
                 border,
+                shadows,
                 ..
             } => {
+                for shadow in shadows {
+                    draw_box_shadow(fb, *rect, *radius, *shadow, active_clip);
+                }
                 fill_rounded_rect(fb, *rect, brush, *radius, active_clip);
                 if let Some(border) = border {
-                    stroke_rect_border(fb, *rect, border.width, border.color, active_clip);
+                    stroke_rounded_rect_border(
+                        fb,
+                        *rect,
+                        *radius,
+                        border.width,
+                        border.color,
+                        active_clip,
+                    );
                 }
             }
             DrawCommand::FillPath { path, brush } => fill_path(fb, path, brush, active_clip),
@@ -191,7 +204,86 @@ fn fill_rounded_rect(
     }
 }
 
-fn stroke_rect_border(fb: &mut Framebuffer, rect: Rect, width: f32, color: Color, clip: Rect) {
+fn draw_box_shadow(
+    fb: &mut Framebuffer,
+    rect: Rect,
+    radius: BorderRadius,
+    shadow: BoxShadow,
+    clip: Rect,
+) {
+    if !shadow.offset_x.is_finite()
+        || !shadow.offset_y.is_finite()
+        || !shadow.blur_radius.is_finite()
+        || !shadow.spread.is_finite()
+        || shadow.blur_radius < 0.0
+    {
+        return;
+    }
+
+    let spread = shadow.spread;
+    let shadow_rect = Rect::new(
+        rect.origin.x + shadow.offset_x - spread,
+        rect.origin.y + shadow.offset_y - spread,
+        rect.size.width + spread * 2.0,
+        rect.size.height + spread * 2.0,
+    );
+    if shadow_rect.size.width <= 0.0 || shadow_rect.size.height <= 0.0 {
+        return;
+    }
+    let shadow_radius = BorderRadius {
+        top_left: (radius.top_left + spread).max(0.0),
+        top_right: (radius.top_right + spread).max(0.0),
+        bottom_right: (radius.bottom_right + spread).max(0.0),
+        bottom_left: (radius.bottom_left + spread).max(0.0),
+    };
+    // The public blur radius is treated as an approximate CSS-like blur diameter;
+    // three sigma contains nearly all of the Gaussian tail.
+    let sigma = shadow.blur_radius * 0.5;
+    let outset = sigma * 3.0 + 0.5;
+    let bounds = Rect::new(
+        shadow_rect.origin.x - outset,
+        shadow_rect.origin.y - outset,
+        shadow_rect.size.width + outset * 2.0,
+        shadow_rect.size.height + outset * 2.0,
+    );
+    let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip) else {
+        return;
+    };
+
+    let half_w = shadow_rect.size.width * 0.5;
+    let half_h = shadow_rect.size.height * 0.5;
+    let center_x = shadow_rect.origin.x + half_w;
+    let center_y = shadow_rect.origin.y + half_h;
+    for y in y0..y1 {
+        let py = y as f32 + 0.5;
+        for x in x0..x1 {
+            let px = x as f32 + 0.5;
+            let distance =
+                rounded_rect_sdf(px - center_x, py - center_y, half_w, half_h, shadow_radius);
+            let coverage = if sigma <= f32::EPSILON {
+                (0.5 - distance).clamp(0.0, 1.0)
+            } else if distance <= 0.0 {
+                1.0
+            } else {
+                (-0.5 * (distance / sigma).powi(2)).exp()
+            };
+            if coverage > 0.0 {
+                let mut color = shadow.color;
+                color.a *= coverage;
+                fb.blend_pixel(x, y, color);
+            }
+        }
+    }
+}
+
+fn stroke_rounded_rect_border(
+    fb: &mut Framebuffer,
+    rect: Rect,
+    radius: BorderRadius,
+    width: f32,
+    color: Color,
+    clip: Rect,
+) {
     if !width.is_finite() || width <= 0.0 {
         return;
     }
@@ -199,17 +291,45 @@ fn stroke_rect_border(fb: &mut Framebuffer, rect: Rect, width: f32, color: Color
         return;
     };
 
+    let half_w = rect.size.width * 0.5;
+    let half_h = rect.size.height * 0.5;
+    let center_x = rect.origin.x + half_w;
+    let center_y = rect.origin.y + half_h;
+    let inner_half_w = half_w - width;
+    let inner_half_h = half_h - width;
+    let inner_radius = BorderRadius {
+        top_left: (radius.top_left - width).max(0.0),
+        top_right: (radius.top_right - width).max(0.0),
+        bottom_right: (radius.bottom_right - width).max(0.0),
+        bottom_left: (radius.bottom_left - width).max(0.0),
+    };
+
     for y in y0..y1 {
         let py = y as f32 + 0.5;
         for x in x0..x1 {
             let px = x as f32 + 0.5;
-            let near_left = px - rect.min_x() < width;
-            let near_right = rect.max_x() - px < width;
-            let near_top = py - rect.min_y() < width;
-            let near_bottom = rect.max_y() - py < width;
-            if near_left || near_right || near_top || near_bottom {
-                fb.blend_pixel(x, y, color);
+            let outer_distance =
+                rounded_rect_sdf(px - center_x, py - center_y, half_w, half_h, radius);
+            let outer_coverage = (0.5 - outer_distance).clamp(0.0, 1.0);
+            if outer_coverage <= 0.0 {
+                continue;
             }
+
+            let coverage = if inner_half_w <= 0.0 || inner_half_h <= 0.0 {
+                outer_coverage
+            } else {
+                let inner_distance = rounded_rect_sdf(
+                    px - center_x,
+                    py - center_y,
+                    inner_half_w,
+                    inner_half_h,
+                    inner_radius,
+                );
+                outer_coverage * (inner_distance + 0.5).clamp(0.0, 1.0)
+            };
+            let mut src = color;
+            src.a *= coverage;
+            fb.blend_pixel(x, y, src);
         }
     }
 }
@@ -988,6 +1108,59 @@ mod tests {
         });
         rasterize(&stroke, &mut fb);
         assert_eq!(fb.pixel(12, 2), Color::WHITE.to_rgba8());
+    }
+
+    #[test]
+    fn rasterizes_soft_box_shadow() {
+        let mut fb = Framebuffer::new(20, 20);
+        fb.clear(Color::BLACK);
+
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(8.0, 8.0, 4.0, 4.0),
+            brush: Brush::Solid(Color::TRANSPARENT),
+            radius: BorderRadius::all(1.0),
+            border: None,
+            shadows: vec![BoxShadow {
+                offset_x: 0.0,
+                offset_y: 0.0,
+                blur_radius: 4.0,
+                spread: 0.0,
+                color: Color::from_hex(0xFF0000),
+            }],
+            backdrop: None,
+        });
+        rasterize(&list, &mut fb);
+
+        assert!(
+            fb.pixel(7, 9)[0] > 0,
+            "shadow should extend beyond the shape"
+        );
+        assert_eq!(fb.pixel(0, 0), Color::BLACK.to_rgba8());
+    }
+
+    #[test]
+    fn rounded_border_follows_corner_radius() {
+        let mut fb = Framebuffer::new(16, 16);
+        fb.clear(Color::BLACK);
+
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(2.0, 2.0, 12.0, 12.0),
+            brush: Brush::Solid(Color::from_hex(0x0000FF)),
+            radius: BorderRadius::all(4.0),
+            border: Some(crate::Border {
+                width: 2.0,
+                color: Color::from_hex(0x00FF00),
+            }),
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        rasterize(&list, &mut fb);
+
+        assert_eq!(fb.pixel(2, 7), Color::from_hex(0x00FF00).to_rgba8());
+        assert_eq!(fb.pixel(7, 7), Color::from_hex(0x0000FF).to_rgba8());
+        assert_eq!(fb.pixel(2, 2), Color::BLACK.to_rgba8());
     }
 
     #[test]
