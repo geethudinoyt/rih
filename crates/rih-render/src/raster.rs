@@ -348,11 +348,13 @@ fn rasterize_with_regions(
                 let mut target = active_target(&mut layers, fb, scratch);
                 draw_text_layout(
                     &mut target,
-                    *origin,
-                    text,
-                    layout,
-                    *color,
-                    *fallback_font_size,
+                    ShapedTextPaint {
+                        origin: *origin,
+                        source: text,
+                        layout,
+                        color: *color,
+                        fallback_font_size: *fallback_font_size,
+                    },
                     transform,
                     active_clip,
                 );
@@ -2262,50 +2264,56 @@ fn draw_text(
 /// This consumes the provider's logical line ranges and baselines, but intentionally does not
 /// pretend the fallback bitmap font can render arbitrary backend glyph IDs. A renderer with a
 /// font backend can consume the positioned glyph runs directly from the same display-list command.
-fn draw_text_layout(
-    fb: &mut RasterTarget<'_>,
+struct ShapedTextPaint<'a> {
     origin: Point,
-    source: &str,
-    layout: &TextLayout,
+    source: &'a str,
+    layout: &'a TextLayout,
     color: Color,
     fallback_font_size: f32,
+}
+
+fn draw_text_layout(
+    fb: &mut RasterTarget<'_>,
+    paint: ShapedTextPaint<'_>,
     transform: Transform2D,
     clip: &ClipState,
 ) {
-    if layout.validate_for(source).is_err() || (layout.lines.is_empty() && !source.is_empty()) {
+    if paint.layout.validate_for(paint.source).is_err()
+        || (paint.layout.lines.is_empty() && !paint.source.is_empty())
+    {
         draw_text(
             fb,
-            origin,
-            source,
-            color,
-            fallback_font_size,
+            paint.origin,
+            paint.source,
+            paint.color,
+            paint.fallback_font_size,
             transform,
             clip,
         );
         return;
     }
 
-    for line in &layout.lines {
-        let Some(line_source) = source.get(line.source_range.clone()) else {
+    for line in &paint.layout.lines {
+        let Some(line_source) = paint.source.get(line.source_range.clone()) else {
             draw_text(
                 fb,
-                origin,
-                source,
-                color,
-                fallback_font_size,
+                paint.origin,
+                paint.source,
+                paint.color,
+                paint.fallback_font_size,
                 transform,
                 clip,
             );
             return;
         };
         let line_text = line_source.trim_end_matches(['\r', '\n']);
-        let top = origin.y + line.baseline - layout.metrics.ascent;
+        let top = paint.origin.y + line.baseline - paint.layout.metrics.ascent;
         draw_text(
             fb,
-            Point::new(origin.x, top),
+            Point::new(paint.origin.x, top),
             line_text,
-            color,
-            fallback_font_size,
+            paint.color,
+            paint.fallback_font_size,
             transform,
             clip,
         );
