@@ -3034,7 +3034,8 @@ mod tests {
     fn row_composite_matches_pixelwise_reference_for_cropped_targets() {
         let mut source = Framebuffer::new(4, 3);
         let alphas = [0, 1, 32, 64, 96, 128, 160, 192, 224, 255, 127, 31];
-        for (index, pixel) in source.pixels.chunks_exact_mut(4).enumerate() {
+        let (pixels, _) = source.pixels.as_chunks_mut::<4>();
+        for (index, pixel) in pixels.iter_mut().enumerate() {
             pixel[0] = (index * 37 + 17) as u8;
             pixel[1] = (index * 53 + 29) as u8;
             pixel[2] = (index * 71 + 43) as u8;
