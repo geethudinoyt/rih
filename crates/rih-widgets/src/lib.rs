@@ -206,7 +206,7 @@ mod tests {
         // Verify software rasterization produces non-empty pixels
         let mut fb = Framebuffer::new(200, 100);
         rasterize(&frame.display_list, &mut fb);
-        assert_eq!(fb.pixel(2, 2), Color::from_hex(0x0F172A).to_rgba8());
+        assert_eq!(fb.pixel(195, 95), Color::from_hex(0x0F172A).to_rgba8());
 
         // Verify click event hit-testing triggers the reactive Signal
         let down = Event::PointerDown(PointerEvent {
