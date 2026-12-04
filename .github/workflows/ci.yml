@@ -66,16 +66,24 @@ jobs:
       - name: Set up headless Chrome
         id: chrome
         uses: browser-actions/setup-chrome@v1
-      - name: Install matching ChromeDriver
+        with:
+          chrome-version: stable
+      - name: Install matching ChromeDriver and configure browser binary
         env:
+          CHROME_BIN: ${{ steps.chrome.outputs.chrome-path }}
           CHROME_VERSION: ${{ steps.chrome.outputs.chrome-version }}
         run: |
           curl --fail --silent --show-error --location \
             "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/linux64/chromedriver-linux64.zip" \
             --output "$RUNNER_TEMP/chromedriver.zip"
           unzip -q "$RUNNER_TEMP/chromedriver.zip" -d "$RUNNER_TEMP"
-          chmod +x "$RUNNER_TEMP/chromedriver-linux64/chromedriver"
-          echo "$RUNNER_TEMP/chromedriver-linux64" >> "$GITHUB_PATH"
+          CHROMEDRIVER="$RUNNER_TEMP/chromedriver-linux64/chromedriver"
+          chmod +x "$CHROMEDRIVER"
+          CHROME_ACTUAL="$($CHROME_BIN --product-version)"
+          DRIVER_ACTUAL="$("$CHROMEDRIVER" --version | sed -E 's/^ChromeDriver ([^ ]+).*/\1/')"
+          test "$CHROME_ACTUAL" = "$DRIVER_ACTUAL"
+          printf '{"goog:chromeOptions":{"binary":"%s"}}\n' "$CHROME_BIN" > "$RUNNER_TEMP/webdriver.json"
+          echo "WASM_BINDGEN_TEST_WEBDRIVER_JSON=$RUNNER_TEMP/webdriver.json" >> "$GITHUB_ENV"
       - name: Install wasm-bindgen test runner
         run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - name: Run Web backend browser smoke tests
