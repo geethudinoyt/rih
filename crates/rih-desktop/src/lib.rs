@@ -575,20 +575,30 @@ fn finite_scale(scale: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use rih_widgets::Container;
+
+    #[cfg(target_os = "linux")]
+    use rih_layout::LayoutStyle;
+
+    #[cfg(target_os = "linux")]
     use std::sync::{Arc, Mutex};
 
-    use super::*;
+    #[cfg(target_os = "linux")]
     use rih_core::{Rect, Size};
-    use rih_layout::LayoutStyle;
+    #[cfg(target_os = "linux")]
     use rih_render::{DisplayList, SemanticNode, SemanticRole};
-    use rih_widgets::{Container, TextField, Widget};
+    #[cfg(target_os = "linux")]
+    use rih_widgets::{TextField, Widget};
 
+    #[cfg(target_os = "linux")]
     struct ResizeProbe {
         observed_sizes: Arc<Mutex<Vec<Size>>>,
         observed_focus_loss: Arc<Mutex<bool>>,
         observed_focus_gain: Arc<Mutex<bool>>,
     }
 
+    #[cfg(target_os = "linux")]
     fn smoke_scale_factor() -> f64 {
         std::env::var("WINIT_X11_SCALE_FACTOR")
             .ok()
@@ -597,6 +607,7 @@ mod tests {
             .unwrap_or(1.0)
     }
 
+    #[cfg(target_os = "linux")]
     fn drive_native_input(window_title: &str, text: &str) -> Result<(), String> {
         use std::process::Command;
         use std::time::Duration;
@@ -702,6 +713,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     impl Widget for ResizeProbe {
         fn id(&self) -> &str {
             "resize-probe"
