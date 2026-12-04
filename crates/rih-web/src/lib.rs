@@ -1,14 +1,14 @@
 //! WebAssembly (WASM) target backend for RIH.
 //!
-//! This crate currently provides deterministic software-frame submission and pixel access. It does
-//! not yet create a browser canvas, translate DOM input, or expose browser accessibility.
+//! This crate provides deterministic software rendering and optional browser canvas upload. DOM
+//! event translation, IME, and browser accessibility integration are not yet implemented.
 
 use std::fmt;
 
 use rih_core::Color;
 use rih_render::{DisplayList, Framebuffer, FramebufferError, Rasterizer};
 
-/// A reusable software surface whose pixels can be uploaded to a browser canvas by a host layer.
+/// A reusable software surface that can upload frames to an HTML canvas on WebAssembly.
 pub struct WebSurface {
     /// Number of submitted frames. Saturates rather than wrapping.
     pub frame_count: u64,
@@ -63,7 +63,7 @@ impl WebSurface {
         self.frame_count = self.frame_count.saturating_add(1);
     }
 
-    /// Returns the last submitted framebuffer for a host to upload or inspect.
+    /// Returns the last submitted framebuffer for inspection or host upload.
     pub fn framebuffer(&self) -> &Framebuffer {
         &self.framebuffer
     }
@@ -71,6 +71,34 @@ impl WebSurface {
     /// Returns the last submitted RGBA8 bytes in row-major order.
     pub fn pixels(&self) -> &[u8] {
         &self.framebuffer.pixels
+    }
+
+    /// Uploads the current RGBA framebuffer to an HTML canvas at its intrinsic pixel size.
+    ///
+    /// The canvas is resized when needed. Browser APIs may reject allocation or upload; errors are
+    /// returned to the caller. This method is only available on `wasm32`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn present(
+        &self,
+        context: &web_sys::CanvasRenderingContext2d,
+        canvas: &web_sys::HtmlCanvasElement,
+    ) -> Result<(), wasm_bindgen::JsValue> {
+        use wasm_bindgen::Clamped;
+        use web_sys::ImageData;
+
+        if canvas.width() != self.framebuffer.width {
+            canvas.set_width(self.framebuffer.width);
+        }
+        if canvas.height() != self.framebuffer.height {
+            canvas.set_height(self.framebuffer.height);
+        }
+
+        let image = ImageData::new_with_u8_clamped_array_and_sh(
+            Clamped(self.framebuffer.pixels.as_slice()),
+            self.framebuffer.width,
+            self.framebuffer.height,
+        )?;
+        context.put_image_data(&image, 0.0, 0.0)
     }
 }
 

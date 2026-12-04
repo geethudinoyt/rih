@@ -1482,6 +1482,8 @@ version = "0.1.0"
 dependencies = [
  "rih-core",
  "rih-render",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
