@@ -347,6 +347,140 @@ fn detailed_textarea_listener_reports_deletions_and_selection_snapshots() {
 }
 
 #[wasm_bindgen_test]
+fn ime_cancellation_clears_preedit_and_commit_input_is_emitted_once() {
+    let textarea: HtmlTextAreaElement = document()
+        .create_element("textarea")
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    document().body().unwrap().append_child(&textarea).unwrap();
+
+    let events = Rc::new(RefCell::new(Vec::<Event>::new()));
+    let received = Rc::clone(&events);
+    let listeners = TextInputListeners::attach(&textarea, move |event| {
+        received.borrow_mut().push(event);
+    })
+    .unwrap();
+
+    let composition = |event_type: &str, data: &str| {
+        let init = CompositionEventInit::new();
+        init.set_bubbles(true);
+        init.set_data(data);
+        CompositionEvent::new_with_event_init_dict(event_type, &init).unwrap()
+    };
+    let provisional_input = |text: &str, is_composing: bool| {
+        let init = InputEventInit::new();
+        init.set_bubbles(true);
+        init.set_data(Some(text));
+        init.set_is_composing(is_composing);
+        InputEvent::new_with_event_init_dict("input", &init).unwrap()
+    };
+
+    // An IME cancellation ends composition without a committed input event.
+    textarea
+        .dispatch_event(&composition("compositionstart", ""))
+        .unwrap();
+    textarea
+        .dispatch_event(&composition("compositionupdate", "候補"))
+        .unwrap();
+    textarea
+        .dispatch_event(&provisional_input("候補", true))
+        .unwrap();
+    textarea
+        .dispatch_event(&composition("compositionend", ""))
+        .unwrap();
+    assert_eq!(
+        *events.borrow(),
+        [
+            Event::ImePreedit(String::new()),
+            Event::ImePreedit("候補".to_owned()),
+            Event::ImePreedit(String::new()),
+        ]
+    );
+
+    // compositionend may carry the candidate text, but only the subsequent non-composing input
+    // commits it. This prevents the adapter itself from committing the same composition twice.
+    textarea
+        .dispatch_event(&composition("compositionstart", ""))
+        .unwrap();
+    textarea
+        .dispatch_event(&composition("compositionupdate", "漢字"))
+        .unwrap();
+    textarea
+        .dispatch_event(&provisional_input("漢字", true))
+        .unwrap();
+    textarea
+        .dispatch_event(&composition("compositionend", "漢字"))
+        .unwrap();
+    assert_eq!(
+        events
+            .borrow()
+            .iter()
+            .filter(|event| matches!(event, Event::TextInput(_)))
+            .count(),
+        0
+    );
+    textarea
+        .dispatch_event(&provisional_input("漢字", false))
+        .unwrap();
+    assert_eq!(
+        events
+            .borrow()
+            .iter()
+            .filter(|event| matches!(event, Event::TextInput(text) if text == "漢字"))
+            .count(),
+        1
+    );
+
+    drop(listeners);
+    document().body().unwrap().remove_child(&textarea).unwrap();
+}
+
+#[wasm_bindgen_test]
+fn repeated_canvas_and_textarea_listener_attach_drop_cycles_do_not_leak_callbacks() {
+    let canvas = canvas();
+    let textarea: HtmlTextAreaElement = document()
+        .create_element("textarea")
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    document().body().unwrap().append_child(&textarea).unwrap();
+    let canvas_calls = Rc::new(RefCell::new(0usize));
+    let textarea_calls = Rc::new(RefCell::new(0usize));
+
+    for expected in 1..=32 {
+        let calls = Rc::clone(&canvas_calls);
+        let canvas_listeners =
+            CanvasInputListeners::attach(&canvas, (16.0, 12.0), move |_| *calls.borrow_mut() += 1)
+                .unwrap();
+        canvas
+            .dispatch_event(&KeyboardEvent::new("keyup").unwrap())
+            .unwrap();
+        assert_eq!(*canvas_calls.borrow(), expected);
+        drop(canvas_listeners);
+        canvas
+            .dispatch_event(&KeyboardEvent::new("keyup").unwrap())
+            .unwrap();
+        assert_eq!(*canvas_calls.borrow(), expected);
+
+        let calls = Rc::clone(&textarea_calls);
+        let text_listeners =
+            TextInputListeners::attach(&textarea, move |_| *calls.borrow_mut() += 1).unwrap();
+        let init = InputEventInit::new();
+        init.set_data(Some("x"));
+        let input = InputEvent::new_with_event_init_dict("input", &init).unwrap();
+        textarea.dispatch_event(&input).unwrap();
+        assert_eq!(*textarea_calls.borrow(), expected);
+        drop(text_listeners);
+        textarea.dispatch_event(&input).unwrap();
+        assert_eq!(*textarea_calls.borrow(), expected);
+    }
+
+    document().body().unwrap().remove_child(&canvas).unwrap();
+    document().body().unwrap().remove_child(&textarea).unwrap();
+}
+
+#[wasm_bindgen_test]
 fn textarea_input_listener_delivers_text_and_ime_preedit_transitions() {
     let textarea: HtmlTextAreaElement = document()
         .create_element("textarea")

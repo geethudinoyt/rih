@@ -110,7 +110,7 @@ jobs:
         id: firefox
         uses: browser-actions/setup-firefox@v1
         with:
-          firefox-version: stable
+          firefox-version: latest
       - name: Set up GeckoDriver
         uses: browser-actions/setup-geckodriver@latest
         with:
