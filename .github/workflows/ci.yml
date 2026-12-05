@@ -95,6 +95,41 @@ jobs:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
         run: cargo test -p rih-web --target wasm32-unknown-unknown --test browser
 
+  web-firefox-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust toolchain and WebAssembly target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Set up Firefox
+        id: firefox
+        uses: browser-actions/setup-firefox@v1
+        with:
+          firefox-version: stable
+      - name: Set up GeckoDriver
+        uses: browser-actions/setup-geckodriver@latest
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Configure WebDriver to use the installed Firefox
+        env:
+          FIREFOX_BIN: ${{ steps.firefox.outputs.firefox-path }}
+        run: |
+          printf '{"moz:firefoxOptions":{"binary":"%s"}}\n' "$FIREFOX_BIN" > "$RUNNER_TEMP/webdriver.json"
+          echo "WASM_BINDGEN_TEST_WEBDRIVER_JSON=$RUNNER_TEMP/webdriver.json" >> "$GITHUB_ENV"
+          echo "GECKODRIVER=$(command -v geckodriver)" >> "$GITHUB_ENV"
+          echo "WASM_BINDGEN_TEST_TIMEOUT=60" >> "$GITHUB_ENV"
+      - name: Install wasm-bindgen test runner
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - name: Compile runnable WebAssembly demo
+        run: cargo check -p rih-web --target wasm32-unknown-unknown --example web_demo
+      - name: Run Web backend browser smoke tests
+        run: cargo test -p rih-web --target wasm32-unknown-unknown --test browser
+
   native-desktop-smoke:
     runs-on: ubuntu-latest
     steps:

@@ -21,7 +21,7 @@ The current desktop adapter is not evidence of support for every desktop operati
 
 ## Program progress dashboard
 
-The bars below count **explicit verification gates**, not a percentage of Flutter parity or total product completeness. The current target is a production-capable toolkit across desktop, WebAssembly, Android/iOS, and an interactive Studio; those later platforms are not implemented yet. Desktop and earlier feature evidence is current through green CI run `47429977029` on commit `396ed99`, including the initial browser smoke job. Subsequent local Web improvements add resize observation, browser default-action options, UTF-8/UTF-16 text-selection synchronization, detailed textarea snapshots, and a runnable demo. These changes compile and pass local workspace checks, but their expanded browser assertions have not yet run in CI.
+The bars below count **explicit verification gates**, not a percentage of Flutter parity or total product completeness. The current target is a production-capable toolkit across desktop, WebAssembly, Android/iOS, and an interactive Studio; those later platforms are not implemented yet. Desktop and earlier feature evidence is current through green CI run `47429977029` on commit `396ed99`, including the initial browser smoke job. Subsequent local Web improvements add resize observation, browser default-action options, UTF-8/UTF-16 text-selection synchronization, detailed textarea snapshots, and a runnable demo. These changes compile and pass local workspace checks, but their expanded browser assertions and newly added Firefox smoke job have not yet run in CI.
 
 **Desktop alpha evidence: 4 / 8 gates**
 
