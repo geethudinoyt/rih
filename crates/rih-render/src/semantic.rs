@@ -32,6 +32,7 @@ pub enum SemanticValidationError {
     EmptyId,
     DuplicateId(String),
     InvalidBounds(String),
+    MissingAccessibleName(String),
     MultipleFocusedNodes { first: String, second: String },
 }
 
@@ -41,6 +42,9 @@ impl std::fmt::Display for SemanticValidationError {
             Self::EmptyId => formatter.write_str("semantic node IDs must not be empty"),
             Self::DuplicateId(id) => write!(formatter, "duplicate semantic node ID: {id}"),
             Self::InvalidBounds(id) => write!(formatter, "invalid bounds for semantic node: {id}"),
+            Self::MissingAccessibleName(id) => {
+                write!(formatter, "semantic control has no accessible name: {id}")
+            }
             Self::MultipleFocusedNodes { first, second } => write!(
                 formatter,
                 "semantic tree has multiple focused nodes: {first}, {second}"
@@ -109,6 +113,33 @@ impl SemanticNode {
                     });
                 }
                 focused_id = Some(node.id.as_str());
+            }
+            pending.extend(node.children.iter().rev());
+        }
+        Ok(())
+    }
+
+    /// Validates that controls and images expose a non-empty accessible name.
+    ///
+    /// This check is intentionally separate from [`Self::validate_tree`]: unnamed nodes may still
+    /// be useful to renderers or internal tools, but must not be exposed as accessible controls.
+    pub fn validate_accessible_tree(&self) -> Result<(), SemanticValidationError> {
+        self.validate_tree()?;
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            let needs_name = matches!(
+                node.role,
+                SemanticRole::Button | SemanticRole::TextInput | SemanticRole::Image
+            );
+            if needs_name
+                && !node
+                    .label
+                    .as_deref()
+                    .is_some_and(|label| !label.trim().is_empty())
+            {
+                return Err(SemanticValidationError::MissingAccessibleName(
+                    node.id.clone(),
+                ));
             }
             pending.extend(node.children.iter().rev());
         }
@@ -203,6 +234,35 @@ mod tests {
             .collect();
 
         assert_eq!(root.validate_tree(), Ok(()));
+    }
+
+    #[test]
+    fn accessible_tree_requires_names_for_controls_and_images() {
+        let mut root = SemanticNode::new("root", SemanticRole::Container, Rect::ZERO);
+        for (id, role, label) in [
+            ("submit", SemanticRole::Button, "Submit"),
+            ("query", SemanticRole::TextInput, "Search query"),
+            ("logo", SemanticRole::Image, "Company logo"),
+        ] {
+            let mut node = SemanticNode::new(id, role, Rect::new(0.0, 0.0, 10.0, 10.0));
+            node.label = Some(label.to_owned());
+            root.children.push(node);
+        }
+        assert_eq!(root.validate_accessible_tree(), Ok(()));
+    }
+
+    #[test]
+    fn accessible_tree_rejects_missing_or_blank_names() {
+        for label in [None, Some(""), Some("   ")] {
+            let mut field = SemanticNode::new("query", SemanticRole::TextInput, Rect::ZERO);
+            field.label = label.map(str::to_owned);
+            assert_eq!(
+                field.validate_accessible_tree(),
+                Err(SemanticValidationError::MissingAccessibleName(
+                    "query".to_owned()
+                ))
+            );
+        }
     }
 
     #[test]
