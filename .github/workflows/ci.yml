@@ -128,6 +128,8 @@ jobs:
       - name: Compile runnable WebAssembly demo
         run: cargo check -p rih-web --target wasm32-unknown-unknown --example web_demo
       - name: Run Web backend browser smoke tests
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
         run: cargo test -p rih-web --target wasm32-unknown-unknown --test browser
 
   native-desktop-smoke:
