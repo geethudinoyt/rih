@@ -33,10 +33,19 @@ pub enum SemanticValidationError {
     DuplicateId(String),
     InvalidBounds(String),
     ChildrenNotAllowed(String),
-    NestedInteractiveControl { ancestor: String, descendant: String },
+    NestedInteractiveControl {
+        ancestor: String,
+        descendant: String,
+    },
     MissingAccessibleName(String),
-    MissingAccessibleAction { id: String, action: SemanticAction },
-    MultipleFocusedNodes { first: String, second: String },
+    MissingAccessibleAction {
+        id: String,
+        action: SemanticAction,
+    },
+    MultipleFocusedNodes {
+        first: String,
+        second: String,
+    },
 }
 
 impl std::fmt::Display for SemanticValidationError {

@@ -612,8 +612,7 @@ fn accessibility_dom_bridge_emits_actions_preserves_controls_and_rejects_bad_nam
         .unwrap();
     assert!(button.is_same_node(Some(&still_present)));
 
-    let mut parent_button =
-        SemanticNode::new("parent", SemanticRole::Button, Rect::ZERO);
+    let mut parent_button = SemanticNode::new("parent", SemanticRole::Button, Rect::ZERO);
     parent_button.label = Some("Open search".to_owned());
     parent_button
         .actions
