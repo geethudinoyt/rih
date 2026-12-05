@@ -147,6 +147,7 @@ impl DesignDocument {
 
         let mut ids = HashSet::with_capacity(self.nodes.len());
         let mut parents = Vec::with_capacity(self.nodes.len());
+        let mut ancestry = Vec::with_capacity(self.nodes.len());
         for (node_index, record) in self.nodes.iter().enumerate() {
             if record.id.trim().is_empty() {
                 return Err(DesignCodecError::InvalidTree(
@@ -190,6 +191,18 @@ impl DesignDocument {
                     Some(parent_index_usize)
                 }
             };
+            if let Some(parent_index) = parent {
+                while ancestry.last().is_some_and(|ancestor| *ancestor != parent_index) {
+                    ancestry.pop();
+                }
+                if ancestry.last() != Some(&parent_index) {
+                    return Err(DesignCodecError::InvalidParentIndex {
+                        node_index,
+                        parent_index: parent_index as u64,
+                    });
+                }
+            }
+            ancestry.push(node_index);
             parents.push(parent);
         }
 
@@ -309,6 +322,23 @@ mod tests {
             Err(DesignCodecError::InvalidParentIndex {
                 node_index: 1,
                 parent_index: 2
+            })
+        ));
+
+        let non_preorder_parent = r#"{
+            "schema_version": 1,
+            "nodes": [
+                { "id": "root", "kind": "Column", "parent_index": null },
+                { "id": "first", "kind": "Column", "parent_index": 0 },
+                { "id": "second", "kind": "Column", "parent_index": 0 },
+                { "id": "nested-late", "kind": "Text", "parent_index": 1 }
+            ]
+        }"#;
+        assert!(matches!(
+            DesignNode::from_json(non_preorder_parent),
+            Err(DesignCodecError::InvalidParentIndex {
+                node_index: 3,
+                parent_index: 1
             })
         ));
     }

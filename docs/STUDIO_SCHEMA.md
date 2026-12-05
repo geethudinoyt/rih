@@ -23,7 +23,7 @@ This is a serialization primitive, not file I/O. Applications choose where and h
 }
 ```
 
-The flat node list is preorder. The first item is the only root and must have a null parent. Every later item has a zero-based `parent_index` that points to an earlier item. This preserves sibling order and lets the codec reject missing, forward, cyclic, or multiple-root structures without recursive JSON traversal. IDs must be non-empty and unique; kinds must be non-empty. Unknown fields are rejected for this version.
+The flat node list is preorder. The first item is the only root and must have a null parent. Every later item has a zero-based `parent_index` that points to an earlier item on the active ancestor path; a reference to an earlier node whose subtree has already closed is rejected. This preserves sibling order and lets the codec reject missing, forward, non-preorder, cyclic, or multiple-root structures without recursive JSON traversal. IDs must be non-empty and unique; kinds must be non-empty. Unknown fields are rejected for this version.
 
 The codec preserves only the current design model's `id`, `kind`, and parent/child structure. It does not yet persist component properties, layout/style values, assets, bindings, or editor metadata. Version `1` is an initial prototype, not a compatibility promise: migrations, forward/backward compatibility policy, and persisted property schemas are not implemented. Unsupported versions and malformed documents return `DesignCodecError` rather than being silently coerced.
 
