@@ -1536,6 +1536,7 @@ dependencies = [
  "js-sys",
  "rih-core",
  "rih-render",
+ "rih-widgets",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",

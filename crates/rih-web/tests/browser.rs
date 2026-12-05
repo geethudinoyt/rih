@@ -2,10 +2,11 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use rih_core::{Color, Event, Rect};
+use rih_core::{Color, Event, Rect, Size};
 use rih_render::{
     BorderRadius, Brush, DisplayList, DrawCommand, SemanticAction, SemanticNode, SemanticRole,
 };
+use rih_widgets::{Container, CustomCanvas, UiApp};
 use rih_web::{
     accessibility::AccessibilityDomBridge,
     input::{
@@ -247,6 +248,55 @@ fn accessibility_dom_bridge_names_only_intentional_container_groups() {
         .unwrap();
     assert_eq!(decorative.get_attribute("role"), None);
     assert_eq!(decorative.get_attribute("aria-label"), None);
+
+    drop(bridge);
+    document().body().unwrap().remove_child(&host).unwrap();
+}
+
+#[wasm_bindgen_test]
+fn widget_canvas_names_and_descriptions_reach_the_accessibility_dom() {
+    let host = document().create_element("div").unwrap();
+    document().body().unwrap().append_child(&host).unwrap();
+    let root = Container::new("root").with_child(
+        Container::new("analytics")
+            .with_accessible_label("Analytics")
+            .with_accessible_description("Summary of quarterly business performance.")
+            .with_child(
+                CustomCanvas::new("revenue-chart", Default::default(), |_, _| {})
+                    .with_accessible_label("Quarterly revenue chart")
+                    .with_accessible_description(
+                        "Revenue increased in each quarter, with the largest gain in Q4.",
+                    ),
+            ),
+    );
+    let mut app = UiApp::new(root);
+    let frame = app.render_frame(Size::new(320.0, 180.0));
+    let mut bridge = AccessibilityDomBridge::attach(&host, |_, _, _| {});
+    bridge.sync(&frame.semantic_root).unwrap();
+
+    let analytics = host
+        .query_selector("[data-rih-semantic-id='analytics']")
+        .unwrap()
+        .unwrap();
+    assert_eq!(analytics.get_attribute("role").as_deref(), Some("group"));
+    assert_eq!(analytics.get_attribute("aria-label").as_deref(), Some("Analytics"));
+    assert_eq!(
+        analytics.get_attribute("aria-description").as_deref(),
+        Some("Summary of quarterly business performance.")
+    );
+    let chart = host
+        .query_selector("[data-rih-semantic-id='revenue-chart']")
+        .unwrap()
+        .unwrap();
+    assert_eq!(chart.get_attribute("role").as_deref(), Some("group"));
+    assert_eq!(
+        chart.get_attribute("aria-label").as_deref(),
+        Some("Quarterly revenue chart")
+    );
+    assert_eq!(
+        chart.get_attribute("aria-description").as_deref(),
+        Some("Revenue increased in each quarter, with the largest gain in Q4.")
+    );
 
     drop(bridge);
     document().body().unwrap().remove_child(&host).unwrap();
