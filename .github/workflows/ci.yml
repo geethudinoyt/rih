@@ -86,6 +86,8 @@ jobs:
           echo "WASM_BINDGEN_TEST_WEBDRIVER_JSON=$RUNNER_TEMP/webdriver.json" >> "$GITHUB_ENV"
       - name: Install wasm-bindgen test runner
         run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - name: Compile runnable WebAssembly demo
+        run: cargo check -p rih-web --target wasm32-unknown-unknown --example web_demo
       - name: Run Web backend browser smoke tests
         env:
           CHROME_BIN: ${{ steps.chrome.outputs.chrome-path }}

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RIH WebAssembly canvas demo</title>
+  <style>
+    :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #0b1020; color: #e5e7eb; }
+    body { margin: 0; padding: 24px; }
+    main { max-width: 900px; margin: 0 auto; }
+    .rih-canvas { display: block; width: min(100%, 800px); height: 480px; background: #111827; outline: 1px solid #374151; }
+    .rih-canvas:focus-visible { outline: 2px solid #93c5fd; }
+    code { color: #bfdbfe; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>RIH WebAssembly demo</h1>
+    <p>A software-rendered canvas. Resize the page, focus the canvas, or use a pointer; browser events are logged in DevTools.</p>
+    <div id="rih-root"></div>
+  </main>
+  <script type="module">
+    import init from "./pkg/web_demo.js";
+    await init();
+  </script>
+</body>
+</html>

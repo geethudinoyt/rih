@@ -1533,9 +1533,11 @@ dependencies = [
 name = "rih-web"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
  "rih-core",
  "rih-render",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
 ]

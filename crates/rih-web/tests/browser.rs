@@ -4,7 +4,13 @@ use std::{cell::RefCell, rc::Rc};
 
 use rih_core::{Color, Event, Rect};
 use rih_render::{BorderRadius, Brush, DisplayList, DrawCommand};
-use rih_web::{input::CanvasInputListeners, input::TextInputListeners, WebSurface};
+use rih_web::{
+    input::{
+        sync_textarea_state, textarea_selection, CanvasInputListeners, CanvasInputOptions,
+        CanvasResizeObserver, TextAreaEvent, TextInputListeners, TextSelection,
+    },
+    WebSurface,
+};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::{
@@ -108,8 +114,10 @@ fn canvas_pointer_wheel_keyboard_and_listener_drop_reach_rih_events() {
     wheel_init.set_delta_x(2.0);
     wheel_init.set_delta_y(-3.0);
     wheel_init.set_delta_mode(0);
+    wheel_init.set_cancelable(true);
     let wheel = WheelEvent::new_with_event_init_dict("wheel", &wheel_init).unwrap();
     canvas.dispatch_event(&wheel).unwrap();
+    assert!(!wheel.default_prevented());
 
     let key_init = KeyboardEventInit::new();
     key_init.set_bubbles(true);
@@ -128,13 +136,201 @@ fn canvas_pointer_wheel_keyboard_and_listener_drop_reach_rih_events() {
     );
     drop(recorded);
 
+    for event_type in ["focusin", "focusout"] {
+        canvas
+            .dispatch_event(&web_sys::Event::new(event_type).unwrap())
+            .unwrap();
+    }
+    for event_type in ["pointerup", "pointercancel"] {
+        let end = PointerEvent::new_with_event_init_dict(event_type, &pointer_init).unwrap();
+        canvas.dispatch_event(&end).unwrap();
+    }
+    assert!(events.borrow().contains(&Event::FocusChanged(true)));
+    assert!(events.borrow().contains(&Event::FocusChanged(false)));
+    assert!(events
+        .borrow()
+        .iter()
+        .any(|event| matches!(event, Event::PointerUp(pointer) if pointer.id == 42)));
+    assert!(events
+        .borrow()
+        .iter()
+        .any(|event| matches!(event, Event::PointerCancel(pointer) if pointer.id == 42)));
+
     let event_count = events.borrow().len();
     drop(listeners);
     let keyup = KeyboardEvent::new("keyup").unwrap();
     canvas.dispatch_event(&keyup).unwrap();
     assert_eq!(events.borrow().len(), event_count);
 
+    let prevent_default_listener = CanvasInputListeners::attach_with_options(
+        &canvas,
+        (16.0, 12.0),
+        CanvasInputOptions {
+            prevent_default_on_wheel: true,
+        },
+        |_| {},
+    )
+    .unwrap();
+    let prevented_wheel = WheelEvent::new_with_event_init_dict("wheel", &wheel_init).unwrap();
+    canvas.dispatch_event(&prevented_wheel).unwrap();
+    assert!(prevented_wheel.default_prevented());
+    drop(prevent_default_listener);
+
     document().body().unwrap().remove_child(&canvas).unwrap();
+}
+
+#[wasm_bindgen_test]
+fn canvas_resize_observer_reports_size_dpr_and_detaches_on_drop() {
+    let canvas = canvas();
+    let measurements = Rc::new(RefCell::new(Vec::<(f64, f64, f64)>::new()));
+    let received = Rc::clone(&measurements);
+    let observer = CanvasResizeObserver::attach(&canvas, move |width, height, dpr| {
+        received.borrow_mut().push((width, height, dpr));
+    })
+    .unwrap();
+    assert_eq!(measurements.borrow().len(), 1);
+    assert_eq!(measurements.borrow()[0].0, 16.0);
+    assert_eq!(measurements.borrow()[0].1, 12.0);
+    assert!(measurements.borrow()[0].2.is_finite());
+
+    canvas.style().set_property("width", "24px").unwrap();
+    observer.refresh();
+    assert_eq!(measurements.borrow().len(), 2);
+    assert_eq!(measurements.borrow()[1].0, 24.0);
+    observer.refresh();
+    assert_eq!(measurements.borrow().len(), 2);
+
+    drop(observer);
+    let resize = web_sys::Event::new("resize").unwrap();
+    web_sys::window().unwrap().dispatch_event(&resize).unwrap();
+    assert_eq!(measurements.borrow().len(), 2);
+    document().body().unwrap().remove_child(&canvas).unwrap();
+}
+
+#[wasm_bindgen_test(async)]
+async fn canvas_resize_observer_notifies_after_css_layout_changes() {
+    let canvas = canvas();
+    let measurements = Rc::new(RefCell::new(Vec::<(f64, f64, f64)>::new()));
+    let received = Rc::clone(&measurements);
+    let observer = CanvasResizeObserver::attach(&canvas, move |width, height, dpr| {
+        received.borrow_mut().push((width, height, dpr));
+    })
+    .unwrap();
+    canvas.style().set_property("width", "31px").unwrap();
+
+    let timer = js_sys::Promise::new(&mut |resolve, _reject| {
+        web_sys::window()
+            .unwrap()
+            .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 100)
+            .unwrap();
+    });
+    wasm_bindgen_futures::JsFuture::from(timer).await.unwrap();
+
+    assert!(measurements
+        .borrow()
+        .iter()
+        .any(|measurement| measurement.0 == 31.0));
+    drop(observer);
+    document().body().unwrap().remove_child(&canvas).unwrap();
+}
+
+#[wasm_bindgen_test]
+fn textarea_sync_roundtrips_unicode_selection_and_focus() {
+    let textarea: HtmlTextAreaElement = document()
+        .create_element("textarea")
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    document().body().unwrap().append_child(&textarea).unwrap();
+
+    let value = "A🌏e\u{301}Z";
+    let selection = TextSelection {
+        anchor: 5,
+        focus: 1,
+    };
+    sync_textarea_state(&textarea, value, selection, true).unwrap();
+    assert_eq!(textarea.value(), value);
+    assert_eq!(textarea.selection_start().unwrap(), Some(1));
+    assert_eq!(textarea.selection_end().unwrap(), Some(3));
+    assert_eq!(
+        textarea.selection_direction().unwrap().as_deref(),
+        Some("backward")
+    );
+    assert_eq!(textarea_selection(&textarea).unwrap(), selection);
+    assert!(document()
+        .active_element()
+        .is_some_and(|active| active.is_same_node(Some(textarea.unchecked_ref()))));
+
+    sync_textarea_state(
+        &textarea,
+        value,
+        TextSelection {
+            anchor: value.len(),
+            focus: value.len(),
+        },
+        false,
+    )
+    .unwrap();
+    assert_eq!(textarea.selection_start().unwrap(), Some(6));
+    assert_eq!(textarea.selection_end().unwrap(), Some(6));
+    assert!(!document()
+        .active_element()
+        .is_some_and(|active| active.is_same_node(Some(textarea.unchecked_ref()))));
+
+    document().body().unwrap().remove_child(&textarea).unwrap();
+}
+
+#[wasm_bindgen_test]
+fn detailed_textarea_listener_reports_deletions_and_selection_snapshots() {
+    let textarea: HtmlTextAreaElement = document()
+        .create_element("textarea")
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    textarea.set_value("ab");
+    document().body().unwrap().append_child(&textarea).unwrap();
+
+    let events = Rc::new(RefCell::new(Vec::<TextAreaEvent>::new()));
+    let received = Rc::clone(&events);
+    let listeners = TextInputListeners::attach_detailed(&textarea, move |event| {
+        received.borrow_mut().push(event);
+    })
+    .unwrap();
+
+    textarea.set_value("a");
+    textarea.set_selection_range(1, 1).unwrap();
+    let delete_init = InputEventInit::new();
+    delete_init.set_bubbles(true);
+    delete_init.set_data(None);
+    delete_init.set_input_type("deleteContentBackward");
+    delete_init.set_is_composing(false);
+    let delete = InputEvent::new_with_event_init_dict("input", &delete_init).unwrap();
+    textarea.dispatch_event(&delete).unwrap();
+    assert!(
+        matches!(events.borrow().first(), Some(TextAreaEvent::Input(snapshot))
+        if snapshot.data.is_none()
+            && snapshot.value == "a"
+            && snapshot.selection == Some(TextSelection { anchor: 1, focus: 1 })
+            && snapshot.input_type == "deleteContentBackward")
+    );
+
+    textarea.set_value("A🌏");
+    textarea
+        .set_selection_range_with_direction(1, 3, "backward")
+        .unwrap();
+    textarea
+        .dispatch_event(&web_sys::Event::new("select").unwrap())
+        .unwrap();
+    assert_eq!(
+        events.borrow().last(),
+        Some(&TextAreaEvent::Selection(TextSelection {
+            anchor: 5,
+            focus: 1,
+        }))
+    );
+
+    drop(listeners);
+    document().body().unwrap().remove_child(&textarea).unwrap();
 }
 
 #[wasm_bindgen_test]

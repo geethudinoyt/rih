@@ -162,6 +162,63 @@ pub fn map_keyboard_event(key: String, pressed: bool, repeat: bool, modifiers: M
     })
 }
 
+/// Byte-indexed text selection with explicit anchor and focus endpoints.
+///
+/// The browser uses UTF-16 code-unit offsets, while RIH text editing uses UTF-8 byte offsets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextSelection {
+    pub anchor: usize,
+    pub focus: usize,
+}
+
+/// Browser text-control state emitted after an `input` event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextInputSnapshot {
+    /// `InputEvent.data`; `None` is normal for deletion and some replacement input types.
+    pub data: Option<String>,
+    /// Current full textarea value after the browser edit.
+    pub value: String,
+    /// Current selection/caret in UTF-8 byte offsets when the DOM offsets are valid boundaries.
+    pub selection: Option<TextSelection>,
+    /// Browser input type, such as `insertText` or `deleteContentBackward`.
+    pub input_type: String,
+    /// Whether this input event belongs to an ongoing IME composition.
+    pub is_composing: bool,
+}
+
+/// Detailed textarea notifications for applications that need deletion and selection changes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TextAreaEvent {
+    Input(TextInputSnapshot),
+    Composition(Event),
+    Selection(TextSelection),
+}
+
+/// Converts a UTF-8 byte offset on a character boundary into a DOM UTF-16 code-unit offset.
+pub fn utf8_byte_offset_to_utf16(text: &str, byte_offset: usize) -> Option<u32> {
+    if byte_offset > text.len() || !text.is_char_boundary(byte_offset) {
+        return None;
+    }
+    text[..byte_offset].encode_utf16().count().try_into().ok()
+}
+
+/// Converts a DOM UTF-16 code-unit offset into a UTF-8 byte offset.
+///
+/// Returns `None` for offsets inside a surrogate pair or beyond the string.
+pub fn utf16_offset_to_utf8_byte(text: &str, utf16_offset: u32) -> Option<usize> {
+    let mut units = 0u32;
+    for (byte_offset, character) in text.char_indices() {
+        if units == utf16_offset {
+            return Some(byte_offset);
+        }
+        units = units.checked_add(character.len_utf16() as u32)?;
+        if units > utf16_offset {
+            return None;
+        }
+    }
+    (units == utf16_offset).then_some(text.len())
+}
+
 /// Maps a committed browser input event, suppressing provisional IME updates.
 pub fn map_text_input(data: Option<String>, is_composing: bool) -> Option<Event> {
     if is_composing {
@@ -325,6 +382,89 @@ pub fn text_input_event_to_rih(event: &web_sys::InputEvent) -> Option<Event> {
     map_text_input(event.data(), event.is_composing())
 }
 
+/// Reads the textarea's current selection and converts it to UTF-8 byte offsets.
+#[cfg(target_arch = "wasm32")]
+pub fn textarea_selection(
+    textarea: &web_sys::HtmlTextAreaElement,
+) -> Result<TextSelection, wasm_bindgen::JsValue> {
+    let value = textarea.value();
+    let start = textarea.selection_start()?.unwrap_or(0);
+    let end = textarea.selection_end()?.unwrap_or(start);
+    let start = utf16_offset_to_utf8_byte(&value, start).ok_or_else(|| {
+        wasm_bindgen::JsValue::from_str("textarea selection is not on a UTF-8 boundary")
+    })?;
+    let end = utf16_offset_to_utf8_byte(&value, end).ok_or_else(|| {
+        wasm_bindgen::JsValue::from_str("textarea selection is not on a UTF-8 boundary")
+    })?;
+    let direction = textarea.selection_direction()?.unwrap_or_default();
+    Ok(if direction == "backward" {
+        TextSelection {
+            anchor: end,
+            focus: start,
+        }
+    } else {
+        TextSelection {
+            anchor: start,
+            focus: end,
+        }
+    })
+}
+
+/// Synchronizes browser text-control content, UTF-8-indexed selection, and focus state.
+///
+/// The textarea selection is updated only when it differs, avoiding needless caret resets. Focus
+/// is moved only when required; requesting blur never steals focus from another element.
+#[cfg(target_arch = "wasm32")]
+pub fn sync_textarea_state(
+    textarea: &web_sys::HtmlTextAreaElement,
+    value: &str,
+    selection: TextSelection,
+    focused: bool,
+) -> Result<(), wasm_bindgen::JsValue> {
+    use wasm_bindgen::JsCast;
+
+    let anchor = utf8_byte_offset_to_utf16(value, selection.anchor).ok_or_else(|| {
+        wasm_bindgen::JsValue::from_str("selection anchor is not a UTF-8 boundary")
+    })?;
+    let focus = utf8_byte_offset_to_utf16(value, selection.focus).ok_or_else(|| {
+        wasm_bindgen::JsValue::from_str("selection focus is not a UTF-8 boundary")
+    })?;
+    let (start, end, direction) = if anchor == focus {
+        (anchor, focus, "none")
+    } else if anchor < focus {
+        (anchor, focus, "forward")
+    } else {
+        (focus, anchor, "backward")
+    };
+
+    if textarea.value() != value {
+        textarea.set_value(value);
+    }
+
+    let document = textarea
+        .owner_document()
+        .ok_or_else(|| wasm_bindgen::JsValue::from_str("textarea has no owner document"))?;
+    let textarea_node: &web_sys::Node = textarea.unchecked_ref();
+    let is_active = document
+        .active_element()
+        .is_some_and(|active| active.is_same_node(Some(textarea_node)));
+    if focused && !is_active {
+        textarea.focus()?;
+    }
+
+    let current_start = textarea.selection_start()?.unwrap_or(0);
+    let current_end = textarea.selection_end()?.unwrap_or(current_start);
+    let current_direction = textarea.selection_direction()?.unwrap_or_default();
+    if (current_start, current_end, current_direction.as_str()) != (start, end, direction) {
+        textarea.set_selection_range_with_direction(start, end, direction)?;
+    }
+
+    if !focused && is_active {
+        textarea.blur()?;
+    }
+    Ok(())
+}
+
 /// Converts a browser composition event into the current preedit state.
 #[cfg(target_arch = "wasm32")]
 pub fn composition_event_to_rih(event: &web_sys::CompositionEvent) -> Option<Event> {
@@ -358,11 +498,22 @@ type DomListener = (
 #[cfg(target_arch = "wasm32")]
 type EventCallback = std::rc::Rc<std::cell::RefCell<Box<dyn FnMut(Event)>>>;
 
+#[cfg(target_arch = "wasm32")]
+type TextAreaCallback = std::rc::Rc<std::cell::RefCell<Box<dyn FnMut(TextAreaEvent)>>>;
+
+/// Configures browser-default handling for canvas input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CanvasInputOptions {
+    /// Calls `prevent_default` for cancelable wheel events on the canvas. Defaults to `false` so
+    /// embedding pages retain native scrolling unless they explicitly opt out.
+    pub prevent_default_on_wheel: bool,
+}
+
 /// Owns a canvas's browser event handlers and removes them when dropped.
 ///
 /// The canvas must be focusable (normally with `tabindex="0"`) to receive keyboard events. Pointer
 /// capture is acquired on down and released on up/cancel; page-level focus management remains the
-/// embedding application's responsibility.
+/// embedding application's responsibility. Wheel defaults are preserved unless configured otherwise.
 #[cfg(target_arch = "wasm32")]
 pub struct CanvasInputListeners {
     target: web_sys::EventTarget,
@@ -379,6 +530,24 @@ impl CanvasInputListeners {
     pub fn attach<F>(
         canvas: &web_sys::HtmlCanvasElement,
         logical_size: (f64, f64),
+        on_event: F,
+    ) -> Result<Self, wasm_bindgen::JsValue>
+    where
+        F: FnMut(Event) + 'static,
+    {
+        Self::attach_with_options(
+            canvas,
+            logical_size,
+            CanvasInputOptions::default(),
+            on_event,
+        )
+    }
+
+    /// Installs canvas listeners with explicit browser-default behavior.
+    pub fn attach_with_options<F>(
+        canvas: &web_sys::HtmlCanvasElement,
+        logical_size: (f64, f64),
+        options: CanvasInputOptions,
         on_event: F,
     ) -> Result<Self, wasm_bindgen::JsValue>
     where
@@ -410,6 +579,12 @@ impl CanvasInputListeners {
             let logical_size = Rc::clone(&logical_size);
             let closure =
                 Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+                    if event_name == "wheel"
+                        && options.prevent_default_on_wheel
+                        && event.cancelable()
+                    {
+                        event.prevent_default();
+                    }
                     let pointer_id = event
                         .dyn_ref::<web_sys::PointerEvent>()
                         .map(|pointer| pointer.pointer_id());
@@ -447,8 +622,14 @@ impl CanvasInputListeners {
                         }
                     }
                 });
+            let listener_options = web_sys::AddEventListenerOptions::new();
+            listener_options.set_passive(false);
             if let Err(error) = target
-                .add_event_listener_with_callback(event_name, closure.as_ref().unchecked_ref())
+                .add_event_listener_with_callback_and_add_event_listener_options(
+                    event_name,
+                    closure.as_ref().unchecked_ref(),
+                    &listener_options,
+                )
             {
                 for (registered_name, registered) in &handlers {
                     let _ = target.remove_event_listener_with_callback(
@@ -487,6 +668,117 @@ impl Drop for CanvasInputListeners {
     }
 }
 
+/// Owns resize and window-resize observers for a canvas.
+///
+/// The callback receives CSS width, CSS height, and current device-pixel ratio. A `ResizeObserver`
+/// tracks layout changes; the window `resize` event catches common DPR changes. Call [`Self::refresh`]
+/// after a `matchMedia` resolution change for browsers that do not emit a window resize on DPR
+/// changes. Repeated identical measurements are coalesced. Dropping this value disconnects both
+/// observers.
+#[cfg(target_arch = "wasm32")]
+pub struct CanvasResizeObserver {
+    observer: web_sys::ResizeObserver,
+    window: web_sys::EventTarget,
+    observer_callback:
+        wasm_bindgen::closure::Closure<dyn FnMut(js_sys::Array, web_sys::ResizeObserver)>,
+    window_callback: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
+    notify: std::rc::Rc<dyn Fn()>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl CanvasResizeObserver {
+    /// Starts observing the canvas content box and browser window dimensions.
+    pub fn attach<F>(
+        canvas: &web_sys::HtmlCanvasElement,
+        on_resize: F,
+    ) -> Result<Self, wasm_bindgen::JsValue>
+    where
+        F: FnMut(f64, f64, f64) + 'static,
+    {
+        use std::{cell::Cell, cell::RefCell, rc::Rc};
+        use wasm_bindgen::{closure::Closure, JsCast};
+
+        let window = web_sys::window()
+            .ok_or_else(|| wasm_bindgen::JsValue::from_str("window is unavailable"))?;
+        let target: web_sys::EventTarget = window.clone().unchecked_into();
+        let canvas = canvas.clone();
+        let last = Rc::new(Cell::new(None::<(f64, f64, f64)>));
+        let callback = Rc::new(RefCell::new(
+            Box::new(on_resize) as Box<dyn FnMut(f64, f64, f64)>
+        ));
+        let notify: Rc<dyn Fn()> = {
+            let canvas = canvas.clone();
+            let last = Rc::clone(&last);
+            let callback = Rc::clone(&callback);
+            Rc::new(move || {
+                let Some(window) = web_sys::window() else {
+                    return;
+                };
+                let rect = canvas.get_bounding_client_rect();
+                let metrics = (rect.width(), rect.height(), window.device_pixel_ratio());
+                if !metrics.0.is_finite()
+                    || !metrics.1.is_finite()
+                    || !metrics.2.is_finite()
+                    || metrics.0 < 0.0
+                    || metrics.1 < 0.0
+                    || metrics.2 <= 0.0
+                    || last.get() == Some(metrics)
+                {
+                    return;
+                }
+                last.set(Some(metrics));
+                (callback.borrow_mut())(metrics.0, metrics.1, metrics.2);
+            })
+        };
+
+        let observer_notify = Rc::clone(&notify);
+        let observer_callback =
+            Closure::<dyn FnMut(js_sys::Array, web_sys::ResizeObserver)>::new(move |_, _| {
+                observer_notify()
+            });
+        let observer = web_sys::ResizeObserver::new(observer_callback.as_ref().unchecked_ref())?;
+        let element: &web_sys::Element = canvas.unchecked_ref();
+        observer.observe(element);
+
+        let window_notify = Rc::clone(&notify);
+        let window_callback = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| window_notify());
+        if let Err(error) = target
+            .add_event_listener_with_callback("resize", window_callback.as_ref().unchecked_ref())
+        {
+            observer.disconnect();
+            return Err(error);
+        }
+        notify();
+
+        Ok(Self {
+            observer,
+            window: target,
+            observer_callback,
+            window_callback,
+            notify,
+        })
+    }
+
+    /// Re-reads canvas CSS dimensions and DPR, useful after a resolution media-query change.
+    pub fn refresh(&self) {
+        (self.notify)();
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for CanvasResizeObserver {
+    fn drop(&mut self) {
+        use wasm_bindgen::JsCast;
+
+        self.observer.disconnect();
+        let _ = self.window.remove_event_listener_with_callback(
+            "resize",
+            self.window_callback.as_ref().unchecked_ref(),
+        );
+        let _ = &self.observer_callback;
+    }
+}
+
 /// Owns browser text-input and IME composition listeners on a textarea.
 ///
 /// The embedding application is responsible for focusing and synchronizing the textarea's value,
@@ -500,37 +792,74 @@ pub struct TextInputListeners {
 #[cfg(target_arch = "wasm32")]
 impl TextInputListeners {
     /// Installs committed-input and composition listeners on the supplied textarea.
+    ///
+    /// This compatibility adapter emits text only when the browser provides non-empty insertion
+    /// data. Use [`Self::attach_detailed`] to observe deletions, full-value snapshots, and selection.
     pub fn attach<F>(
+        textarea: &web_sys::HtmlTextAreaElement,
+        mut on_event: F,
+    ) -> Result<Self, wasm_bindgen::JsValue>
+    where
+        F: FnMut(Event) + 'static,
+    {
+        Self::attach_detailed(textarea, move |event| match event {
+            TextAreaEvent::Input(snapshot) => {
+                if let Some(event) = map_text_input(snapshot.data, snapshot.is_composing) {
+                    on_event(event);
+                }
+            }
+            TextAreaEvent::Composition(event) => on_event(event),
+            TextAreaEvent::Selection(_) => {}
+        })
+    }
+
+    /// Installs listeners that report full textarea input snapshots and selection changes.
+    ///
+    /// Use this variant when deletions or input types with `InputEvent.data == None` must be
+    /// synchronized with the widget. The snapshot includes the post-edit value and UTF-8 selection.
+    pub fn attach_detailed<F>(
         textarea: &web_sys::HtmlTextAreaElement,
         on_event: F,
     ) -> Result<Self, wasm_bindgen::JsValue>
     where
-        F: FnMut(Event) + 'static,
+        F: FnMut(TextAreaEvent) + 'static,
     {
         use std::{cell::RefCell, rc::Rc};
         use wasm_bindgen::{closure::Closure, JsCast};
 
         let target: web_sys::EventTarget = textarea.clone().unchecked_into();
-        let on_event: EventCallback = Rc::new(RefCell::new(Box::new(on_event)));
+        let on_event: TextAreaCallback = Rc::new(RefCell::new(Box::new(on_event)));
         let event_names = [
             "input",
             "compositionstart",
             "compositionupdate",
             "compositionend",
+            "select",
         ];
         let mut handlers: Vec<DomListener> = Vec::with_capacity(event_names.len());
 
         for event_name in event_names {
             let callback = Rc::clone(&on_event);
+            let textarea = textarea.clone();
             let closure =
                 Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
                     let translated = match event_name {
-                        "input" => event
-                            .dyn_ref::<web_sys::InputEvent>()
-                            .and_then(text_input_event_to_rih),
+                        "input" => event.dyn_ref::<web_sys::InputEvent>().map(|input| {
+                            TextAreaEvent::Input(TextInputSnapshot {
+                                data: input.data(),
+                                value: textarea.value(),
+                                selection: textarea_selection(&textarea).ok(),
+                                input_type: input.input_type(),
+                                is_composing: input.is_composing(),
+                            })
+                        }),
                         "compositionstart" | "compositionupdate" | "compositionend" => event
                             .dyn_ref::<web_sys::CompositionEvent>()
-                            .and_then(composition_event_to_rih),
+                            .and_then(composition_event_to_rih)
+                            .map(TextAreaEvent::Composition),
+                        "select" => textarea_selection(&textarea)
+                            .ok()
+                            .map(TextAreaEvent::Selection),
                         _ => None,
                     };
                     if let Some(translated) = translated {
@@ -723,6 +1052,23 @@ mod tests {
             map_wheel_deltas(1.0, 1.0, 0, (100.0, 50.0), (0.0, 100.0)),
             None
         );
+    }
+
+    #[test]
+    fn converts_utf8_selection_offsets_to_and_from_dom_utf16() {
+        let text = "A🌏e\u{301}Z";
+        assert_eq!(utf8_byte_offset_to_utf16(text, 0), Some(0));
+        assert_eq!(utf8_byte_offset_to_utf16(text, 1), Some(1));
+        assert_eq!(utf8_byte_offset_to_utf16(text, 5), Some(3));
+        assert_eq!(utf8_byte_offset_to_utf16(text, text.len()), Some(6));
+        assert_eq!(utf8_byte_offset_to_utf16(text, 2), None);
+        assert_eq!(utf8_byte_offset_to_utf16(text, text.len() + 1), None);
+
+        assert_eq!(utf16_offset_to_utf8_byte(text, 0), Some(0));
+        assert_eq!(utf16_offset_to_utf8_byte(text, 3), Some(5));
+        assert_eq!(utf16_offset_to_utf8_byte(text, 6), Some(text.len()));
+        assert_eq!(utf16_offset_to_utf8_byte(text, 2), None);
+        assert_eq!(utf16_offset_to_utf8_byte(text, 7), None);
     }
 
     #[test]

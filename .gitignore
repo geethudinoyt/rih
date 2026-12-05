@@ -1,5 +1,6 @@
 # Target & build artifacts
 /target
+/docs/web-demo/pkg/
 **/*.rs.bk
 *.pdb
 

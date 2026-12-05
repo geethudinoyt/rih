@@ -54,7 +54,7 @@ The `rih-desktop` crate provides a Winit window/event loop and presents RIH's so
 
 ## WebAssembly backend
 
-`rih-web` can rasterize a display list into a reusable framebuffer, present it through Canvas 2D, and expose owned adapters for canvas pointer/wheel/keyboard/focus events and textarea text/IME events. The embedding app must provide layout and frame scheduling, observe CSS/DPR changes, forward core events, and synchronize its textarea with the active text field. This is an integration prototype, not a production browser backend. See the [WebAssembly integration guide](docs/WEB_BACKEND.md) for setup, lifecycle, and limitations.
+`rih-web` can rasterize a display list into a reusable framebuffer, present it through Canvas 2D, and expose owned adapters for canvas pointer/wheel/keyboard/focus events, resize/DPR notifications, and textarea text/IME events. It includes UTF-8/UTF-16 selection conversion and textarea focus/value/selection sync helpers. The embedding app must provide layout and frame scheduling, apply observed resize changes to the surface, forward core events, and connect textarea state to the active text field. A minimal browser demo can be built from `crates/rih-web/examples/web_demo.rs`. This is an integration prototype, not a production browser backend. See the [WebAssembly integration guide](docs/WEB_BACKEND.md) for build/run commands, lifecycle, and limitations.
 
 ## Development checks
 

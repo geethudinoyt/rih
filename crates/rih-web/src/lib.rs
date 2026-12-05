@@ -1,9 +1,10 @@
 //! WebAssembly (WASM) target backend for RIH.
 //!
 //! This crate provides a software-rendered [`WebSurface`] for Canvas 2D presentation, pure browser
-//! event conversion helpers, and wasm-only owned listeners for canvas input and textarea text/IME
-//! events. The embedding application owns layout, frame scheduling, event dispatch, resize/DPR
-//! observation, focus and textarea value/selection synchronization, and browser default actions.
+//! event conversion helpers, and wasm-only owned listeners/resize observers for canvas input and
+//! textarea text/IME events. It includes DOM/UTF-8 selection conversion helpers. The embedding
+//! application owns layout, frame scheduling, event dispatch, applying resize changes to the
+//! surface and widget-to-textarea state routing; the app chooses browser default-action policy.
 //! No browser accessibility bridge is provided. See the repository's `docs/WEB_BACKEND.md`
 //! integration guide and [`input`] for the available adapters.
 
