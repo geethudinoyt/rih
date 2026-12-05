@@ -125,27 +125,53 @@ impl AccessibilityDomBridge {
     fn sync_node(
         &mut self,
         document: &web_sys::Document,
-        node: &SemanticNode,
+        root: &SemanticNode,
     ) -> Result<Element, wasm_bindgen::JsValue> {
-        let entry = match self.nodes.remove(&node.id) {
-            Some(entry) if entry.role == node.role && entry.actions == node.actions => entry,
-            Some(entry) => {
-                drop(entry);
-                create_entry(document, node, Rc::clone(&self.callback))?
+        // Build a post-order traversal iteratively so unusually deep but valid semantic trees do
+        // not consume the Rust/Wasm call stack during DOM reconciliation.
+        let mut postorder = Vec::new();
+        let mut pending = vec![(root, false)];
+        while let Some((node, visited)) = pending.pop() {
+            if visited {
+                postorder.push(node);
+            } else {
+                pending.push((node, true));
+                pending.extend(node.children.iter().rev().map(|child| (child, false)));
             }
-            None => create_entry(document, node, Rc::clone(&self.callback))?,
-        };
-
-        update_node(&entry.element, node)?;
-        let mut children = Vec::with_capacity(node.children.len());
-        for child in &node.children {
-            children.push(self.sync_node(document, child)?);
         }
-        sync_children(&entry.element, &children)?;
 
-        let element = entry.element.clone();
-        self.nodes.insert(node.id.clone(), entry);
-        Ok(element)
+        for node in postorder {
+            let children = node
+                .children
+                .iter()
+                .map(|child| {
+                    self.nodes
+                        .get(&child.id)
+                        .map(|entry| entry.element.clone())
+                        .ok_or_else(|| {
+                            wasm_bindgen::JsValue::from_str(
+                                "semantic child was not reconciled before its parent",
+                            )
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let entry = match self.nodes.remove(&node.id) {
+                Some(entry) if entry.role == node.role && entry.actions == node.actions => entry,
+                Some(entry) => {
+                    drop(entry);
+                    create_entry(document, node, Rc::clone(&self.callback))?
+                }
+                None => create_entry(document, node, Rc::clone(&self.callback))?,
+            };
+            update_node(&entry.element, node)?;
+            sync_children(&entry.element, &children)?;
+            self.nodes.insert(node.id.clone(), entry);
+        }
+
+        self.nodes
+            .get(&root.id)
+            .map(|entry| entry.element.clone())
+            .ok_or_else(|| wasm_bindgen::JsValue::from_str("semantic root was not reconciled"))
     }
 }
 

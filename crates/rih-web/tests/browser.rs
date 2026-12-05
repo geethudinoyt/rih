@@ -116,6 +116,67 @@ fn two_button_tree(focused_id: Option<&str>) -> SemanticNode {
 }
 
 #[wasm_bindgen_test]
+fn accessibility_dom_bridge_reorders_existing_nodes_without_recreating_them() {
+    let host = document().create_element("div").unwrap();
+    document().body().unwrap().append_child(&host).unwrap();
+    let mut bridge = AccessibilityDomBridge::attach(&host, |_, _, _| {});
+    let mut tree = accessible_sample("query");
+    bridge.sync(&tree).unwrap();
+    let original_button = host
+        .query_selector("button[data-rih-semantic-id='save']")
+        .unwrap()
+        .unwrap();
+    let original_input = host
+        .query_selector("input[data-rih-semantic-id='query']")
+        .unwrap()
+        .unwrap();
+
+    tree.children.swap(0, 1);
+    bridge.sync(&tree).unwrap();
+    let root = host.first_element_child().unwrap();
+    let first = root.first_element_child().unwrap();
+    let second = first.next_element_sibling().unwrap();
+    assert_eq!(first.tag_name(), "INPUT");
+    assert_eq!(second.tag_name(), "BUTTON");
+    assert!(first.is_same_node(Some(&original_input)));
+    assert!(second.is_same_node(Some(&original_button)));
+
+    drop(bridge);
+    document().body().unwrap().remove_child(&host).unwrap();
+}
+
+#[wasm_bindgen_test]
+fn accessibility_dom_bridge_reconciles_deep_trees_iteratively() {
+    let host = document().create_element("div").unwrap();
+    document().body().unwrap().append_child(&host).unwrap();
+    let depth = 4096;
+    let mut root = SemanticNode::new("root", SemanticRole::Container, Rect::ZERO);
+    let mut current = &mut root;
+    for index in 0..depth {
+        current.children.push(SemanticNode::new(
+            format!("node-{index}"),
+            SemanticRole::Container,
+            Rect::ZERO,
+        ));
+        current = current.children.last_mut().unwrap();
+    }
+
+    let mut bridge = AccessibilityDomBridge::attach(&host, |_, _, _| {});
+    bridge.sync(&root).unwrap();
+    assert!(host
+        .query_selector(&format!("[data-rih-semantic-id='node-{}']", depth - 1))
+        .unwrap()
+        .is_some());
+    drop(bridge);
+    document().body().unwrap().remove_child(&host).unwrap();
+
+    let mut pending = vec![root];
+    while let Some(mut node) = pending.pop() {
+        pending.append(&mut node.children);
+    }
+}
+
+#[wasm_bindgen_test]
 fn accessibility_dom_bridge_names_only_intentional_container_groups() {
     let host = document().create_element("div").unwrap();
     document().body().unwrap().append_child(&host).unwrap();
