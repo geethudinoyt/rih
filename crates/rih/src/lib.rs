@@ -19,10 +19,9 @@ pub mod prelude {
     };
     pub use rih_render::{
         rasterize, BackdropFilter, Border, BorderRadius, BoxShadow, Brush, DisplayList,
-        DrawCommand, Framebuffer, FramebufferError, GradientStop, LinearGradient, Path, PathBuilder,
-        PathVerb, RadialGradient, Rasterizer, SemanticAction, SemanticNode, SemanticRole,
-        SemanticValidationError,
-        Transform2D,
+        DrawCommand, Framebuffer, FramebufferError, GradientStop, LinearGradient, Path,
+        PathBuilder, PathVerb, RadialGradient, Rasterizer, SemanticAction, SemanticNode,
+        SemanticRole, SemanticValidationError, Transform2D,
     };
     #[cfg(feature = "cosmic-text")]
     pub use rih_text::CosmicTextShaper;
