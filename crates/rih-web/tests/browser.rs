@@ -6,7 +6,6 @@ use rih_core::{Color, Event, Rect, Size};
 use rih_render::{
     BorderRadius, Brush, DisplayList, DrawCommand, SemanticAction, SemanticNode, SemanticRole,
 };
-use rih_widgets::{Container, CustomCanvas, UiApp};
 use rih_web::{
     accessibility::AccessibilityDomBridge,
     input::{
@@ -15,6 +14,7 @@ use rih_web::{
     },
     WebSurface,
 };
+use rih_widgets::{Container, CustomCanvas, UiApp};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::{
@@ -279,7 +279,10 @@ fn widget_canvas_names_and_descriptions_reach_the_accessibility_dom() {
         .unwrap()
         .unwrap();
     assert_eq!(analytics.get_attribute("role").as_deref(), Some("group"));
-    assert_eq!(analytics.get_attribute("aria-label").as_deref(), Some("Analytics"));
+    assert_eq!(
+        analytics.get_attribute("aria-label").as_deref(),
+        Some("Analytics")
+    );
     assert_eq!(
         analytics.get_attribute("aria-description").as_deref(),
         Some("Summary of quarterly business performance.")
