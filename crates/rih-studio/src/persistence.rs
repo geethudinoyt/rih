@@ -192,7 +192,10 @@ impl DesignDocument {
                 }
             };
             if let Some(parent_index) = parent {
-                while ancestry.last().is_some_and(|ancestor| *ancestor != parent_index) {
+                while ancestry
+                    .last()
+                    .is_some_and(|ancestor| *ancestor != parent_index)
+                {
                     ancestry.pop();
                 }
                 if ancestry.last() != Some(&parent_index) {
