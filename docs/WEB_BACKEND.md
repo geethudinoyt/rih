@@ -88,6 +88,19 @@ bridge.sync(&semantic_root)?;
 
 Use a dedicated mount element and keep its DOM order/bounds styled consistently with the canvas. The bridge is an initial DOM representation, not a complete accessibility guarantee: it does not yet synchronize text selection/caret or IME state with widgets, automatically position controls over canvas geometry, or hide duplicate canvas semantics. Screen-reader and keyboard-only acceptance must be performed before relying on it.
 
+### Manual browser accessibility acceptance (not yet completed)
+
+Run this checklist against the actual embedding application, not just the standalone DOM bridge test. Record browser/OS versions and results; a passing browser-smoke job does not substitute for assistive-technology acceptance.
+
+- Starting at the address bar, Tab and Shift+Tab traverse controls in the intended visual order, with a visible focus indicator and no keyboard trap.
+- Enter and Space activate each button exactly once; text inputs accept typing, deletion, selection, paste, and emoji without losing the caret after a frame update.
+- Focus moves from the canvas/widget state into the DOM mirror and back without being stolen by an unfocused semantic snapshot; removed controls disappear from both tab order and accessibility tree.
+- A screen reader announces each control's name, role, current value, and focus state; decorative/canvas-only content is not duplicated or exposed as unlabeled controls.
+- At 200% zoom and in high-contrast/forced-colors mode, controls remain visible, ordered, operable, and associated with the correct canvas content.
+- Repeat with at least NVDA + Firefox and NVDA + Chrome on Windows, and VoiceOver + Safari on macOS before making a browser support claim. Other OS/browser combinations remain unverified until run.
+
+Record failures and fix them before describing the bridge as supported; this checklist is a project acceptance aid, not a conformance certification.
+
 ## Text input and IME
 
 Use a focused `<textarea>` (it may be visually hidden if the product's interaction model permits that) with `TextInputListeners` to receive committed `TextInput` and IME `ImePreedit` events. `attach_detailed` additionally reports full post-edit value/input-type snapshots—including deletion events where `InputEvent.data` is null—and UTF-8 selection changes, including caret-only moves while the textarea is active. Keep this textarea as the browser's actual text-input target; the canvas listener does not automatically mirror key events from a separately focused textarea.

@@ -57,7 +57,7 @@ fn accessible_demo_tree() -> SemanticNode {
         SemanticRole::Button,
         Rect::new(24.0, 160.0, 200.0, 40.0),
     );
-    button.label = Some("Toggle the card accent color".to_owned());
+    button.label = Some("Change the card accent color".to_owned());
     button
         .actions
         .extend([SemanticAction::Click, SemanticAction::Focus]);
