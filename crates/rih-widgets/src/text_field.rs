@@ -53,6 +53,7 @@ pub struct TextField {
     on_change: Option<ChangeHandler>,
     text_shaper: Option<Arc<dyn TextShaper>>,
     accessible_label: Option<String>,
+    accessible_description: Option<String>,
     text_style: TextStyle,
     layout_cache: RefCell<Option<(String, Option<Arc<TextLayout>>)>>,
     undo_stack: Vec<EditSnapshot>,
@@ -92,6 +93,7 @@ impl TextField {
             on_change: None,
             text_shaper: None,
             accessible_label: None,
+            accessible_description: None,
             text_style: TextStyle {
                 font_size: FONT_SIZE,
                 wrap: TextWrap::NoWrap,
@@ -114,6 +116,12 @@ impl TextField {
     /// when the field must be discoverable independently of its current value or placeholder.
     pub fn with_accessible_label(mut self, label: impl Into<String>) -> Self {
         self.accessible_label = Some(label.into());
+        self
+    }
+
+    /// Adds help text that supplements the field's accessible name and value.
+    pub fn with_accessible_description(mut self, description: impl Into<String>) -> Self {
+        self.accessible_description = Some(description.into());
         self
     }
 
@@ -988,6 +996,7 @@ impl Widget for TextField {
         let mut node = SemanticNode::new(&self.id, SemanticRole::TextInput, bounds);
         node.value = Some(self.value.clone());
         node.label = self.accessible_label.clone();
+        node.description.clone_from(&self.accessible_description);
         node.actions.push(SemanticAction::Focus);
         node.actions.push(SemanticAction::SetValue);
         node.focused = self.focused;
@@ -1567,11 +1576,17 @@ mod tests {
             placeholder_only.semantic(Rect::new(0.0, 0.0, 240.0, 40.0), Vec::new());
         assert_eq!(placeholder_node.label, None);
 
-        let field = placeholder_only.with_accessible_label("Search field");
+        let field = placeholder_only
+            .with_accessible_label("Search field")
+            .with_accessible_description("Searches titles and document contents.");
         let node = field.semantic(Rect::new(0.0, 0.0, 240.0, 40.0), Vec::new());
         assert_eq!(node.role, SemanticRole::TextInput);
         assert_eq!(node.value.as_deref(), Some("hello"));
         assert_eq!(node.label.as_deref(), Some("Search field"));
+        assert_eq!(
+            node.description.as_deref(),
+            Some("Searches titles and document contents.")
+        );
         assert!(node.actions.contains(&SemanticAction::Focus));
         assert!(node.actions.contains(&SemanticAction::SetValue));
         node.validate_tree().unwrap();

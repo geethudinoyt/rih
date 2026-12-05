@@ -14,7 +14,7 @@ use rih_web::{
     },
     WebSurface,
 };
-use rih_widgets::{Container, CustomCanvas, UiApp};
+use rih_widgets::{Button, Container, CustomCanvas, TextField, UiApp};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::{
@@ -267,6 +267,15 @@ fn widget_canvas_names_and_descriptions_reach_the_accessibility_dom() {
                     .with_accessible_description(
                         "Revenue increased in each quarter, with the largest gain in Q4.",
                     ),
+            )
+            .with_child(
+                Button::new("export-report", "Export report")
+                    .with_accessible_description("Downloads a CSV file of the current report."),
+            )
+            .with_child(
+                TextField::new("report-period", "2026 Q4")
+                    .with_accessible_label("Reporting period")
+                    .with_accessible_description("Enter a year and quarter, for example 2026 Q4."),
             ),
     );
     let mut app = UiApp::new(root);
@@ -299,6 +308,22 @@ fn widget_canvas_names_and_descriptions_reach_the_accessibility_dom() {
     assert_eq!(
         chart.get_attribute("aria-description").as_deref(),
         Some("Revenue increased in each quarter, with the largest gain in Q4.")
+    );
+    let export = host
+        .query_selector("button[data-rih-semantic-id='export-report']")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        export.get_attribute("aria-description").as_deref(),
+        Some("Downloads a CSV file of the current report.")
+    );
+    let period = host
+        .query_selector("input[data-rih-semantic-id='report-period']")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        period.get_attribute("aria-description").as_deref(),
+        Some("Enter a year and quarter, for example 2026 Q4.")
     );
 
     drop(bridge);

@@ -697,13 +697,19 @@ mod tests {
     fn semantic_focus_and_click_actions_are_operable() {
         let activated = Signal::new(false);
         let activated_clone = activated.clone();
-        let root = Container::new("root").with_child(Button::new("action_button", "Run").on_click(
-            move || {
-                activated_clone.set(true);
-            },
-        ));
+        let root = Container::new("root").with_child(
+            Button::new("action_button", "Run")
+                .on_click(move || {
+                    activated_clone.set(true);
+                })
+                .with_accessible_description("Runs the selected action."),
+        );
         let mut app = UiApp::new(root);
-        app.render_frame(Size::new(160.0, 60.0));
+        let initial = app.render_frame(Size::new(160.0, 60.0));
+        assert_eq!(
+            initial.semantic_root.children[0].description.as_deref(),
+            Some("Runs the selected action.")
+        );
 
         assert!(app.perform_action("action_button", SemanticAction::Focus));
         let focused = app.render_frame(Size::new(160.0, 60.0));

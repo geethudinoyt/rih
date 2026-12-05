@@ -24,6 +24,7 @@ pub struct Button {
     pub hovered: bool,
     pub pressed: bool,
     pub focused: bool,
+    accessible_description: Option<String>,
     pressed_pointer: Option<u64>,
     pressed_by_keyboard: bool,
     on_click: Option<ClickHandler>,
@@ -53,6 +54,7 @@ impl Button {
             hovered: false,
             pressed: false,
             focused: false,
+            accessible_description: None,
             pressed_pointer: None,
             pressed_by_keyboard: false,
             on_click: None,
@@ -61,6 +63,12 @@ impl Button {
 
     pub fn on_click(mut self, handler: impl FnMut() + 'static) -> Self {
         self.on_click = Some(Box::new(handler));
+        self
+    }
+
+    /// Adds explanatory text that supplements the button's visible label.
+    pub fn with_accessible_description(mut self, description: impl Into<String>) -> Self {
+        self.accessible_description = Some(description.into());
         self
     }
 }
@@ -193,6 +201,7 @@ impl Widget for Button {
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
         let mut node = SemanticNode::new(&self.id, SemanticRole::Button, bounds);
         node.label = Some(self.label.clone());
+        node.description.clone_from(&self.accessible_description);
         node.actions.push(SemanticAction::Click);
         node.actions.push(SemanticAction::Focus);
         node.focused = self.focused;
