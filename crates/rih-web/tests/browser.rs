@@ -116,6 +116,56 @@ fn two_button_tree(focused_id: Option<&str>) -> SemanticNode {
 }
 
 #[wasm_bindgen_test]
+fn accessibility_dom_bridge_names_only_intentional_container_groups() {
+    let host = document().create_element("div").unwrap();
+    document().body().unwrap().append_child(&host).unwrap();
+    let mut bridge = AccessibilityDomBridge::attach(&host, |_, _, _| {});
+    let mut root = SemanticNode::new("window", SemanticRole::Window, Rect::ZERO);
+    root.label = Some("Search application".to_owned());
+    let mut group_node = SemanticNode::new("controls", SemanticRole::Container, Rect::ZERO);
+    group_node.label = Some("Search controls".to_owned());
+    root.children.push(group_node);
+    bridge.sync(&root).unwrap();
+
+    let window = host.first_element_child().unwrap();
+    assert_eq!(window.tag_name(), "SECTION");
+    assert_eq!(window.get_attribute("role").as_deref(), Some("region"));
+    assert_eq!(
+        window.get_attribute("aria-label").as_deref(),
+        Some("Search application")
+    );
+    let group = window.first_element_child().unwrap();
+    assert_eq!(group.get_attribute("role").as_deref(), Some("group"));
+    assert_eq!(
+        group.get_attribute("aria-label").as_deref(),
+        Some("Search controls")
+    );
+
+    drop(bridge);
+    document().body().unwrap().remove_child(&host).unwrap();
+}
+
+#[wasm_bindgen_test]
+fn accessibility_dom_bridge_keeps_text_in_content_without_a_control_label() {
+    let host = document().create_element("div").unwrap();
+    document().body().unwrap().append_child(&host).unwrap();
+    let mut bridge = AccessibilityDomBridge::attach(&host, |_, _, _| {});
+    let mut root = SemanticNode::new("root", SemanticRole::Container, Rect::ZERO);
+    let mut text = SemanticNode::new("welcome", SemanticRole::Text, Rect::ZERO);
+    text.label = Some("Welcome to RIH".to_owned());
+    root.children.push(text);
+    bridge.sync(&root).unwrap();
+
+    let text = host.first_element_child().unwrap().first_element_child().unwrap();
+    assert_eq!(text.text_content().as_deref(), Some("Welcome to RIH"));
+    assert_eq!(text.get_attribute("aria-label"), None);
+    assert_eq!(text.get_attribute("role"), None);
+
+    drop(bridge);
+    document().body().unwrap().remove_child(&host).unwrap();
+}
+
+#[wasm_bindgen_test]
 fn accessibility_dom_bridge_recreates_native_element_when_role_changes() {
     let host = document().create_element("div").unwrap();
     document().body().unwrap().append_child(&host).unwrap();
@@ -314,6 +364,11 @@ fn accessibility_dom_bridge_emits_actions_preserves_controls_and_rejects_bad_nam
         received.borrow_mut().push((id, action, value));
     });
     bridge.sync(&accessible_sample("a🌏")).unwrap();
+    let app_container = host
+        .query_selector("[data-rih-semantic-id='app']")
+        .unwrap()
+        .unwrap();
+    assert_eq!(app_container.get_attribute("role"), None);
 
     let initially_focused_input = host
         .query_selector("input[data-rih-semantic-id='query']")

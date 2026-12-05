@@ -31,7 +31,7 @@ type ActionCallback = Rc<RefCell<Box<dyn FnMut(String, SemanticAction, Option<St
 /// An owned DOM representation of a RIH semantic tree.
 ///
 /// Supply a dedicated mount element whose children are owned by this bridge. The bridge creates
-/// native buttons and text inputs, plus grouped/text/image elements, in semantic tree order. It
+/// native buttons and text inputs, plus structural container/text/image elements, in semantic tree order. It
 /// preserves elements across [`Self::sync`] calls when IDs and roles remain stable. It does not
 /// style or position the mount; applications should place/style the DOM representation alongside
 /// their canvas and keep the visual and semantic layouts in sync.
@@ -223,15 +223,14 @@ fn tag_for_role(role: SemanticRole) -> &'static str {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn aria_role(role: SemanticRole) -> Option<&'static str> {
+fn aria_role(role: SemanticRole, has_name: bool) -> Option<&'static str> {
     match role {
         SemanticRole::Window => Some("region"),
-        SemanticRole::Container => Some("group"),
+        SemanticRole::Container | SemanticRole::Canvas if has_name => Some("group"),
+        SemanticRole::Container | SemanticRole::Canvas | SemanticRole::Text => None,
         SemanticRole::Button => Some("button"),
-        SemanticRole::Text => None,
         SemanticRole::TextInput => Some("textbox"),
         SemanticRole::Image => Some("img"),
-        SemanticRole::Canvas => Some("group"),
     }
 }
 
@@ -256,16 +255,23 @@ fn update_node(element: &Element, node: &SemanticNode) -> Result<(), wasm_bindge
     element.set_attribute("data-rih-y", &node.bounds.origin.y.to_string())?;
     element.set_attribute("data-rih-width", &node.bounds.size.width.to_string())?;
     element.set_attribute("data-rih-height", &node.bounds.size.height.to_string())?;
-    if let Some(role) = aria_role(node.role) {
+    let has_name = node
+        .label
+        .as_deref()
+        .is_some_and(|label| !label.trim().is_empty());
+    if let Some(role) = aria_role(node.role, has_name) {
         element.set_attribute("role", role)?;
     } else {
         element.remove_attribute("role")?;
     }
-    if let Some(label) = node
-        .label
-        .as_deref()
-        .filter(|label| !label.trim().is_empty())
-    {
+    let accessibility_label = if node.role == SemanticRole::Text {
+        None
+    } else {
+        node.label
+            .as_deref()
+            .filter(|label| !label.trim().is_empty())
+    };
+    if let Some(label) = accessibility_label {
         element.set_attribute("aria-label", label)?;
     } else {
         element.remove_attribute("aria-label")?;
