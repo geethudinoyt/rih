@@ -213,7 +213,8 @@ fn accessibility_dom_bridge_keeps_text_in_content_without_a_control_label() {
     let mut bridge = AccessibilityDomBridge::attach(&host, |_, _, _| {});
     let mut root = SemanticNode::new("root", SemanticRole::Container, Rect::ZERO);
     let mut text = SemanticNode::new("welcome", SemanticRole::Text, Rect::ZERO);
-    text.label = Some("Welcome to RIH".to_owned());
+    text.label = Some(String::new());
+    text.value = Some("Welcome to RIH".to_owned());
     root.children.push(text);
     bridge.sync(&root).unwrap();
 

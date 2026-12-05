@@ -310,7 +310,12 @@ fn update_node(element: &Element, node: &SemanticNode) -> Result<(), wasm_bindge
 
     match node.role {
         SemanticRole::Text => {
-            element.set_text_content(node.label.as_deref().or(node.value.as_deref()));
+            let content = node
+                .label
+                .as_deref()
+                .filter(|label| !label.is_empty())
+                .or(node.value.as_deref());
+            element.set_text_content(content);
         }
         SemanticRole::Button if node.children.is_empty() => {
             element.set_text_content(node.label.as_deref());
