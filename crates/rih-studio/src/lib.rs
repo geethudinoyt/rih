@@ -1,9 +1,13 @@
 //! RIH Studio — Visual Form Designer schema & editor foundation.
 //!
-//! The design tree is an in-memory editable model, not yet a persisted schema or a visual editor.
+//! The design tree has an in-memory editable model and a versioned flat-JSON persistence format;
+//! an interactive visual editor and a stable cross-release schema policy are not yet implemented.
 
 use std::collections::HashSet;
 use std::fmt;
+
+pub mod persistence;
+pub use persistence::{DesignCodecError, DesignDocument, DesignNodeRecord, DESIGN_SCHEMA_VERSION};
 
 /// A node in the visual designer's editable component tree.
 #[derive(Debug, Clone, PartialEq, Eq)]

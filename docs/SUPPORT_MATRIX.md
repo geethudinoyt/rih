@@ -9,7 +9,7 @@ This matrix records **what CI currently exercises**, not a guarantee of producti
 | Windows desktop | `windows-latest`; native window resize/presentation smoke and backend/example compilation | Native keyboard, pointer, clipboard, IME, accessibility, and OS-version minimums are not accepted or published |
 | WebAssembly | `wasm32-unknown-unknown`; Canvas 2D, input, resize, textarea/IME, and semantic DOM bridge browser tests in headless Chrome and Firefox; both browser jobs passed on CI run `47564115660` | Browser/OS screen-reader and keyboard-only acceptance, accessibility layout alignment, widget text-selection/IME synchronization, and real embedding-app validation remain open |
 | Android / iOS | No native backend | Not implemented; no target support claim |
-| RIH Studio | In-memory design tree and editing operations | No persistence, interactive editor, stable schema, or release support claim |
+| RIH Studio | In-memory design tree/editing operations and versioned flat-JSON persistence | No interactive editor, preview, migration tooling, or stable cross-release schema policy |
 
 ## API and release policy status
 

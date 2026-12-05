@@ -24,7 +24,7 @@
 | `rih-layout` | Arena-backed Flexbox-style layout engine |
 | `rih-render` | Display list, style primitives, vector paths, semantic nodes, and pure-Rust software rasterizer |
 | `rih-widgets` | Initial widget tree/runtime with Container, Button, Text, editable TextField, and CustomCanvas |
-| `rih-studio` | Visual designer schema prototype; interactive editor is not implemented yet |
+| `rih-studio` | Editable design-tree prototype with versioned flat-JSON persistence ([schema notes](docs/STUDIO_SCHEMA.md)); interactive editor, preview, and stable schema policy are not implemented yet |
 | `rih-web` | WASM software-rendered canvas surface, device-pixel-ratio sizing, canvas input listeners, and textarea text/IME adapters; embedding integration and browser accessibility are incomplete |
 | `rih-desktop` | Winit desktop event loop and Softbuffer software presentation adapter |
 
