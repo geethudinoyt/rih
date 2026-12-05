@@ -91,6 +91,46 @@ fn accessible_sample(value: &str) -> SemanticNode {
     root
 }
 
+fn focus_tree(target_focusable: bool) -> SemanticNode {
+    let mut root = SemanticNode::new("root", SemanticRole::Container, Rect::ZERO);
+    let mut target = SemanticNode::new("target", SemanticRole::Container, Rect::ZERO);
+    if target_focusable {
+        target.actions.push(SemanticAction::Focus);
+    }
+    root.children.push(target);
+    root
+}
+
+#[wasm_bindgen_test]
+fn accessibility_dom_bridge_rebuilds_nodes_when_focus_capabilities_change() {
+    let host = document().create_element("div").unwrap();
+    document().body().unwrap().append_child(&host).unwrap();
+    let actions = Rc::new(RefCell::new(Vec::<SemanticAction>::new()));
+    let received = Rc::clone(&actions);
+    let mut bridge = AccessibilityDomBridge::attach(&host, move |_, action, _| {
+        received.borrow_mut().push(action);
+    });
+
+    bridge.sync(&focus_tree(true)).unwrap();
+    let original = host
+        .query_selector("[data-rih-semantic-id='target']")
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.unchecked_ref::<HtmlElement>().tab_index(), 0);
+
+    bridge.sync(&focus_tree(false)).unwrap();
+    let updated = host
+        .query_selector("[data-rih-semantic-id='target']")
+        .unwrap()
+        .unwrap();
+    assert!(!original.is_same_node(Some(&updated)));
+    assert_eq!(updated.unchecked_ref::<HtmlElement>().tab_index(), -1);
+    assert!(actions.borrow().is_empty());
+
+    drop(bridge);
+    document().body().unwrap().remove_child(&host).unwrap();
+}
+
 #[wasm_bindgen_test]
 fn accessibility_dom_bridge_emits_actions_preserves_controls_and_rejects_bad_names() {
     let host = document().create_element("div").unwrap();

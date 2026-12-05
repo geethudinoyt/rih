@@ -4,7 +4,7 @@
 
 ## Run the minimal demo
 
-The browser demo creates a canvas, paints a software-rendered card, watches layout changes, wires canvas input, and logs RIH events to the browser console. From the repository root:
+The browser demo creates a canvas, paints a software-rendered card, watches layout changes, wires canvas input, and logs RIH events to the browser console. A native DOM mirror below the canvas exposes a color-toggle button and text input; the button updates the rendered card, and input edits are logged. The controls are intentionally placed in normal document flow rather than positioned over the canvas. From the repository root:
 
 ```sh
 rustup target add wasm32-unknown-unknown
