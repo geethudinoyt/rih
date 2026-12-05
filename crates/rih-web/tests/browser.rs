@@ -185,6 +185,9 @@ fn accessibility_dom_bridge_names_only_intentional_container_groups() {
     root.label = Some("Search application".to_owned());
     let mut group_node = SemanticNode::new("controls", SemanticRole::Container, Rect::ZERO);
     group_node.label = Some("Search controls".to_owned());
+    let mut image = SemanticNode::new("logo", SemanticRole::Image, Rect::ZERO);
+    image.label = Some("RIH mark".to_owned());
+    group_node.children.push(image);
     root.children.push(group_node);
     bridge.sync(&root).unwrap();
 
@@ -200,6 +203,12 @@ fn accessibility_dom_bridge_names_only_intentional_container_groups() {
     assert_eq!(
         group.get_attribute("aria-label").as_deref(),
         Some("Search controls")
+    );
+    let image = group.first_element_child().unwrap();
+    assert_eq!(image.get_attribute("role").as_deref(), Some("img"));
+    assert_eq!(
+        image.get_attribute("aria-label").as_deref(),
+        Some("RIH mark")
     );
 
     drop(bridge);
