@@ -186,6 +186,44 @@ fn accessibility_dom_bridge_rebuilds_nodes_when_focus_capabilities_change() {
 }
 
 #[wasm_bindgen_test]
+fn accessibility_dom_bridge_reports_focus_only_for_the_element_that_received_it() {
+    let host = document().create_element("div").unwrap();
+    document().body().unwrap().append_child(&host).unwrap();
+    let actions = Rc::new(RefCell::new(Vec::<(String, SemanticAction)>::new()));
+    let received = Rc::clone(&actions);
+    let mut bridge = AccessibilityDomBridge::attach(&host, move |id, action, _| {
+        received.borrow_mut().push((id, action));
+    });
+
+    let mut root = SemanticNode::new("root", SemanticRole::Container, Rect::ZERO);
+    let mut group = SemanticNode::new("group", SemanticRole::Container, Rect::ZERO);
+    group.actions.push(SemanticAction::Focus);
+    let mut button = SemanticNode::new("child", SemanticRole::Button, Rect::ZERO);
+    button.label = Some("Child action".to_owned());
+    button
+        .actions
+        .extend([SemanticAction::Click, SemanticAction::Focus]);
+    group.children.push(button);
+    root.children.push(group);
+    bridge.sync(&root).unwrap();
+
+    let child: HtmlElement = host
+        .query_selector("button[data-rih-semantic-id='child']")
+        .unwrap()
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    child.focus().unwrap();
+    assert_eq!(
+        *actions.borrow(),
+        [("child".to_owned(), SemanticAction::Focus)]
+    );
+
+    drop(bridge);
+    document().body().unwrap().remove_child(&host).unwrap();
+}
+
+#[wasm_bindgen_test]
 fn accessibility_dom_bridge_does_not_steal_focus_for_unfocused_snapshots() {
     let host = document().create_element("div").unwrap();
     document().body().unwrap().append_child(&host).unwrap();

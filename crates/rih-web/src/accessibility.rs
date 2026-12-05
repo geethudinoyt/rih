@@ -176,8 +176,8 @@ fn create_entry(
         let closure = Closure::<dyn FnMut(Event)>::new(move |_| {
             (callback.borrow_mut())(id.clone(), SemanticAction::Focus, None);
         });
-        target.add_event_listener_with_callback("focusin", closure.as_ref().unchecked_ref())?;
-        handlers.push(("focusin", closure));
+        target.add_event_listener_with_callback("focus", closure.as_ref().unchecked_ref())?;
+        handlers.push(("focus", closure));
     }
 
     if node.role == SemanticRole::Button && node.actions.contains(&SemanticAction::Click) {
