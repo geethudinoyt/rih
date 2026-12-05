@@ -603,6 +603,25 @@ fn accessibility_dom_bridge_emits_actions_preserves_controls_and_rejects_bad_nam
         .unwrap();
     assert!(button.is_same_node(Some(&still_present)));
 
+    let mut parent_button =
+        SemanticNode::new("parent", SemanticRole::Button, Rect::ZERO);
+    parent_button.label = Some("Open search".to_owned());
+    parent_button
+        .actions
+        .extend([SemanticAction::Click, SemanticAction::Focus]);
+    let mut nested_input = SemanticNode::new("nested", SemanticRole::TextInput, Rect::ZERO);
+    nested_input.label = Some("Nested field".to_owned());
+    nested_input
+        .actions
+        .extend([SemanticAction::Focus, SemanticAction::SetValue]);
+    parent_button.children.push(nested_input);
+    assert!(bridge.sync(&parent_button).is_err());
+    let still_present = host
+        .query_selector("button[data-rih-semantic-id='save']")
+        .unwrap()
+        .unwrap();
+    assert!(button.is_same_node(Some(&still_present)));
+
     let before_drop = actions.borrow().len();
     drop(bridge);
     assert!(host.first_child().is_none());

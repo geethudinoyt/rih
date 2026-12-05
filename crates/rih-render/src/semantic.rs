@@ -33,6 +33,7 @@ pub enum SemanticValidationError {
     DuplicateId(String),
     InvalidBounds(String),
     ChildrenNotAllowed(String),
+    NestedInteractiveControl { ancestor: String, descendant: String },
     MissingAccessibleName(String),
     MissingAccessibleAction { id: String, action: SemanticAction },
     MultipleFocusedNodes { first: String, second: String },
@@ -50,6 +51,13 @@ impl std::fmt::Display for SemanticValidationError {
                     "semantic leaf node must not contain children: {id}"
                 )
             }
+            Self::NestedInteractiveControl {
+                ancestor,
+                descendant,
+            } => write!(
+                formatter,
+                "interactive semantic node {descendant} is nested inside button {ancestor}"
+            ),
             Self::MissingAccessibleName(id) => {
                 write!(formatter, "semantic control has no accessible name: {id}")
             }
@@ -133,14 +141,24 @@ impl SemanticNode {
         Ok(())
     }
 
-    /// Validates accessible names for controls/images and required actions for buttons/text inputs.
+    /// Validates accessible names/actions, atomic leaf roles, and button descendant constraints.
     ///
     /// This check is intentionally separate from [`Self::validate_tree`]: unnamed nodes may still
     /// be useful to renderers or internal tools, but must not be exposed as accessible controls.
     pub fn validate_accessible_tree(&self) -> Result<(), SemanticValidationError> {
         self.validate_tree()?;
-        let mut pending = vec![self];
-        while let Some(node) = pending.pop() {
+        let mut pending = vec![(self, None::<&str>)];
+        while let Some((node, button_ancestor)) = pending.pop() {
+            if let Some(ancestor) = button_ancestor {
+                if matches!(node.role, SemanticRole::Button | SemanticRole::TextInput)
+                    || !node.actions.is_empty()
+                {
+                    return Err(SemanticValidationError::NestedInteractiveControl {
+                        ancestor: ancestor.to_owned(),
+                        descendant: node.id.clone(),
+                    });
+                }
+            }
             if matches!(
                 node.role,
                 SemanticRole::Text | SemanticRole::TextInput | SemanticRole::Image
@@ -184,7 +202,17 @@ impl SemanticNode {
                     action: SemanticAction::Focus,
                 });
             }
-            pending.extend(node.children.iter().rev());
+            let child_button_ancestor = if node.role == SemanticRole::Button {
+                Some(node.id.as_str())
+            } else {
+                button_ancestor
+            };
+            pending.extend(
+                node.children
+                    .iter()
+                    .rev()
+                    .map(|child| (child, child_button_ancestor)),
+            );
         }
         Ok(())
     }
@@ -327,6 +355,40 @@ mod tests {
             assert_eq!(
                 node.validate_accessible_tree(),
                 Err(SemanticValidationError::ChildrenNotAllowed(id.to_owned()))
+            );
+        }
+    }
+
+    #[test]
+    fn accessible_tree_rejects_interactive_descendants_inside_buttons() {
+        for child in [
+            {
+                let mut input = SemanticNode::new("input", SemanticRole::TextInput, Rect::ZERO);
+                input.label = Some("Search".to_owned());
+                input
+                    .actions
+                    .extend([SemanticAction::Focus, SemanticAction::SetValue]);
+                input
+            },
+            {
+                let mut group = SemanticNode::new("group", SemanticRole::Container, Rect::ZERO);
+                group.actions.push(SemanticAction::Focus);
+                group
+            },
+        ] {
+            let descendant_id = child.id.clone();
+            let mut button = SemanticNode::new("parent-button", SemanticRole::Button, Rect::ZERO);
+            button.label = Some("Parent action".to_owned());
+            button
+                .actions
+                .extend([SemanticAction::Click, SemanticAction::Focus]);
+            button.children.push(child);
+            assert_eq!(
+                button.validate_accessible_tree(),
+                Err(SemanticValidationError::NestedInteractiveControl {
+                    ancestor: "parent-button".to_owned(),
+                    descendant: descendant_id,
+                })
             );
         }
     }
