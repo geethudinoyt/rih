@@ -188,7 +188,10 @@ fn accessibility_dom_bridge_names_only_intentional_container_groups() {
     let mut image = SemanticNode::new("logo", SemanticRole::Image, Rect::ZERO);
     image.label = Some("RIH mark".to_owned());
     group_node.children.push(image);
-    root.children.push(group_node);
+    let mut chart = SemanticNode::new("chart", SemanticRole::Canvas, Rect::ZERO);
+    chart.label = Some("Quarterly revenue chart".to_owned());
+    let decorative_canvas = SemanticNode::new("decoration", SemanticRole::Canvas, Rect::ZERO);
+    root.children.extend([group_node, chart, decorative_canvas]);
     bridge.sync(&root).unwrap();
 
     let window = host.first_element_child().unwrap();
@@ -210,6 +213,21 @@ fn accessibility_dom_bridge_names_only_intentional_container_groups() {
         image.get_attribute("aria-label").as_deref(),
         Some("RIH mark")
     );
+    let chart = window
+        .query_selector("[data-rih-semantic-id='chart']")
+        .unwrap()
+        .unwrap();
+    assert_eq!(chart.get_attribute("role").as_deref(), Some("group"));
+    assert_eq!(
+        chart.get_attribute("aria-label").as_deref(),
+        Some("Quarterly revenue chart")
+    );
+    let decorative = window
+        .query_selector("[data-rih-semantic-id='decoration']")
+        .unwrap()
+        .unwrap();
+    assert_eq!(decorative.get_attribute("role"), None);
+    assert_eq!(decorative.get_attribute("aria-label"), None);
 
     drop(bridge);
     document().body().unwrap().remove_child(&host).unwrap();
