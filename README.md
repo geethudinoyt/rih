@@ -97,4 +97,4 @@ CI additionally checks the committed hero image, builds and runs native resize/p
 - [ ] Complete Web embedding/accessibility integration and validate browser runtime behavior before claiming support
 - [ ] Android/iOS platform backends
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the design blueprint and implementation boundaries. See [`docs/PRODUCTION_READINESS.md`](docs/PRODUCTION_READINESS.md) for the distinction between project goals and current backend status, plus proposed release acceptance criteria.
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the design blueprint and implementation boundaries. See [`docs/PRODUCTION_READINESS.md`](docs/PRODUCTION_READINESS.md) for release acceptance criteria, [`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md) for the current CI verification matrix, and [`docs/PERFORMANCE_BASELINE.md`](docs/PERFORMANCE_BASELINE.md) for a local, non-normative renderer baseline.

@@ -39,8 +39,8 @@ pub fn start() -> Result<(), JsValue> {
     canvas.set_attribute("class", "rih-canvas")?;
     canvas.set_attribute("tabindex", "0")?;
     document
-        .body()
-        .ok_or_else(|| JsValue::from_str("document body unavailable"))?
+        .get_element_by_id("rih-root")
+        .ok_or_else(|| JsValue::from_str("demo mount point is missing"))?
         .append_child(&canvas)?;
 
     let context: CanvasRenderingContext2d = canvas

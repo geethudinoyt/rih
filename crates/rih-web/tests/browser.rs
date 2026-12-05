@@ -243,6 +243,19 @@ fn textarea_sync_roundtrips_unicode_selection_and_focus() {
         .unwrap();
     document().body().unwrap().append_child(&textarea).unwrap();
 
+    textarea.set_value("before");
+    assert!(sync_textarea_state(
+        &textarea,
+        "A🌏",
+        TextSelection {
+            anchor: 2,
+            focus: 2
+        },
+        true,
+    )
+    .is_err());
+    assert_eq!(textarea.value(), "before");
+
     let value = "A🌏e\u{301}Z";
     let selection = TextSelection {
         anchor: 5,
