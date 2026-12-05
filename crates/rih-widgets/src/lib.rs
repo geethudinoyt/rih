@@ -643,6 +643,28 @@ mod tests {
     }
 
     #[test]
+    fn custom_canvas_can_supply_an_optional_accessible_label() {
+        let root = Container::new("root")
+            .with_child(
+                CustomCanvas::new("revenue-chart", LayoutStyle::default(), |_, _| {})
+                    .with_accessible_label("Quarterly revenue chart"),
+            )
+            .with_child(CustomCanvas::new(
+                "decoration",
+                LayoutStyle::default(),
+                |_, _| {},
+            ));
+        let mut app = UiApp::new(root);
+        let frame = app.render_frame(Size::new(320.0, 200.0));
+
+        let semantics = &frame.semantic_root.children;
+        assert_eq!(semantics[0].role, SemanticRole::Canvas);
+        assert_eq!(semantics[0].label.as_deref(), Some("Quarterly revenue chart"));
+        assert_eq!(semantics[1].role, SemanticRole::Canvas);
+        assert_eq!(semantics[1].label, None);
+    }
+
+    #[test]
     fn semantic_focus_and_click_actions_are_operable() {
         let activated = Signal::new(false);
         let activated_clone = activated.clone();

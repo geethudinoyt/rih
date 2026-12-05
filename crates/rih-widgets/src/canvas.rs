@@ -9,10 +9,14 @@ use crate::Widget;
 type DrawFn = Box<dyn Fn(Rect, &mut DisplayList)>;
 
 /// A freeform canvas widget for custom drawing, charts, icons, and bespoke UI components.
+///
+/// Set an accessible label when the canvas conveys meaningful information that is not otherwise
+/// represented by semantic child nodes. Decorative canvases can remain unlabeled.
 pub struct CustomCanvas {
     pub id: String,
     pub style: LayoutStyle,
     draw_fn: DrawFn,
+    accessible_label: Option<String>,
 }
 
 impl CustomCanvas {
@@ -25,7 +29,14 @@ impl CustomCanvas {
             id: id.into(),
             style,
             draw_fn: Box::new(draw_fn),
+            accessible_label: None,
         }
+    }
+
+    /// Sets an optional accessible name for meaningful canvas content.
+    pub fn with_accessible_label(mut self, label: impl Into<String>) -> Self {
+        self.accessible_label = Some(label.into());
+        self
     }
 }
 
@@ -47,6 +58,8 @@ impl Widget for CustomCanvas {
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
-        SemanticNode::new(&self.id, SemanticRole::Canvas, bounds)
+        let mut node = SemanticNode::new(&self.id, SemanticRole::Canvas, bounds);
+        node.label.clone_from(&self.accessible_label);
+        node
     }
 }
