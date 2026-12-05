@@ -19,7 +19,8 @@ pub mod prelude {
     pub use rih_render::{
         rasterize, BackdropFilter, Border, BorderRadius, BoxShadow, Brush, DisplayList,
         DrawCommand, Framebuffer, GradientStop, LinearGradient, Path, PathBuilder, RadialGradient,
-        Rasterizer, SemanticAction, SemanticNode, SemanticRole, Transform2D,
+        Rasterizer, SemanticAction, SemanticNode, SemanticRole, SemanticValidationError,
+        Transform2D,
     };
     #[cfg(feature = "cosmic-text")]
     pub use rih_text::CosmicTextShaper;
@@ -31,6 +32,17 @@ pub mod prelude {
     pub use rih_widgets::{
         Button, Container, CustomCanvas, FrameOutput, Text, TextField, UiApp, Widget,
     };
+}
+
+#[cfg(test)]
+mod sdk_prelude_tests {
+    use crate::prelude::SemanticValidationError;
+
+    #[test]
+    fn semantic_validation_errors_are_available_from_the_prelude() {
+        let error = SemanticValidationError::EmptyId;
+        assert_eq!(error.to_string(), "semantic node IDs must not be empty");
+    }
 }
 
 #[cfg(all(test, feature = "cosmic-text"))]

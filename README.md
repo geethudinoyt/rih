@@ -46,7 +46,7 @@ loop {
 }
 ```
 
-Not implemented yet: GPU acceleration, platform accessibility bridges, advanced window management (menus/multiple windows), and the interactive Studio. Text editing already includes grapheme-aware navigation/deletion, clipboard shortcuts, undo/redo, IME preedit/commit handling, and shaping-aware caret/selection geometry in the widget/runtime layers; native OS IME candidate positioning and end-to-end browser text-control synchronization still need platform integration and acceptance testing. These remaining items are not implied by the internal semantic tree or input adapters.
+Not implemented yet: GPU acceleration, native OS accessibility bridges and manual assistive-technology acceptance (the Web DOM mirror is still a prototype), advanced window management (menus/multiple windows), and the interactive Studio. Text editing already includes grapheme-aware navigation/deletion, clipboard shortcuts, undo/redo, IME preedit/commit handling, and shaping-aware caret/selection geometry in the widget/runtime layers; native OS IME candidate positioning and end-to-end browser text-control synchronization still need platform integration and acceptance testing. These remaining items are not implied by the internal semantic tree or input adapters.
 
 ## Native desktop preview
 
@@ -71,7 +71,7 @@ cargo check -p rih-web --target wasm32-unknown-unknown
 cargo clippy -p rih-web --target wasm32-unknown-unknown --all-targets -- -D warnings
 ```
 
-CI additionally checks the committed hero image, builds and runs native resize/presentation smokes on macOS and Windows, exercises Linux desktop input/presentation under Xvfb at static 100% and 150% scale, and is configured to run the `rih-web` wasm-bindgen browser smoke tests in headless Chrome (runtime CI validation is pending). Browser testing requires the wasm32 target, `wasm-bindgen-test-runner`, Chrome, and ChromeDriver; the workflow installs these. The local sandbox may not have a browser, so local compilation alone is not browser-runtime evidence.
+CI additionally checks the committed hero image, builds and runs native resize/presentation smokes on macOS and Windows, exercises Linux desktop input/presentation under Xvfb at static 100% and 150% scale, and runs the `rih-web` wasm-bindgen browser suite in headless Chrome and Firefox; both browser jobs passed in run `47564115660`. This is evidence for the exercised cases, not full backend or accessibility acceptance. Browser testing requires the wasm32 target, `wasm-bindgen-test-runner`, Chrome/Firefox, and their drivers; the workflow installs these. The local sandbox may not have a browser, so local compilation alone is not browser-runtime evidence.
 
 ## Roadmap
 
@@ -90,7 +90,7 @@ CI additionally checks the committed hero image, builds and runs native resize/p
 - [x] Rasterize and render positioned glyph masks; keep the deterministic bitmap font as fallback
 - [x] Add the initial Winit/Softbuffer desktop window, software presentation, and core input adapter
 - [x] Add initial Tab/Shift-Tab focus traversal, keyboard button activation, and operable semantic Click/Focus actions
-- [ ] Expand widget coverage, implement platform accessibility bridges, and complete native/browser text-input acceptance (including IME and focus/value/selection synchronization)
+- [ ] Expand widget coverage, implement native OS accessibility bridges, complete Web DOM mirror acceptance, and validate native/browser text input (including IME and focus/value/selection synchronization)
 - [ ] Add native screen-reader acceptance and broaden automated visual/backend regression coverage
 - [ ] Interactive `rih-studio` with live preview and code/schema synchronization
 - [x] Initial Web/WASM software canvas and DOM input/IME adapters; headless browser smoke tests are in CI
