@@ -14,12 +14,14 @@ pub mod prelude {
         Signal, Size,
     };
     pub use rih_layout::{
-        AlignItems, Edges, FlexDirection, JustifyContent, LayoutStyle, LayoutTree, NodeId,
+        AlignItems, Edges, FlexDirection, JustifyContent, LayoutError, LayoutStyle, LayoutTree,
+        NodeId,
     };
     pub use rih_render::{
         rasterize, BackdropFilter, Border, BorderRadius, BoxShadow, Brush, DisplayList,
-        DrawCommand, Framebuffer, GradientStop, LinearGradient, Path, PathBuilder, RadialGradient,
-        Rasterizer, SemanticAction, SemanticNode, SemanticRole, SemanticValidationError,
+        DrawCommand, Framebuffer, FramebufferError, GradientStop, LinearGradient, Path, PathBuilder,
+        PathVerb, RadialGradient, Rasterizer, SemanticAction, SemanticNode, SemanticRole,
+        SemanticValidationError,
         Transform2D,
     };
     #[cfg(feature = "cosmic-text")]
@@ -36,12 +38,22 @@ pub mod prelude {
 
 #[cfg(test)]
 mod sdk_prelude_tests {
-    use crate::prelude::SemanticValidationError;
+    use crate::prelude::{FramebufferError, LayoutError, NodeId, SemanticValidationError};
 
     #[test]
-    fn semantic_validation_errors_are_available_from_the_prelude() {
-        let error = SemanticValidationError::EmptyId;
-        assert_eq!(error.to_string(), "semantic node IDs must not be empty");
+    fn sdk_error_types_are_available_from_the_prelude() {
+        assert_eq!(
+            SemanticValidationError::EmptyId.to_string(),
+            "semantic node IDs must not be empty"
+        );
+        assert_eq!(
+            LayoutError::InvalidNodeId(NodeId(8)).to_string(),
+            "invalid layout node ID 8"
+        );
+        assert_eq!(
+            FramebufferError::SizeOverflow.to_string(),
+            "framebuffer dimensions exceed addressable memory"
+        );
     }
 }
 
