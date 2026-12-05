@@ -164,7 +164,12 @@ impl AccessibilityDomBridge {
                 None => create_entry(document, node, Rc::clone(&self.callback))?,
             };
             update_node(&entry.element, node)?;
-            sync_children(&entry.element, &children)?;
+            if !matches!(
+                node.role,
+                SemanticRole::Text | SemanticRole::TextInput | SemanticRole::Image
+            ) {
+                sync_children(&entry.element, &children)?;
+            }
             self.nodes.insert(node.id.clone(), entry);
         }
 

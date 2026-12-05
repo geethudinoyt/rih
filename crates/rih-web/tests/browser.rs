@@ -217,7 +217,11 @@ fn accessibility_dom_bridge_keeps_text_in_content_without_a_control_label() {
     root.children.push(text);
     bridge.sync(&root).unwrap();
 
-    let text = host.first_element_child().unwrap().first_element_child().unwrap();
+    let text = host
+        .first_element_child()
+        .unwrap()
+        .first_element_child()
+        .unwrap();
     assert_eq!(text.text_content().as_deref(), Some("Welcome to RIH"));
     assert_eq!(text.get_attribute("aria-label"), None);
     assert_eq!(text.get_attribute("role"), None);

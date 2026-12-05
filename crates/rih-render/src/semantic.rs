@@ -32,6 +32,7 @@ pub enum SemanticValidationError {
     EmptyId,
     DuplicateId(String),
     InvalidBounds(String),
+    ChildrenNotAllowed(String),
     MissingAccessibleName(String),
     MissingAccessibleAction { id: String, action: SemanticAction },
     MultipleFocusedNodes { first: String, second: String },
@@ -43,6 +44,9 @@ impl std::fmt::Display for SemanticValidationError {
             Self::EmptyId => formatter.write_str("semantic node IDs must not be empty"),
             Self::DuplicateId(id) => write!(formatter, "duplicate semantic node ID: {id}"),
             Self::InvalidBounds(id) => write!(formatter, "invalid bounds for semantic node: {id}"),
+            Self::ChildrenNotAllowed(id) => {
+                write!(formatter, "semantic leaf node must not contain children: {id}")
+            }
             Self::MissingAccessibleName(id) => {
                 write!(formatter, "semantic control has no accessible name: {id}")
             }
@@ -134,6 +138,15 @@ impl SemanticNode {
         self.validate_tree()?;
         let mut pending = vec![self];
         while let Some(node) = pending.pop() {
+            if matches!(
+                node.role,
+                SemanticRole::Text | SemanticRole::TextInput | SemanticRole::Image
+            ) && !node.children.is_empty()
+            {
+                return Err(SemanticValidationError::ChildrenNotAllowed(
+                    node.id.clone(),
+                ));
+            }
             let needs_name = matches!(
                 node.role,
                 SemanticRole::Window
@@ -290,6 +303,31 @@ mod tests {
             root.children.push(node);
         }
         assert_eq!(root.validate_accessible_tree(), Ok(()));
+    }
+
+    #[test]
+    fn accessible_tree_rejects_children_on_atomic_text_input_and_image_roles() {
+        for (id, role) in [
+            ("text", SemanticRole::Text),
+            ("input", SemanticRole::TextInput),
+            ("image", SemanticRole::Image),
+        ] {
+            let mut node = SemanticNode::new(id, role, Rect::ZERO);
+            node.label = Some("Accessible name".to_owned());
+            if role == SemanticRole::TextInput {
+                node.actions
+                    .extend([SemanticAction::Focus, SemanticAction::SetValue]);
+            }
+            node.children.push(SemanticNode::new(
+                format!("{id}-child"),
+                SemanticRole::Text,
+                Rect::ZERO,
+            ));
+            assert_eq!(
+                node.validate_accessible_tree(),
+                Err(SemanticValidationError::ChildrenNotAllowed(id.to_owned()))
+            );
+        }
     }
 
     #[test]
