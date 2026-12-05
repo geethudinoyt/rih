@@ -101,6 +101,60 @@ fn focus_tree(target_focusable: bool) -> SemanticNode {
     root
 }
 
+fn two_button_tree(focused_id: Option<&str>) -> SemanticNode {
+    let mut root = SemanticNode::new("root", SemanticRole::Container, Rect::ZERO);
+    for (id, label) in [("first", "First"), ("second", "Second")] {
+        let mut button = SemanticNode::new(id, SemanticRole::Button, Rect::ZERO);
+        button.label = Some(label.to_owned());
+        button.focused = focused_id == Some(id);
+        button
+            .actions
+            .extend([SemanticAction::Click, SemanticAction::Focus]);
+        root.children.push(button);
+    }
+    root
+}
+
+#[wasm_bindgen_test]
+fn accessibility_dom_bridge_recreates_native_element_when_role_changes() {
+    let host = document().create_element("div").unwrap();
+    document().body().unwrap().append_child(&host).unwrap();
+    let actions = Rc::new(RefCell::new(Vec::<SemanticAction>::new()));
+    let received = Rc::clone(&actions);
+    let mut bridge = AccessibilityDomBridge::attach(&host, move |_, action, _| {
+        received.borrow_mut().push(action);
+    });
+    bridge.sync(&focus_tree(true)).unwrap();
+    let original = host
+        .query_selector("[data-rih-semantic-id='target']")
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.tag_name(), "DIV");
+
+    let mut root = SemanticNode::new("root", SemanticRole::Container, Rect::ZERO);
+    let mut button = SemanticNode::new("target", SemanticRole::Button, Rect::ZERO);
+    button.label = Some("Activate target".to_owned());
+    button
+        .actions
+        .extend([SemanticAction::Click, SemanticAction::Focus]);
+    root.children.push(button);
+    bridge.sync(&root).unwrap();
+
+    let updated = host
+        .query_selector("button[data-rih-semantic-id='target']")
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.tag_name(), "BUTTON");
+    assert!(!original.is_same_node(Some(&updated)));
+    updated
+        .dispatch_event(&web_sys::Event::new("click").unwrap())
+        .unwrap();
+    assert!(actions.borrow().contains(&SemanticAction::Click));
+
+    drop(bridge);
+    document().body().unwrap().remove_child(&host).unwrap();
+}
+
 #[wasm_bindgen_test]
 fn accessibility_dom_bridge_rebuilds_nodes_when_focus_capabilities_change() {
     let host = document().create_element("div").unwrap();
@@ -126,6 +180,37 @@ fn accessibility_dom_bridge_rebuilds_nodes_when_focus_capabilities_change() {
     assert!(!original.is_same_node(Some(&updated)));
     assert_eq!(updated.unchecked_ref::<HtmlElement>().tab_index(), -1);
     assert!(actions.borrow().is_empty());
+
+    drop(bridge);
+    document().body().unwrap().remove_child(&host).unwrap();
+}
+
+#[wasm_bindgen_test]
+fn accessibility_dom_bridge_does_not_steal_focus_for_unfocused_snapshots() {
+    let host = document().create_element("div").unwrap();
+    document().body().unwrap().append_child(&host).unwrap();
+    let mut bridge = AccessibilityDomBridge::attach(&host, |_, _, _| {});
+    bridge.sync(&two_button_tree(Some("first"))).unwrap();
+
+    let first = host
+        .query_selector("button[data-rih-semantic-id='first']")
+        .unwrap()
+        .unwrap();
+    let second: HtmlElement = host
+        .query_selector("button[data-rih-semantic-id='second']")
+        .unwrap()
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    assert!(document()
+        .active_element()
+        .is_some_and(|active| active.is_same_node(Some(&first))));
+
+    second.focus().unwrap();
+    bridge.sync(&two_button_tree(None)).unwrap();
+    assert!(document()
+        .active_element()
+        .is_some_and(|active| active.is_same_node(Some(second.unchecked_ref()))));
 
     drop(bridge);
     document().body().unwrap().remove_child(&host).unwrap();
