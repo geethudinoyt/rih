@@ -19,6 +19,8 @@ pub struct Container {
     pub shadows: Vec<BoxShadow>,
     pub backdrop: Option<BackdropFilter>,
     pub children: Vec<Box<dyn Widget>>,
+    accessible_label: Option<String>,
+    accessible_description: Option<String>,
 }
 
 impl Container {
@@ -32,6 +34,8 @@ impl Container {
             shadows: Vec::new(),
             backdrop: None,
             children: Vec::new(),
+            accessible_label: None,
+            accessible_description: None,
         }
     }
 
@@ -52,6 +56,18 @@ impl Container {
 
     pub fn with_child(mut self, child: impl Widget + 'static) -> Self {
         self.children.push(Box::new(child));
+        self
+    }
+
+    /// Gives this structural group an accessible name for assistive technology.
+    pub fn with_accessible_label(mut self, label: impl Into<String>) -> Self {
+        self.accessible_label = Some(label.into());
+        self
+    }
+
+    /// Adds explanatory text that supplements, rather than replaces, the group name.
+    pub fn with_accessible_description(mut self, description: impl Into<String>) -> Self {
+        self.accessible_description = Some(description.into());
         self
     }
 }
@@ -92,6 +108,8 @@ impl Widget for Container {
 
     fn semantic(&self, bounds: Rect, children: Vec<SemanticNode>) -> SemanticNode {
         let mut node = SemanticNode::new(&self.id, SemanticRole::Container, bounds);
+        node.label.clone_from(&self.accessible_label);
+        node.description.clone_from(&self.accessible_description);
         node.children = children;
         node
     }

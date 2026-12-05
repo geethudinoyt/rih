@@ -648,9 +648,7 @@ mod tests {
             .with_child(
                 CustomCanvas::new("revenue-chart", LayoutStyle::default(), |_, _| {})
                     .with_accessible_label("Quarterly revenue chart")
-                    .with_accessible_description(
-                        "Revenue grew steadily across all four quarters.",
-                    ),
+                    .with_accessible_description("Revenue grew steadily across all four quarters."),
             )
             .with_child(CustomCanvas::new(
                 "decoration",
@@ -672,6 +670,27 @@ mod tests {
         );
         assert_eq!(semantics[1].role, SemanticRole::Canvas);
         assert_eq!(semantics[1].label, None);
+    }
+
+    #[test]
+    fn container_can_name_and_describe_an_accessible_group() {
+        let root = Container::new("root").with_child(
+            Container::new("toolbar")
+                .with_accessible_label("Document actions")
+                .with_accessible_description("Actions for saving and sharing this document.")
+                .with_child(Text::new("toolbar-title", "Actions")),
+        );
+        let mut app = UiApp::new(root);
+        let frame = app.render_frame(Size::new(320.0, 100.0));
+
+        let group = &frame.semantic_root.children[0];
+        assert_eq!(group.role, SemanticRole::Container);
+        assert_eq!(group.label.as_deref(), Some("Document actions"));
+        assert_eq!(
+            group.description.as_deref(),
+            Some("Actions for saving and sharing this document.")
+        );
+        assert_eq!(group.children.len(), 1);
     }
 
     #[test]
