@@ -659,7 +659,10 @@ mod tests {
 
         let semantics = &frame.semantic_root.children;
         assert_eq!(semantics[0].role, SemanticRole::Canvas);
-        assert_eq!(semantics[0].label.as_deref(), Some("Quarterly revenue chart"));
+        assert_eq!(
+            semantics[0].label.as_deref(),
+            Some("Quarterly revenue chart")
+        );
         assert_eq!(semantics[1].role, SemanticRole::Canvas);
         assert_eq!(semantics[1].label, None);
     }
