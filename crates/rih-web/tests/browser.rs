@@ -625,6 +625,75 @@ fn textarea_sync_roundtrips_unicode_selection_and_focus() {
 }
 
 #[wasm_bindgen_test]
+fn detailed_textarea_listener_observes_caret_moves_and_stops_when_inactive() {
+    let textarea: HtmlTextAreaElement = document()
+        .create_element("textarea")
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    textarea.set_value("a🌏b");
+    document().body().unwrap().append_child(&textarea).unwrap();
+
+    let events = Rc::new(RefCell::new(Vec::<TextAreaEvent>::new()));
+    let received = Rc::clone(&events);
+    let listeners = TextInputListeners::attach_detailed(&textarea, move |event| {
+        received.borrow_mut().push(event);
+    })
+    .unwrap();
+    textarea.focus().unwrap();
+    textarea.set_selection_range(1, 1).unwrap();
+    document()
+        .dispatch_event(&web_sys::Event::new("selectionchange").unwrap())
+        .unwrap();
+    document()
+        .dispatch_event(&web_sys::Event::new("selectionchange").unwrap())
+        .unwrap();
+    assert_eq!(
+        *events.borrow(),
+        [TextAreaEvent::Selection(TextSelection {
+            anchor: 1,
+            focus: 1,
+        })]
+    );
+
+    textarea.set_selection_range(3, 3).unwrap();
+    document()
+        .dispatch_event(&web_sys::Event::new("selectionchange").unwrap())
+        .unwrap();
+    assert_eq!(
+        events.borrow().last(),
+        Some(&TextAreaEvent::Selection(TextSelection {
+            anchor: 5,
+            focus: 5,
+        }))
+    );
+
+    let other: HtmlElement = document()
+        .create_element("button")
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    document().body().unwrap().append_child(&other).unwrap();
+    other.focus().unwrap();
+    textarea.set_selection_range(4, 4).unwrap();
+    let count = events.borrow().len();
+    document()
+        .dispatch_event(&web_sys::Event::new("selectionchange").unwrap())
+        .unwrap();
+    assert_eq!(events.borrow().len(), count);
+
+    drop(listeners);
+    textarea.focus().unwrap();
+    textarea.set_selection_range(0, 0).unwrap();
+    document()
+        .dispatch_event(&web_sys::Event::new("selectionchange").unwrap())
+        .unwrap();
+    assert_eq!(events.borrow().len(), count);
+    document().body().unwrap().remove_child(&other).unwrap();
+    document().body().unwrap().remove_child(&textarea).unwrap();
+}
+
+#[wasm_bindgen_test]
 fn detailed_textarea_listener_reports_deletions_and_selection_snapshots() {
     let textarea: HtmlTextAreaElement = document()
         .create_element("textarea")

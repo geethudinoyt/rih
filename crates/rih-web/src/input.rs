@@ -787,6 +787,7 @@ impl Drop for CanvasResizeObserver {
 pub struct TextInputListeners {
     target: web_sys::EventTarget,
     handlers: Vec<DomListener>,
+    selection_handler: Option<(web_sys::EventTarget, DomListener)>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -816,7 +817,8 @@ impl TextInputListeners {
     /// Installs listeners that report full textarea input snapshots and selection changes.
     ///
     /// Use this variant when deletions or input types with `InputEvent.data == None` must be
-    /// synchronized with the widget. The snapshot includes the post-edit value and UTF-8 selection.
+    /// synchronized with the widget. The snapshot includes the post-edit value and UTF-8 selection;
+    /// while the textarea is active, document `selectionchange` events report caret-only moves.
     pub fn attach_detailed<F>(
         textarea: &web_sys::HtmlTextAreaElement,
         on_event: F,
@@ -824,11 +826,15 @@ impl TextInputListeners {
     where
         F: FnMut(TextAreaEvent) + 'static,
     {
-        use std::{cell::RefCell, rc::Rc};
+        use std::{
+            cell::{Cell, RefCell},
+            rc::Rc,
+        };
         use wasm_bindgen::{closure::Closure, JsCast};
 
         let target: web_sys::EventTarget = textarea.clone().unchecked_into();
         let on_event: TextAreaCallback = Rc::new(RefCell::new(Box::new(on_event)));
+        let last_selection = Rc::new(Cell::new(textarea_selection(textarea).ok()));
         let event_names = [
             "input",
             "compositionstart",
@@ -840,15 +846,20 @@ impl TextInputListeners {
 
         for event_name in event_names {
             let callback = Rc::clone(&on_event);
+            let last_selection = Rc::clone(&last_selection);
             let textarea = textarea.clone();
             let closure =
                 Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
                     let translated = match event_name {
                         "input" => event.dyn_ref::<web_sys::InputEvent>().map(|input| {
+                            let selection = textarea_selection(&textarea).ok();
+                            if let Some(selection) = selection {
+                                last_selection.set(Some(selection));
+                            }
                             TextAreaEvent::Input(TextInputSnapshot {
                                 data: input.data(),
                                 value: textarea.value(),
-                                selection: textarea_selection(&textarea).ok(),
+                                selection,
                                 input_type: input.input_type(),
                                 is_composing: input.is_composing(),
                             })
@@ -857,9 +868,10 @@ impl TextInputListeners {
                             .dyn_ref::<web_sys::CompositionEvent>()
                             .and_then(composition_event_to_rih)
                             .map(TextAreaEvent::Composition),
-                        "select" => textarea_selection(&textarea)
-                            .ok()
-                            .map(TextAreaEvent::Selection),
+                        "select" => textarea_selection(&textarea).ok().and_then(|selection| {
+                            (last_selection.replace(Some(selection)) != Some(selection))
+                                .then_some(TextAreaEvent::Selection(selection))
+                        }),
                         _ => None,
                     };
                     if let Some(translated) = translated {
@@ -879,7 +891,49 @@ impl TextInputListeners {
             }
             handlers.push((event_name, closure));
         }
-        Ok(Self { target, handlers })
+
+        let selection_handler = if let Some(document) = textarea.owner_document() {
+            let document_target: web_sys::EventTarget = document.clone().unchecked_into();
+            let callback = Rc::clone(&on_event);
+            let last_selection = Rc::clone(&last_selection);
+            let textarea = textarea.clone();
+            let closure = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+                let textarea_node: &web_sys::Node = textarea.unchecked_ref();
+                let is_active = document
+                    .active_element()
+                    .is_some_and(|active| active.is_same_node(Some(textarea_node)));
+                if !is_active {
+                    return;
+                }
+                let Ok(selection) = textarea_selection(&textarea) else {
+                    return;
+                };
+                if last_selection.replace(Some(selection)) != Some(selection) {
+                    (callback.borrow_mut())(TextAreaEvent::Selection(selection));
+                }
+            });
+            if let Err(error) = document_target.add_event_listener_with_callback(
+                "selectionchange",
+                closure.as_ref().unchecked_ref(),
+            ) {
+                for (registered_name, registered) in &handlers {
+                    let _ = target.remove_event_listener_with_callback(
+                        registered_name,
+                        registered.as_ref().unchecked_ref(),
+                    );
+                }
+                return Err(error);
+            }
+            Some((document_target, ("selectionchange", closure)))
+        } else {
+            None
+        };
+
+        Ok(Self {
+            target,
+            handlers,
+            selection_handler,
+        })
     }
 }
 
@@ -891,6 +945,10 @@ impl Drop for TextInputListeners {
         for (event_name, handler) in &self.handlers {
             let _ = self
                 .target
+                .remove_event_listener_with_callback(event_name, handler.as_ref().unchecked_ref());
+        }
+        if let Some((target, (event_name, handler))) = &self.selection_handler {
+            let _ = target
                 .remove_event_listener_with_callback(event_name, handler.as_ref().unchecked_ref());
         }
     }
