@@ -8,7 +8,7 @@
 #[cfg(target_arch = "wasm32")]
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     rc::Rc,
 };
 
@@ -24,9 +24,27 @@ type DomListener = (&'static str, Closure<dyn FnMut(Event)>);
 
 /// Callback emitted when a native semantic DOM control is used.
 ///
-/// The optional value is populated for [`SemanticAction::SetValue`].
+/// The optional value is populated for [`SemanticAction::SetValue`]. Nested DOM actions raised
+/// while a callback runs are queued and delivered afterward.
 #[cfg(target_arch = "wasm32")]
-type ActionCallback = Rc<RefCell<Box<dyn FnMut(String, SemanticAction, Option<String>)>>>;
+type ActionHandler = Box<dyn FnMut(String, SemanticAction, Option<String>)>;
+
+#[cfg(target_arch = "wasm32")]
+struct QueuedAction {
+    id: String,
+    action: SemanticAction,
+    value: Option<String>,
+}
+
+#[cfg(target_arch = "wasm32")]
+struct ActionCallbackState {
+    handler: Option<ActionHandler>,
+    pending: VecDeque<QueuedAction>,
+    dispatching: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+type ActionCallback = Rc<RefCell<ActionCallbackState>>;
 
 /// An owned DOM representation of a RIH semantic tree.
 ///
@@ -72,7 +90,11 @@ impl AccessibilityDomBridge {
         Self {
             host: host.clone(),
             nodes: HashMap::new(),
-            callback: Rc::new(RefCell::new(Box::new(on_action))),
+            callback: Rc::new(RefCell::new(ActionCallbackState {
+                handler: Some(Box::new(on_action)),
+                pending: VecDeque::new(),
+                dispatching: false,
+            })),
         }
     }
 
@@ -191,6 +213,40 @@ impl Drop for AccessibilityDomBridge {
 }
 
 #[cfg(target_arch = "wasm32")]
+fn emit_action(
+    callback: &ActionCallback,
+    id: String,
+    action: SemanticAction,
+    value: Option<String>,
+) {
+    {
+        let mut state = callback.borrow_mut();
+        state.pending.push_back(QueuedAction { id, action, value });
+        if state.dispatching {
+            return;
+        }
+        state.dispatching = true;
+    }
+
+    loop {
+        let (pending, mut handler) = {
+            let mut state = callback.borrow_mut();
+            let Some(pending) = state.pending.pop_front() else {
+                state.dispatching = false;
+                return;
+            };
+            let Some(handler) = state.handler.take() else {
+                state.dispatching = false;
+                return;
+            };
+            (pending, handler)
+        };
+        handler(pending.id, pending.action, pending.value);
+        callback.borrow_mut().handler = Some(handler);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 fn create_entry(
     document: &web_sys::Document,
     node: &SemanticNode,
@@ -205,7 +261,7 @@ fn create_entry(
         let callback = Rc::clone(&callback);
         let id = node.id.clone();
         let closure = Closure::<dyn FnMut(Event)>::new(move |_| {
-            (callback.borrow_mut())(id.clone(), SemanticAction::Focus, None);
+            emit_action(&callback, id.clone(), SemanticAction::Focus, None);
         });
         target.add_event_listener_with_callback("focus", closure.as_ref().unchecked_ref())?;
         handlers.push(("focus", closure));
@@ -215,7 +271,7 @@ fn create_entry(
         let callback = Rc::clone(&callback);
         let id = node.id.clone();
         let closure = Closure::<dyn FnMut(Event)>::new(move |_| {
-            (callback.borrow_mut())(id.clone(), SemanticAction::Click, None);
+            emit_action(&callback, id.clone(), SemanticAction::Click, None);
         });
         target.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref())?;
         handlers.push(("click", closure));
@@ -226,7 +282,12 @@ fn create_entry(
         let id = node.id.clone();
         let input: HtmlInputElement = element.clone().dyn_into()?;
         let closure = Closure::<dyn FnMut(Event)>::new(move |_| {
-            (callback.borrow_mut())(id.clone(), SemanticAction::SetValue, Some(input.value()));
+            emit_action(
+                &callback,
+                id.clone(),
+                SemanticAction::SetValue,
+                Some(input.value()),
+            );
         });
         target.add_event_listener_with_callback("input", closure.as_ref().unchecked_ref())?;
         handlers.push(("input", closure));

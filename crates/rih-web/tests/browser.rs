@@ -302,6 +302,55 @@ fn accessibility_dom_bridge_rebuilds_nodes_when_focus_capabilities_change() {
 }
 
 #[wasm_bindgen_test]
+fn accessibility_dom_bridge_queues_reentrant_action_callbacks() {
+    let host = document().create_element("div").unwrap();
+    document().body().unwrap().append_child(&host).unwrap();
+    let nested_target = Rc::new(RefCell::new(None::<HtmlElement>));
+    let events = Rc::new(RefCell::new(Vec::<(String, SemanticAction)>::new()));
+    let target_for_callback = Rc::clone(&nested_target);
+    let events_for_callback = Rc::clone(&events);
+    let mut bridge = AccessibilityDomBridge::attach(&host, move |id, action, _| {
+        events_for_callback
+            .borrow_mut()
+            .push((id.clone(), action));
+        if id == "first" && action == SemanticAction::Focus {
+            target_for_callback
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .focus()
+                .unwrap();
+        }
+    });
+    bridge.sync(&two_button_tree(None)).unwrap();
+    let second: HtmlElement = host
+        .query_selector("button[data-rih-semantic-id='second']")
+        .unwrap()
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    *nested_target.borrow_mut() = Some(second);
+    let first: HtmlElement = host
+        .query_selector("button[data-rih-semantic-id='first']")
+        .unwrap()
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+
+    first.focus().unwrap();
+    assert_eq!(
+        *events.borrow(),
+        [
+            ("first".to_owned(), SemanticAction::Focus),
+            ("second".to_owned(), SemanticAction::Focus),
+        ]
+    );
+
+    drop(bridge);
+    document().body().unwrap().remove_child(&host).unwrap();
+}
+
+#[wasm_bindgen_test]
 fn accessibility_dom_bridge_reports_focus_only_for_the_element_that_received_it() {
     let host = document().create_element("div").unwrap();
     document().body().unwrap().append_child(&host).unwrap();
