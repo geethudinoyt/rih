@@ -541,6 +541,20 @@ fn accessibility_dom_bridge_emits_actions_preserves_controls_and_rejects_bad_nam
         .unwrap();
     assert!(button.is_same_node(Some(&still_present)));
 
+    let mut invalid_leaf = SemanticNode::new("text", SemanticRole::Text, Rect::ZERO);
+    invalid_leaf.label = Some("Parent text".to_owned());
+    invalid_leaf.children.push(SemanticNode::new(
+        "child-text",
+        SemanticRole::Text,
+        Rect::ZERO,
+    ));
+    assert!(bridge.sync(&invalid_leaf).is_err());
+    let still_present = host
+        .query_selector("button[data-rih-semantic-id='save']")
+        .unwrap()
+        .unwrap();
+    assert!(button.is_same_node(Some(&still_present)));
+
     let before_drop = actions.borrow().len();
     drop(bridge);
     assert!(host.first_child().is_none());

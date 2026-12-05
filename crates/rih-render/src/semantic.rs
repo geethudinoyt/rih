@@ -45,7 +45,10 @@ impl std::fmt::Display for SemanticValidationError {
             Self::DuplicateId(id) => write!(formatter, "duplicate semantic node ID: {id}"),
             Self::InvalidBounds(id) => write!(formatter, "invalid bounds for semantic node: {id}"),
             Self::ChildrenNotAllowed(id) => {
-                write!(formatter, "semantic leaf node must not contain children: {id}")
+                write!(
+                    formatter,
+                    "semantic leaf node must not contain children: {id}"
+                )
             }
             Self::MissingAccessibleName(id) => {
                 write!(formatter, "semantic control has no accessible name: {id}")
@@ -143,9 +146,7 @@ impl SemanticNode {
                 SemanticRole::Text | SemanticRole::TextInput | SemanticRole::Image
             ) && !node.children.is_empty()
             {
-                return Err(SemanticValidationError::ChildrenNotAllowed(
-                    node.id.clone(),
-                ));
+                return Err(SemanticValidationError::ChildrenNotAllowed(node.id.clone()));
             }
             let needs_name = matches!(
                 node.role,
