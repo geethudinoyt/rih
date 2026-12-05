@@ -310,9 +310,7 @@ fn accessibility_dom_bridge_queues_reentrant_action_callbacks() {
     let target_for_callback = Rc::clone(&nested_target);
     let events_for_callback = Rc::clone(&events);
     let mut bridge = AccessibilityDomBridge::attach(&host, move |id, action, _| {
-        events_for_callback
-            .borrow_mut()
-            .push((id.clone(), action));
+        events_for_callback.borrow_mut().push((id.clone(), action));
         if id == "first" && action == SemanticAction::Focus {
             target_for_callback
                 .borrow()
