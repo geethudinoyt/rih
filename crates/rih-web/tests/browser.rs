@@ -132,6 +132,53 @@ fn accessibility_dom_bridge_rebuilds_nodes_when_focus_capabilities_change() {
 }
 
 #[wasm_bindgen_test]
+fn accessibility_dom_bridge_drops_removed_nodes_and_their_event_handlers() {
+    let host = document().create_element("div").unwrap();
+    document().body().unwrap().append_child(&host).unwrap();
+    let actions = Rc::new(RefCell::new(
+        Vec::<(String, SemanticAction, Option<String>)>::new(),
+    ));
+    let received = Rc::clone(&actions);
+    let mut bridge = AccessibilityDomBridge::attach(&host, move |id, action, value| {
+        received.borrow_mut().push((id, action, value));
+    });
+
+    bridge.sync(&accessible_sample("start")).unwrap();
+    let button = host
+        .query_selector("button[data-rih-semantic-id='save']")
+        .unwrap()
+        .unwrap();
+    let input: HtmlInputElement = host
+        .query_selector("input[data-rih-semantic-id='query']")
+        .unwrap()
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    let mut reduced_tree = accessible_sample("start");
+    reduced_tree.children.pop();
+    bridge.sync(&reduced_tree).unwrap();
+
+    let retained_button = host
+        .query_selector("button[data-rih-semantic-id='save']")
+        .unwrap()
+        .unwrap();
+    assert!(button.is_same_node(Some(&retained_button)));
+    assert!(host
+        .query_selector("input[data-rih-semantic-id='query']")
+        .unwrap()
+        .is_none());
+    let action_count = actions.borrow().len();
+    input.set_value("detached edit");
+    input
+        .dispatch_event(&InputEvent::new("input").unwrap())
+        .unwrap();
+    assert_eq!(actions.borrow().len(), action_count);
+
+    drop(bridge);
+    document().body().unwrap().remove_child(&host).unwrap();
+}
+
+#[wasm_bindgen_test]
 fn accessibility_dom_bridge_emits_actions_preserves_controls_and_rejects_bad_names() {
     let host = document().create_element("div").unwrap();
     document().body().unwrap().append_child(&host).unwrap();
@@ -235,6 +282,16 @@ fn accessibility_dom_bridge_emits_actions_preserves_controls_and_rejects_bad_nam
         Rect::ZERO,
     ));
     assert!(bridge.sync(&invalid).is_err());
+    let still_present = host
+        .query_selector("button[data-rih-semantic-id='save']")
+        .unwrap()
+        .unwrap();
+    assert!(button.is_same_node(Some(&still_present)));
+
+    let mut invalid_actions = SemanticNode::new("query", SemanticRole::TextInput, Rect::ZERO);
+    invalid_actions.label = Some("Search query".to_owned());
+    invalid_actions.actions.push(SemanticAction::Focus);
+    assert!(bridge.sync(&invalid_actions).is_err());
     let still_present = host
         .query_selector("button[data-rih-semantic-id='save']")
         .unwrap()
