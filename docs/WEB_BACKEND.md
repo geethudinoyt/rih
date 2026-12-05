@@ -95,7 +95,7 @@ Run this checklist against the actual embedding application, not just the standa
 - Starting at the address bar, Tab and Shift+Tab traverse controls in the intended visual order, with a visible focus indicator and no keyboard trap.
 - Enter and Space activate each button exactly once; text inputs accept typing, deletion, selection, paste, and emoji without losing the caret after a frame update.
 - Focus moves from the canvas/widget state into the DOM mirror and back without being stolen by an unfocused semantic snapshot; removed controls disappear from both tab order and accessibility tree.
-- A screen reader announces each control's name, role, current value, and focus state; decorative/canvas-only content is not duplicated or exposed as unlabeled controls.
+- A screen reader announces each control's name, role, current value, focus state, and optional description correctly; custom chart descriptions are useful and not duplicated, stale, or misleading. Decorative/canvas-only content is not exposed as an unlabeled control.
 - At 200% zoom and in high-contrast/forced-colors mode, controls remain visible, ordered, operable, and associated with the correct canvas content.
 - Repeat with at least NVDA + Firefox and NVDA + Chrome on Windows, and VoiceOver + Safari on macOS before making a browser support claim. Other OS/browser combinations remain unverified until run.
 

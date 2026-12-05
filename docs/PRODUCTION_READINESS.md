@@ -12,8 +12,8 @@ The repository's stated direction is a Rust UI framework for desktop (Windows, m
 | Showcase visual regression | `hero` example renders the committed dashboard image; a test decodes the checked-in PNG and compares every RGB pixel against a fresh render | Pixel comparison passes locally and on CI (run `47365482135`) |
 | Native desktop | Initial Winit event loop and Softbuffer software-presentation adapter | Linux/Xvfb keyboard, clipboard, pointer, focus-loss, resize, and presentation smoke passes at 100% and 150% X11 scale; native resize/presentation runtime smoke passes on Windows and macOS; real per-monitor transitions, full native input validation, and accessibility still need coverage |
 | Text shaping and editing | Backend-neutral contract, validation, optional Cosmic Text provider, grapheme-safe editing, underlined IME preedit, shaped TextField geometry, caret affinity at bidi/wrap boundaries, visual selection segments, focused-caret publication to Winit, bounded local undo/redo, and clipboard support | Complex bidi/ligature edge cases, cross-platform native input behavior, and end-to-end OS IME candidate behavior remain incomplete |
-| Accessibility | Internal semantic tree, explicit `TextField` accessible labels, accessible-name/action validation, and an experimental Web semantic DOM bridge | No native bridge or screen-reader/keyboard-only acceptance; Web bridge still needs layout, selection/IME integration, and acceptance |
-| WebAssembly | `rih-web` software framebuffer surface, Canvas 2D presentation, input/resize/textarea adapters, and experimental semantic DOM bridge | Nine input/resize/textarea tests pass in Chrome and Firefox on CI run `47477696834`; the new DOM bridge is being tested on the next change. Layout alignment, selection/IME integration, screen-reader acceptance, and production support remain open |
+| Accessibility | Internal semantic tree with names, descriptions, values, bounds, and actions; widget-level descriptions for buttons, text fields, containers, and custom canvases; experimental Web DOM bridge | Web DOM role/name/description propagation passes Chrome/Firefox tests, but native bridges, layout alignment, selection/IME integration, and keyboard-only/screen-reader acceptance remain open |
+| WebAssembly | `rih-web` software framebuffer surface, Canvas 2D presentation, input/resize/textarea adapters, and experimental semantic DOM bridge | Chrome and Firefox suites, including a widget-frame-to-DOM integration test, pass on run `47564115660`. Layout alignment, text-selection/IME integration, screen-reader acceptance, and production support remain open |
 | Android and iOS | No native mobile backend | Not implemented |
 | Studio | In-memory design tree with iterative validation, ID lookup, validated insert/remove, and cycle-safe subtree moves | Persistence, interactive editor, live preview, and stable schema compatibility are not implemented |
 
@@ -21,7 +21,7 @@ The current desktop adapter is not evidence of support for every desktop operati
 
 ## Program progress dashboard
 
-The bars below count **explicit verification gates**, not a percentage of Flutter parity or total product completeness. The engine is usable for prototyping: core/layout/render/widgets/text tests and the deterministic hero regression pass, and CI exercises Linux/Xvfb input/presentation plus macOS/Windows window resize/presentation smoke. Those results do not establish a stable public API or production support. Web work is in prototype validation: the nine-test browser suite passes in Chrome and Firefox on run `47477696834`. Android/iOS backends and the interactive Studio remain unimplemented.
+The bars below count **explicit verification gates**, not a percentage of Flutter parity or total product completeness. The engine is usable for prototyping: core/layout/render/widgets/text tests and the deterministic hero regression pass, and CI exercises Linux/Xvfb input/presentation plus macOS/Windows window resize/presentation smoke. Those results do not establish a stable public API or production support. Web work remains in prototype validation: browser input/IME, resize, and semantic DOM integration suites pass in Chrome and Firefox on run `47564115660`, while manual accessibility and embedding acceptance remain open. Android/iOS backends and the interactive Studio remain unimplemented.
 
 **Desktop alpha evidence: 4 / 8 gates**
 
@@ -36,7 +36,7 @@ The bars below count **explicit verification gates**, not a percentage of Flutte
 7. Native accessibility bridges with screen-reader acceptance — **open**.
 8. Stable support matrix/API policy, release packaging, and performance budgets — **open**.
 
-**WebAssembly:** prototype implementation and Chrome/Firefox browser smoke are present; browser accessibility, real-browser/OS IME, and embedding-level widget integration remain open. **Android/iOS and interactive Studio:** not production milestones yet; mobile backends, Studio editor/persistence, and schema compatibility remain unimplemented. No platform is called production-ready until its own acceptance evidence is recorded.
+**WebAssembly:** prototype implementation and Chrome/Firefox browser smoke are present; manual screen-reader/keyboard acceptance, real-browser/OS IME, layout alignment, and full embedding-app focus/selection synchronization remain open. **Android/iOS and interactive Studio:** not production milestones yet; mobile backends, Studio editor/persistence, and schema compatibility remain unimplemented. No platform is called production-ready until its own acceptance evidence is recorded.
 
 ## Release acceptance criteria
 
