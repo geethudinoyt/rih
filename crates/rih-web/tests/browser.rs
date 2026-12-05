@@ -118,6 +118,12 @@ fn accessibility_dom_bridge_emits_actions_preserves_controls_and_rejects_bad_nam
         button.get_attribute("data-rih-width").as_deref(),
         Some("80")
     );
+    let button_html: HtmlElement = button.clone().dyn_into().unwrap();
+    assert_eq!(button_html.tab_index(), 0);
+    button_html.focus().unwrap();
+    assert!(document()
+        .active_element()
+        .is_some_and(|active| active.is_same_node(Some(button.unchecked_ref()))));
     button
         .dispatch_event(&web_sys::Event::new("click").unwrap())
         .unwrap();
@@ -134,6 +140,10 @@ fn accessibility_dom_bridge_emits_actions_preserves_controls_and_rejects_bad_nam
     );
     assert_eq!(input.get_attribute("role").as_deref(), Some("textbox"));
     assert_eq!(input.value(), "a🌏");
+    assert_eq!(input.unchecked_ref::<HtmlElement>().tab_index(), 0);
+    assert!(button
+        .next_element_sibling()
+        .is_some_and(|next| next.is_same_node(Some(input.unchecked_ref()))));
     input.focus().unwrap();
     input.set_selection_range(1, 3).unwrap();
     input.set_value("xy🌏");
@@ -144,6 +154,9 @@ fn accessibility_dom_bridge_emits_actions_preserves_controls_and_rejects_bad_nam
     assert!(actions
         .borrow()
         .contains(&("save".to_owned(), SemanticAction::Click, None,)));
+    assert!(actions
+        .borrow()
+        .contains(&("save".to_owned(), SemanticAction::Focus, None,)));
     assert!(actions
         .borrow()
         .contains(&("query".to_owned(), SemanticAction::Focus, None,)));

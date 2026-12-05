@@ -1,8 +1,9 @@
 //! DOM accessibility mirror for RIH semantic trees.
 //!
 //! The bridge creates native HTML controls from a validated `SemanticNode` tree, preserving
-//! matching DOM elements between sync calls so focus and ongoing text entry are not routinely
-//! discarded. The host owns the mount element and routes the reported actions to its widget tree.
+//! matching DOM elements between sync calls when IDs, roles, and action capabilities stay stable,
+//! so focus and ongoing text entry are not routinely discarded. The host owns the mount element
+//! and routes the reported actions to its widget tree.
 
 #[cfg(target_arch = "wasm32")]
 use std::{
@@ -45,6 +46,7 @@ pub struct AccessibilityDomBridge {
 struct DomEntry {
     element: Element,
     role: SemanticRole,
+    actions: Vec<SemanticAction>,
     target: EventTarget,
     handlers: Vec<DomListener>,
 }
@@ -77,7 +79,7 @@ impl AccessibilityDomBridge {
     /// Reconciles the DOM with a new semantic tree.
     ///
     /// Validation happens before DOM mutation. Controls and images require a non-empty semantic
-    /// label. Existing elements with unchanged IDs/roles are reused; updates to an already-focused
+    /// label. Existing elements with unchanged IDs, roles, and action capabilities are reused; updates to an already-focused
     /// input preserve its UTF-16 selection when the text value changes. Focus is moved to nodes
     /// marked focused by RIH, but is not forcibly blurred by a later unfocused snapshot.
     pub fn sync(&mut self, root: &SemanticNode) -> Result<(), wasm_bindgen::JsValue> {
@@ -108,7 +110,7 @@ impl AccessibilityDomBridge {
         node: &SemanticNode,
     ) -> Result<Element, wasm_bindgen::JsValue> {
         let entry = match self.nodes.remove(&node.id) {
-            Some(entry) if entry.role == node.role => entry,
+            Some(entry) if entry.role == node.role && entry.actions == node.actions => entry,
             Some(entry) => {
                 drop(entry);
                 create_entry(document, node, Rc::clone(&self.callback))?
@@ -195,6 +197,7 @@ fn create_entry(
     Ok(DomEntry {
         element,
         role: node.role,
+        actions: node.actions.clone(),
         target,
         handlers,
     })
@@ -304,7 +307,7 @@ fn update_node(element: &Element, node: &SemanticNode) -> Result<(), wasm_bindge
 
     if node.actions.contains(&SemanticAction::Focus) {
         element.set_attribute("tabindex", "0")?;
-    } else if node.role == SemanticRole::Container || node.role == SemanticRole::Canvas {
+    } else {
         element.remove_attribute("tabindex")?;
     }
     Ok(())

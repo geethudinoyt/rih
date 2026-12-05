@@ -164,6 +164,12 @@ impl SemanticNode {
                     });
                 }
             }
+            if node.focused && !node.actions.contains(&SemanticAction::Focus) {
+                return Err(SemanticValidationError::MissingAccessibleAction {
+                    id: node.id.clone(),
+                    action: SemanticAction::Focus,
+                });
+            }
             pending.extend(node.children.iter().rev());
         }
         Ok(())
@@ -310,6 +316,16 @@ mod tests {
             Err(SemanticValidationError::MissingAccessibleAction {
                 id: "save".to_owned(),
                 action: SemanticAction::Click,
+            })
+        );
+
+        let mut focused_group = SemanticNode::new("group", SemanticRole::Container, Rect::ZERO);
+        focused_group.focused = true;
+        assert_eq!(
+            focused_group.validate_accessible_tree(),
+            Err(SemanticValidationError::MissingAccessibleAction {
+                id: "group".to_owned(),
+                action: SemanticAction::Focus,
             })
         );
     }
