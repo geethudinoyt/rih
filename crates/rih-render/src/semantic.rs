@@ -33,6 +33,7 @@ pub enum SemanticValidationError {
     DuplicateId(String),
     InvalidBounds(String),
     MissingAccessibleName(String),
+    MissingAccessibleAction { id: String, action: SemanticAction },
     MultipleFocusedNodes { first: String, second: String },
 }
 
@@ -44,6 +45,12 @@ impl std::fmt::Display for SemanticValidationError {
             Self::InvalidBounds(id) => write!(formatter, "invalid bounds for semantic node: {id}"),
             Self::MissingAccessibleName(id) => {
                 write!(formatter, "semantic control has no accessible name: {id}")
+            }
+            Self::MissingAccessibleAction { id, action } => {
+                write!(
+                    formatter,
+                    "semantic control {id} does not support {action:?}"
+                )
             }
             Self::MultipleFocusedNodes { first, second } => write!(
                 formatter,
@@ -119,7 +126,7 @@ impl SemanticNode {
         Ok(())
     }
 
-    /// Validates that controls and images expose a non-empty accessible name.
+    /// Validates accessible names for controls/images and required actions for buttons/text inputs.
     ///
     /// This check is intentionally separate from [`Self::validate_tree`]: unnamed nodes may still
     /// be useful to renderers or internal tools, but must not be exposed as accessible controls.
@@ -129,7 +136,10 @@ impl SemanticNode {
         while let Some(node) = pending.pop() {
             let needs_name = matches!(
                 node.role,
-                SemanticRole::Button | SemanticRole::TextInput | SemanticRole::Image
+                SemanticRole::Window
+                    | SemanticRole::Button
+                    | SemanticRole::TextInput
+                    | SemanticRole::Image
             );
             if needs_name
                 && !node
@@ -140,6 +150,19 @@ impl SemanticNode {
                 return Err(SemanticValidationError::MissingAccessibleName(
                     node.id.clone(),
                 ));
+            }
+            let required_actions: &[SemanticAction] = match node.role {
+                SemanticRole::Button => &[SemanticAction::Click, SemanticAction::Focus],
+                SemanticRole::TextInput => &[SemanticAction::Focus, SemanticAction::SetValue],
+                _ => &[],
+            };
+            for action in required_actions {
+                if !node.actions.contains(action) {
+                    return Err(SemanticValidationError::MissingAccessibleAction {
+                        id: node.id.clone(),
+                        action: *action,
+                    });
+                }
             }
             pending.extend(node.children.iter().rev());
         }
@@ -240,12 +263,24 @@ mod tests {
     fn accessible_tree_requires_names_for_controls_and_images() {
         let mut root = SemanticNode::new("root", SemanticRole::Container, Rect::ZERO);
         for (id, role, label) in [
+            ("main", SemanticRole::Window, "Main window"),
             ("submit", SemanticRole::Button, "Submit"),
             ("query", SemanticRole::TextInput, "Search query"),
             ("logo", SemanticRole::Image, "Company logo"),
         ] {
             let mut node = SemanticNode::new(id, role, Rect::new(0.0, 0.0, 10.0, 10.0));
             node.label = Some(label.to_owned());
+            match role {
+                SemanticRole::Button => {
+                    node.actions
+                        .extend([SemanticAction::Click, SemanticAction::Focus]);
+                }
+                SemanticRole::TextInput => {
+                    node.actions
+                        .extend([SemanticAction::Focus, SemanticAction::SetValue]);
+                }
+                _ => {}
+            }
             root.children.push(node);
         }
         assert_eq!(root.validate_accessible_tree(), Ok(()));
@@ -263,6 +298,20 @@ mod tests {
                 ))
             );
         }
+    }
+
+    #[test]
+    fn accessible_tree_rejects_controls_without_operable_actions() {
+        let mut button = SemanticNode::new("save", SemanticRole::Button, Rect::ZERO);
+        button.label = Some("Save".to_owned());
+        button.actions.push(SemanticAction::Focus);
+        assert_eq!(
+            button.validate_accessible_tree(),
+            Err(SemanticValidationError::MissingAccessibleAction {
+                id: "save".to_owned(),
+                action: SemanticAction::Click,
+            })
+        );
     }
 
     #[test]

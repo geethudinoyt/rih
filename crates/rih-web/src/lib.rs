@@ -5,8 +5,10 @@
 //! textarea text/IME events. It includes DOM/UTF-8 selection conversion helpers. The embedding
 //! application owns layout, frame scheduling, event dispatch, applying resize changes to the
 //! surface and widget-to-textarea state routing; the app chooses browser default-action policy.
-//! No browser accessibility bridge is provided. See the repository's `docs/WEB_BACKEND.md`
-//! integration guide and [`input`] for the available adapters.
+//! The optional wasm-only `accessibility::AccessibilityDomBridge` mirrors validated semantic
+//! trees into native DOM controls; the host must route its action callbacks and style the mount,
+//! and screen-reader acceptance is still required. See the repository's `docs/WEB_BACKEND.md`
+//! integration guide and [`input`] for available adapters.
 
 use std::{error::Error, fmt};
 
@@ -15,6 +17,7 @@ use rih_render::{
     DisplayList, DrawCommand, Framebuffer, FramebufferError, Rasterizer, Transform2D,
 };
 
+pub mod accessibility;
 pub mod input;
 
 /// Error while sizing a browser canvas-backed surface.

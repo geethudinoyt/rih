@@ -3,8 +3,11 @@
 use std::{cell::RefCell, rc::Rc};
 
 use rih_core::{Color, Event, Rect};
-use rih_render::{BorderRadius, Brush, DisplayList, DrawCommand};
+use rih_render::{
+    BorderRadius, Brush, DisplayList, DrawCommand, SemanticAction, SemanticNode, SemanticRole,
+};
 use rih_web::{
+    accessibility::AccessibilityDomBridge,
     input::{
         sync_textarea_state, textarea_selection, CanvasInputListeners, CanvasInputOptions,
         CanvasResizeObserver, TextAreaEvent, TextInputListeners, TextSelection,
@@ -15,8 +18,8 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::{
     CanvasRenderingContext2d, CompositionEvent, CompositionEventInit, HtmlCanvasElement,
-    HtmlElement, HtmlTextAreaElement, ImageData, InputEvent, InputEventInit, KeyboardEvent,
-    KeyboardEventInit, PointerEvent, PointerEventInit, WheelEvent, WheelEventInit,
+    HtmlElement, HtmlInputElement, HtmlTextAreaElement, ImageData, InputEvent, InputEventInit,
+    KeyboardEvent, KeyboardEventInit, PointerEvent, PointerEventInit, WheelEvent, WheelEventInit,
 };
 
 wasm_bindgen_test_configure!(run_in_browser);
@@ -60,6 +63,130 @@ fn solid_rect(color: Color, rect: Rect) -> DisplayList {
         backdrop: None,
     });
     list
+}
+
+fn accessible_sample(value: &str) -> SemanticNode {
+    let mut root = SemanticNode::new("app", SemanticRole::Container, Rect::ZERO);
+    let mut button = SemanticNode::new(
+        "save",
+        SemanticRole::Button,
+        Rect::new(4.0, 8.0, 80.0, 30.0),
+    );
+    button.label = Some("Save document".to_owned());
+    button
+        .actions
+        .extend([SemanticAction::Click, SemanticAction::Focus]);
+    let mut field = SemanticNode::new(
+        "query",
+        SemanticRole::TextInput,
+        Rect::new(4.0, 48.0, 200.0, 32.0),
+    );
+    field.label = Some("Search query".to_owned());
+    field.value = Some(value.to_owned());
+    field
+        .actions
+        .extend([SemanticAction::Focus, SemanticAction::SetValue]);
+    root.children.extend([button, field]);
+    root
+}
+
+#[wasm_bindgen_test]
+fn accessibility_dom_bridge_emits_actions_preserves_controls_and_rejects_bad_names() {
+    let host = document().create_element("div").unwrap();
+    document().body().unwrap().append_child(&host).unwrap();
+
+    let actions = Rc::new(RefCell::new(
+        Vec::<(String, SemanticAction, Option<String>)>::new(),
+    ));
+    let received = Rc::clone(&actions);
+    let mut bridge = AccessibilityDomBridge::attach(&host, move |id, action, value| {
+        received.borrow_mut().push((id, action, value));
+    });
+    bridge.sync(&accessible_sample("a🌏")).unwrap();
+
+    let button = host
+        .query_selector("button[data-rih-semantic-id='save']")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        button.get_attribute("aria-label").as_deref(),
+        Some("Save document")
+    );
+    assert_eq!(button.get_attribute("role").as_deref(), Some("button"));
+    assert_eq!(button.get_attribute("data-rih-x").as_deref(), Some("4"));
+    assert_eq!(
+        button.get_attribute("data-rih-width").as_deref(),
+        Some("80")
+    );
+    button
+        .dispatch_event(&web_sys::Event::new("click").unwrap())
+        .unwrap();
+
+    let input: HtmlInputElement = host
+        .query_selector("input[data-rih-semantic-id='query']")
+        .unwrap()
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    assert_eq!(
+        input.get_attribute("aria-label").as_deref(),
+        Some("Search query")
+    );
+    assert_eq!(input.get_attribute("role").as_deref(), Some("textbox"));
+    assert_eq!(input.value(), "a🌏");
+    input.focus().unwrap();
+    input.set_selection_range(1, 3).unwrap();
+    input.set_value("xy🌏");
+    input.set_selection_range(2, 4).unwrap();
+    input
+        .dispatch_event(&InputEvent::new("input").unwrap())
+        .unwrap();
+    assert!(actions
+        .borrow()
+        .contains(&("save".to_owned(), SemanticAction::Click, None,)));
+    assert!(actions
+        .borrow()
+        .contains(&("query".to_owned(), SemanticAction::Focus, None,)));
+    assert!(actions.borrow().contains(&(
+        "query".to_owned(),
+        SemanticAction::SetValue,
+        Some("xy🌏".to_owned()),
+    )));
+
+    let updated_input = input.clone();
+    bridge.sync(&accessible_sample("xyz🌏")).unwrap();
+    let reconciled: HtmlInputElement = host
+        .query_selector("input[data-rih-semantic-id='query']")
+        .unwrap()
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    assert!(updated_input.is_same_node(Some(reconciled.unchecked_ref())));
+    assert_eq!(reconciled.value(), "xyz🌏");
+    assert_eq!(reconciled.selection_start().unwrap(), Some(2));
+    assert_eq!(reconciled.selection_end().unwrap(), Some(4));
+
+    let mut invalid = SemanticNode::new("app", SemanticRole::Container, Rect::ZERO);
+    invalid.children.push(SemanticNode::new(
+        "unnamed",
+        SemanticRole::TextInput,
+        Rect::ZERO,
+    ));
+    assert!(bridge.sync(&invalid).is_err());
+    let still_present = host
+        .query_selector("button[data-rih-semantic-id='save']")
+        .unwrap()
+        .unwrap();
+    assert!(button.is_same_node(Some(&still_present)));
+
+    let before_drop = actions.borrow().len();
+    drop(bridge);
+    assert!(host.first_child().is_none());
+    button
+        .dispatch_event(&web_sys::Event::new("click").unwrap())
+        .unwrap();
+    assert_eq!(actions.borrow().len(), before_drop);
+    document().body().unwrap().remove_child(&host).unwrap();
 }
 
 #[wasm_bindgen_test]

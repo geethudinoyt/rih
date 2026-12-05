@@ -1,6 +1,6 @@
 # WebAssembly backend integration
 
-`rih-web` is an early browser backend for software-rendered RIH frames. It uploads a CPU-rendered RGBA framebuffer to a Canvas 2D context and translates selected browser events into `rih_core::Event`. It does **not** own an application loop, layout tree, widget tree, DOM accessibility tree, or textarea/widget synchronization.
+`rih-web` is an early browser backend for software-rendered RIH frames. It uploads a CPU-rendered RGBA framebuffer to a Canvas 2D context and translates selected browser events into `rih_core::Event`. It does **not** own an application loop, layout tree, widget tree, or textarea/widget synchronization. An optional `AccessibilityDomBridge` mirrors a validated semantic tree into native HTML controls, but the embedding app owns styling, action routing, and full text-selection/IME synchronization.
 
 ## Run the minimal demo
 
@@ -65,18 +65,41 @@ The canvas must have a stable CSS box, for example:
 
 An application normally uses responsive CSS instead of fixed dimensions. `CanvasResizeObserver::attach` emits initial and changed `(css_width, css_height, device_pixel_ratio)` values; use that callback to update `WebSurface` and the input listener's logical size. It also listens to `window.resize`, coalesces duplicate measurements, and exposes `refresh()` for a `matchMedia` resolution-change handler. It does not resize the surface or canvas automatically; the application owns that state transition.
 
+## Accessible DOM mirror (prototype)
+
+`rih_web::accessibility::AccessibilityDomBridge` can synchronize a `SemanticNode` tree into a dedicated mount element. It emits native `<button>` and `<input type="text">` controls, grouped containers, text spans, and named image nodes. Before changing the DOM it calls `validate_accessible_tree`, which rejects unnamed regions, controls, and images, and requires button click/focus plus text-input focus/value actions. Stable IDs and roles reuse existing elements across syncs; each node exposes RIH logical bounds through `data-rih-x`, `data-rih-y`, `data-rih-width`, and `data-rih-height` attributes for host styling. Dropping the bridge removes its generated controls and event handlers.
+
+The action callback reports `(widget_id, action, optional_value)`. A host can route `Click` and `Focus` through `UiApp::perform_action`, and `SetValue` through `UiApp::set_value`. Example:
+
+```rust,ignore
+let app = Rc::new(RefCell::new(app));
+let action_app = Rc::clone(&app);
+let mut bridge = AccessibilityDomBridge::attach(&a11y_mount, move |id, action, value| {
+    let mut app = action_app.borrow_mut();
+    match action {
+        SemanticAction::SetValue => {
+            if let Some(value) = value { app.set_value(&id, &value); }
+        }
+        _ => { app.perform_action(&id, action); }
+    }
+});
+bridge.sync(&semantic_root)?;
+```
+
+Use a dedicated mount element and keep its DOM order/bounds styled consistently with the canvas. The bridge is an initial DOM representation, not a complete accessibility guarantee: it does not yet synchronize text selection/caret or IME state with widgets, automatically position controls over canvas geometry, or hide duplicate canvas semantics. Screen-reader and keyboard-only acceptance must be performed before relying on it.
+
 ## Text input and IME
 
 Use a focused `<textarea>` (it may be visually hidden if the product's interaction model permits that) with `TextInputListeners` to receive committed `TextInput` and IME `ImePreedit` events. `attach_detailed` additionally reports full post-edit value/input-type snapshots—including deletion events where `InputEvent.data` is null—and selection changes. Keep this textarea as the browser's actual text-input target; the canvas listener does not automatically mirror key events from a separately focused textarea.
 
-The embedding application must coordinate textarea focus with the active text widget and route emitted text/composition events to the widget runtime. `sync_textarea_state` writes value, focus, and anchor/focus selection using UTF-8 byte offsets while converting to the UTF-16 offsets required by the DOM; `textarea_selection` performs the reverse conversion. The host still has to connect those helpers to the active widget's state and edits. `TextField::with_accessible_label` supplies an explicit accessible name in RIH's semantic node; a placeholder alone is not treated as a label. `rih-web` does not yet expose that semantic tree as DOM controls or automatically apply the label to the textarea. The adapter does not provide caret geometry to the browser, position the OS IME candidate window, or implement a complete keyboard/accessibility strategy. Verify composition and focus behavior in each supported browser/OS combination before relying on it.
+The embedding application must coordinate textarea focus with the active text widget and route emitted text/composition events to the widget runtime. `sync_textarea_state` writes value, focus, and anchor/focus selection using UTF-8 byte offsets while converting to the UTF-16 offsets required by the DOM; `textarea_selection` performs the reverse conversion. The host still has to connect those helpers to the active widget's state and edits. `TextField::with_accessible_label` supplies an explicit accessible name in RIH's semantic node; a placeholder alone is not treated as a label. `AccessibilityDomBridge` can expose semantic controls separately, but it does not automatically apply labels or synchronize selection/IME between its inputs, the textarea, and the widget. The adapter does not provide caret geometry to the browser, position the OS IME candidate window, or implement a complete keyboard/accessibility strategy. Verify composition and focus behavior in each supported browser/OS combination before relying on it.
 
 ## Current boundaries
 
 - Software rendering and Canvas 2D presentation; no GPU backend or worker/offscreen-canvas integration.
 - A canvas `ResizeObserver` plus window-resize notifier is available, including a manual `refresh` for DPR media-query changes; the app must still resize the surface and schedule frames.
 - Pointer, wheel, keyboard, focus, text, and composition event adapters; the host app owns event dispatch and browser default-action policy.
-- No browser accessibility bridge or screen-reader acceptance evidence. A RIH semantic tree is not itself DOM accessibility support.
+- The optional semantic DOM bridge creates native controls, but styling/layout alignment, full selection/IME synchronization, duplicate-canvas handling, keyboard-only integration, and screen-reader acceptance remain open.
 - Browser smoke tests are configured in CI. A green browser-job result is required for runtime evidence; wasm compilation alone only proves that the adapter builds.
 
 See [`PRODUCTION_READINESS.md`](PRODUCTION_READINESS.md) for the project-wide support status and remaining acceptance criteria.
