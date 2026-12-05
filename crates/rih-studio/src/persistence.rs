@@ -39,12 +39,22 @@ pub struct DesignNodeRecord {
 pub enum DesignCodecError {
     Parse(serde_json::Error),
     Serialize(serde_json::Error),
-    UnsupportedVersion { found: u32, supported: u32 },
+    UnsupportedVersion {
+        found: u32,
+        supported: u32,
+    },
     EmptyDocument,
     NodeCountOverflow,
-    RootHasParent { parent_index: u64 },
-    MissingParent { node_index: usize },
-    InvalidParentIndex { node_index: usize, parent_index: u64 },
+    RootHasParent {
+        parent_index: u64,
+    },
+    MissingParent {
+        node_index: usize,
+    },
+    InvalidParentIndex {
+        node_index: usize,
+        parent_index: u64,
+    },
     InvalidTree(DesignValidationError),
 }
 
@@ -62,10 +72,16 @@ impl fmt::Display for DesignCodecError {
                 formatter.write_str("design document exceeds the schema index range")
             }
             Self::RootHasParent { parent_index } => {
-                write!(formatter, "root node must not have parent index {parent_index}")
+                write!(
+                    formatter,
+                    "root node must not have parent index {parent_index}"
+                )
             }
             Self::MissingParent { node_index } => {
-                write!(formatter, "non-root node at index {node_index} has no parent")
+                write!(
+                    formatter,
+                    "non-root node at index {node_index} has no parent"
+                )
             }
             Self::InvalidParentIndex {
                 node_index,
@@ -76,7 +92,7 @@ impl fmt::Display for DesignCodecError {
             ),
             Self::InvalidTree(error) => {
                 write!(formatter, "cannot persist invalid design tree: {error}")
-            },
+            }
         }
     }
 }
@@ -105,12 +121,7 @@ impl DesignDocument {
                 kind: node.kind.clone(),
                 parent_index,
             });
-            pending.extend(
-                node.children
-                    .iter()
-                    .rev()
-                    .map(|child| (child, Some(index))),
-            );
+            pending.extend(node.children.iter().rev().map(|child| (child, Some(index))));
         }
         Ok(Self {
             schema_version: DESIGN_SCHEMA_VERSION,
@@ -138,7 +149,9 @@ impl DesignDocument {
         let mut parents = Vec::with_capacity(self.nodes.len());
         for (node_index, record) in self.nodes.iter().enumerate() {
             if record.id.trim().is_empty() {
-                return Err(DesignCodecError::InvalidTree(DesignValidationError::EmptyId));
+                return Err(DesignCodecError::InvalidTree(
+                    DesignValidationError::EmptyId,
+                ));
             }
             if record.kind.trim().is_empty() {
                 return Err(DesignCodecError::InvalidTree(
@@ -259,7 +272,8 @@ mod tests {
             DesignNode::new("first", "Button"),
             DesignNode::new("second", "TextField"),
         ]);
-        root.children.extend([panel, DesignNode::new("footer", "Text")]);
+        root.children
+            .extend([panel, DesignNode::new("footer", "Text")]);
 
         let json = root.to_json_pretty().unwrap();
         assert!(json.contains("\"schema_version\": 1"));
@@ -391,7 +405,9 @@ mod tests {
         let mut root = DesignNode::new("node-0", "Container");
         let mut current = &mut root;
         for index in 1..depth {
-            current.children.push(DesignNode::new(format!("node-{index}"), "Container"));
+            current
+                .children
+                .push(DesignNode::new(format!("node-{index}"), "Container"));
             current = current.children.last_mut().unwrap();
         }
 
