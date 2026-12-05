@@ -83,6 +83,7 @@ fn accessible_sample(value: &str) -> SemanticNode {
     );
     field.label = Some("Search query".to_owned());
     field.value = Some(value.to_owned());
+    field.focused = true;
     field
         .actions
         .extend([SemanticAction::Focus, SemanticAction::SetValue]);
@@ -103,6 +104,14 @@ fn accessibility_dom_bridge_emits_actions_preserves_controls_and_rejects_bad_nam
         received.borrow_mut().push((id, action, value));
     });
     bridge.sync(&accessible_sample("a🌏")).unwrap();
+
+    let initially_focused_input = host
+        .query_selector("input[data-rih-semantic-id='query']")
+        .unwrap()
+        .unwrap();
+    assert!(document().active_element().is_some_and(|active| {
+        active.is_same_node(Some(initially_focused_input.unchecked_ref()))
+    }));
 
     let button = host
         .query_selector("button[data-rih-semantic-id='save']")

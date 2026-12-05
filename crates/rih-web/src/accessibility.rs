@@ -90,14 +90,32 @@ impl AccessibilityDomBridge {
             .owner_document()
             .ok_or_else(|| wasm_bindgen::JsValue::from_str("accessibility host has no document"))?;
         let mut live_ids = HashSet::new();
+        let mut focused_id = None;
         let mut pending = vec![root];
         while let Some(node) = pending.pop() {
             live_ids.insert(node.id.as_str());
+            if node.focused {
+                focused_id = Some(node.id.as_str());
+            }
             pending.extend(node.children.iter().rev());
         }
 
         let root_element = self.sync_node(&document, root)?;
         sync_children(&self.host, &[root_element])?;
+        // Move focus only after reconciliation: newly created controls cannot receive focus while
+        // detached from the document.
+        if let Some(id) = focused_id {
+            if let Some(entry) = self.nodes.get(id) {
+                let active = document
+                    .active_element()
+                    .is_some_and(|active| active.is_same_node(Some(entry.element.unchecked_ref())));
+                if !active {
+                    if let Some(html) = entry.element.dyn_ref::<web_sys::HtmlElement>() {
+                        html.focus()?;
+                    }
+                }
+            }
+        }
         // Entries not encountered in the latest tree are now detached; dropping them removes
         // their listeners and releases the corresponding wasm closures.
         self.nodes.retain(|id, _| live_ids.contains(id.as_str()));
@@ -124,17 +142,6 @@ impl AccessibilityDomBridge {
             children.push(self.sync_node(document, child)?);
         }
         sync_children(&entry.element, &children)?;
-
-        if node.focused {
-            let active = document
-                .active_element()
-                .is_some_and(|active| active.is_same_node(Some(entry.element.unchecked_ref())));
-            if !active {
-                if let Some(html) = entry.element.dyn_ref::<web_sys::HtmlElement>() {
-                    html.focus()?;
-                }
-            }
-        }
 
         let element = entry.element.clone();
         self.nodes.insert(node.id.clone(), entry);
