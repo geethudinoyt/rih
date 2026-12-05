@@ -400,6 +400,27 @@ mod tests {
                 })
             );
         }
+
+        let mut button = SemanticNode::new("outer", SemanticRole::Button, Rect::ZERO);
+        button.label = Some("Outer action".to_owned());
+        button
+            .actions
+            .extend([SemanticAction::Click, SemanticAction::Focus]);
+        let mut group = SemanticNode::new("wrapper", SemanticRole::Container, Rect::ZERO);
+        let mut nested_button = SemanticNode::new("inner", SemanticRole::Button, Rect::ZERO);
+        nested_button.label = Some("Nested action".to_owned());
+        nested_button
+            .actions
+            .extend([SemanticAction::Click, SemanticAction::Focus]);
+        group.children.push(nested_button);
+        button.children.push(group);
+        assert_eq!(
+            button.validate_accessible_tree(),
+            Err(SemanticValidationError::NestedInteractiveControl {
+                ancestor: "outer".to_owned(),
+                descendant: "inner".to_owned(),
+            })
+        );
     }
 
     #[test]
