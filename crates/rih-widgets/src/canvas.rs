@@ -10,13 +10,15 @@ type DrawFn = Box<dyn Fn(Rect, &mut DisplayList)>;
 
 /// A freeform canvas widget for custom drawing, charts, icons, and bespoke UI components.
 ///
-/// Set an accessible label when the canvas conveys meaningful information that is not otherwise
-/// represented by semantic child nodes. Decorative canvases can remain unlabeled.
+/// Set an accessible label and optional description when the canvas conveys meaningful information
+/// that is not otherwise represented by semantic child nodes. The label should be concise; use the
+/// description for a fuller explanation. Decorative canvases can remain unlabeled.
 pub struct CustomCanvas {
     pub id: String,
     pub style: LayoutStyle,
     draw_fn: DrawFn,
     accessible_label: Option<String>,
+    accessible_description: Option<String>,
 }
 
 impl CustomCanvas {
@@ -30,12 +32,19 @@ impl CustomCanvas {
             style,
             draw_fn: Box::new(draw_fn),
             accessible_label: None,
+            accessible_description: None,
         }
     }
 
     /// Sets an optional accessible name for meaningful canvas content.
     pub fn with_accessible_label(mut self, label: impl Into<String>) -> Self {
         self.accessible_label = Some(label.into());
+        self
+    }
+
+    /// Adds explanatory text that supplements, rather than replaces, the accessible label.
+    pub fn with_accessible_description(mut self, description: impl Into<String>) -> Self {
+        self.accessible_description = Some(description.into());
         self
     }
 }
@@ -60,6 +69,7 @@ impl Widget for CustomCanvas {
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
         let mut node = SemanticNode::new(&self.id, SemanticRole::Canvas, bounds);
         node.label.clone_from(&self.accessible_label);
+        node.description.clone_from(&self.accessible_description);
         node
     }
 }

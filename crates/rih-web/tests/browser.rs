@@ -190,6 +190,7 @@ fn accessibility_dom_bridge_names_only_intentional_container_groups() {
     group_node.children.push(image);
     let mut chart = SemanticNode::new("chart", SemanticRole::Canvas, Rect::ZERO);
     chart.label = Some("Quarterly revenue chart".to_owned());
+    chart.description = Some("Revenue grew steadily across all four quarters.".to_owned());
     let decorative_canvas = SemanticNode::new("decoration", SemanticRole::Canvas, Rect::ZERO);
     root.children.extend([group_node, chart, decorative_canvas]);
     bridge.sync(&root).unwrap();
@@ -222,6 +223,19 @@ fn accessibility_dom_bridge_names_only_intentional_container_groups() {
         chart.get_attribute("aria-label").as_deref(),
         Some("Quarterly revenue chart")
     );
+    assert_eq!(
+        chart.get_attribute("aria-description").as_deref(),
+        Some("Revenue grew steadily across all four quarters.")
+    );
+    root.children[1].description = Some("Updated chart description.".to_owned());
+    bridge.sync(&root).unwrap();
+    assert_eq!(
+        chart.get_attribute("aria-description").as_deref(),
+        Some("Updated chart description.")
+    );
+    root.children[1].description = None;
+    bridge.sync(&root).unwrap();
+    assert_eq!(chart.get_attribute("aria-description"), None);
     let decorative = window
         .query_selector("[data-rih-semantic-id='decoration']")
         .unwrap()

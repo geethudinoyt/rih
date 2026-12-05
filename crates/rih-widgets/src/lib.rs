@@ -647,7 +647,10 @@ mod tests {
         let root = Container::new("root")
             .with_child(
                 CustomCanvas::new("revenue-chart", LayoutStyle::default(), |_, _| {})
-                    .with_accessible_label("Quarterly revenue chart"),
+                    .with_accessible_label("Quarterly revenue chart")
+                    .with_accessible_description(
+                        "Revenue grew steadily across all four quarters.",
+                    ),
             )
             .with_child(CustomCanvas::new(
                 "decoration",
@@ -662,6 +665,10 @@ mod tests {
         assert_eq!(
             semantics[0].label.as_deref(),
             Some("Quarterly revenue chart")
+        );
+        assert_eq!(
+            semantics[0].description.as_deref(),
+            Some("Revenue grew steadily across all four quarters.")
         );
         assert_eq!(semantics[1].role, SemanticRole::Canvas);
         assert_eq!(semantics[1].label, None);

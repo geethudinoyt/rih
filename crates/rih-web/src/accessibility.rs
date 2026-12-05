@@ -368,6 +368,15 @@ fn update_node(element: &Element, node: &SemanticNode) -> Result<(), wasm_bindge
     } else {
         element.remove_attribute("aria-label")?;
     }
+    if let Some(description) = node
+        .description
+        .as_deref()
+        .filter(|description| !description.trim().is_empty())
+    {
+        element.set_attribute("aria-description", description)?;
+    } else {
+        element.remove_attribute("aria-description")?;
+    }
 
     match node.role {
         SemanticRole::Text => {

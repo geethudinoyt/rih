@@ -91,7 +91,10 @@ impl std::error::Error for SemanticValidationError {}
 pub struct SemanticNode {
     pub id: String,
     pub role: SemanticRole,
+    /// Concise accessible name for controls, images, and named groups.
     pub label: Option<String>,
+    /// Additional explanatory text, distinct from the node's accessible name.
+    pub description: Option<String>,
     pub value: Option<String>,
     pub bounds: Rect,
     pub actions: Vec<SemanticAction>,
@@ -105,6 +108,7 @@ impl SemanticNode {
             id: id.into(),
             role,
             label: None,
+            description: None,
             value: None,
             bounds,
             actions: Vec::new(),
