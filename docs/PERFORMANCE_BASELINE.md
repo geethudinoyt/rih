@@ -32,4 +32,23 @@ These numbers suggest where profiling effort may be worthwhile (soft shadows, mu
 cargo bench -p rih-render --bench renderer_primitives -- 30
 ```
 
-Run at least three samples on an otherwise idle, identified machine before comparing a change. Record CPU, OS, Rust version, renderer commit, sample count, and median/spread. A supported-platform performance budget still needs representative hardware, allocation/memory measurements, and a stable benchmark runner.
+Run at least three samples on an otherwise idle, identified machine before comparing a change. Record CPU, OS, Rust version, renderer commit, sample count, and median/spread. A supported-platform performance budget still needs representative hardware, retained-memory measurements, and a stable benchmark runner.
+
+## Allocation-request observations
+
+Three runs of the allocation-instrumented `rasterizer_reuse` benchmark (60 frames per case) produced the same per-frame request counts and bytes each time. The table gives the median timing, but timing from this benchmark is **not directly comparable** to the primitives benchmark because global allocation counting adds overhead.
+
+| Case | Median ms/frame (instrumented) | Allocation calls/frame | Requested bytes/frame |
+| --- | ---: | ---: | ---: |
+| One-shot layered rasterization | 2.386 | 12 | 78,096 |
+| Reused rasterizer, layered scene | 2.374 | 9 | 688 |
+| One-shot backdrop filter | 0.662 | 4 | 40,672 |
+| Reused rasterizer, backdrop filter | 0.671 | 2 | 64 |
+
+This reports successful allocation/reallocation request volume during rendering, **not** peak or retained heap, process RSS, framebuffer memory, cache capacity, or GPU memory. It suggests reuse materially reduces repeated temporary allocation requests in these two scenes; it is not a whole-application memory budget.
+
+Reproduce with:
+
+```sh
+cargo bench -p rih-render --bench rasterizer_reuse -- 60
+```
