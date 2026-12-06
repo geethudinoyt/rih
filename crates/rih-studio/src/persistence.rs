@@ -131,10 +131,19 @@ impl DesignDocument {
 
     /// Validates schema version, node invariants, and preorder parent references.
     pub fn validate(&self) -> Result<(), DesignCodecError> {
-        self.validated_parent_indices().map(|_| ())
+        self.validate_structure(None)
     }
 
     fn validated_parent_indices(&self) -> Result<Vec<Option<usize>>, DesignCodecError> {
+        let mut parents = Vec::with_capacity(self.nodes.len());
+        self.validate_structure(Some(&mut parents))?;
+        Ok(parents)
+    }
+
+    fn validate_structure(
+        &self,
+        mut parents: Option<&mut Vec<Option<usize>>>,
+    ) -> Result<(), DesignCodecError> {
         if self.schema_version != DESIGN_SCHEMA_VERSION {
             return Err(DesignCodecError::UnsupportedVersion {
                 found: self.schema_version,
@@ -146,7 +155,6 @@ impl DesignDocument {
         }
 
         let mut ids = HashSet::with_capacity(self.nodes.len());
-        let mut parents = Vec::with_capacity(self.nodes.len());
         let mut ancestry = Vec::with_capacity(self.nodes.len());
         for (node_index, record) in self.nodes.iter().enumerate() {
             if record.id.trim().is_empty() {
@@ -206,10 +214,12 @@ impl DesignDocument {
                 }
             }
             ancestry.push(node_index);
-            parents.push(parent);
+            if let Some(parents) = parents.as_deref_mut() {
+                parents.push(parent);
+            }
         }
 
-        Ok(parents)
+        Ok(())
     }
 
     /// Validates this flat document and reconstructs its ordered tree iteratively.
