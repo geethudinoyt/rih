@@ -155,7 +155,7 @@ impl DesignDocument {
         }
 
         let mut ids = HashSet::with_capacity(self.nodes.len());
-        let mut ancestry = Vec::with_capacity(self.nodes.len());
+        let mut ancestry = Vec::with_capacity(self.nodes.len().min(64));
         for (node_index, record) in self.nodes.iter().enumerate() {
             if record.id.trim().is_empty() {
                 return Err(DesignCodecError::InvalidTree(
@@ -440,6 +440,32 @@ mod tests {
             DesignNode::from_json("not JSON"),
             Err(DesignCodecError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn validates_and_reconstructs_a_wide_flat_document() {
+        let child_count = 12_000;
+        let mut nodes = Vec::with_capacity(child_count + 1);
+        nodes.push(DesignNodeRecord {
+            id: "root".to_owned(),
+            kind: "Container".to_owned(),
+            parent_index: None,
+        });
+        nodes.extend((0..child_count).map(|index| DesignNodeRecord {
+            id: format!("child-{index}"),
+            kind: "Text".to_owned(),
+            parent_index: Some(0),
+        }));
+        let document = DesignDocument {
+            schema_version: DESIGN_SCHEMA_VERSION,
+            nodes,
+        };
+
+        document.validate().unwrap();
+        let root = document.into_tree().unwrap();
+        assert_eq!(root.children.len(), child_count);
+        assert_eq!(root.children.first().unwrap().id, "child-0");
+        assert_eq!(root.children.last().unwrap().id, "child-11999");
     }
 
     #[test]
