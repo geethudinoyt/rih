@@ -10,12 +10,69 @@ pub mod persistence;
 pub use persistence::{DesignCodecError, DesignDocument, DesignNodeRecord, DESIGN_SCHEMA_VERSION};
 
 /// A node in the visual designer's editable component tree.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Traversal, cloning, equality comparison, and destruction use iterative walks so deeply nested
+/// documents do not depend on the Rust call stack for those operations.
+#[derive(Debug)]
 pub struct DesignNode {
     pub id: String,
     pub kind: String,
     pub children: Vec<DesignNode>,
 }
+
+impl Clone for DesignNode {
+    fn clone(&self) -> Self {
+        let mut records = Vec::new();
+        let mut parents = Vec::new();
+        let mut pending = vec![(self, None::<usize>)];
+        while let Some((node, parent_index)) = pending.pop() {
+            let index = records.len();
+            records.push((node.id.clone(), node.kind.clone()));
+            parents.push(parent_index);
+            pending.extend(node.children.iter().rev().map(|child| (child, Some(index))));
+        }
+
+        let mut assembled: Vec<Option<Self>> = records
+            .into_iter()
+            .map(|(id, kind)| Some(Self::new(id, kind)))
+            .collect();
+        for node_index in (1..assembled.len()).rev() {
+            let parent_index = parents[node_index].expect("every non-root node has a parent");
+            let mut child = assembled[node_index]
+                .take()
+                .expect("each record creates one design node");
+            child.children.reverse();
+            assembled[parent_index]
+                .as_mut()
+                .expect("parents precede their children in preorder")
+                .children
+                .push(child);
+        }
+        let mut root = assembled[0]
+            .take()
+            .expect("cloning a design tree always produces a root");
+        root.children.reverse();
+        root
+    }
+}
+
+impl PartialEq for DesignNode {
+    fn eq(&self, other: &Self) -> bool {
+        let mut pending = vec![(self, other)];
+        while let Some((left, right)) = pending.pop() {
+            if left.id != right.id
+                || left.kind != right.kind
+                || left.children.len() != right.children.len()
+            {
+                return false;
+            }
+            pending.extend(left.children.iter().zip(&right.children));
+        }
+        true
+    }
+}
+
+impl Eq for DesignNode {}
 
 impl Drop for DesignNode {
     fn drop(&mut self) {
@@ -389,5 +446,10 @@ mod tests {
             root.find("node-11999").map(|node| node.kind.as_str()),
             Some("Leaf")
         );
+
+        let mut cloned = root.clone();
+        assert!(cloned == root);
+        cloned.find_mut("node-11999").unwrap().kind = "Different".to_owned();
+        assert!(cloned != root);
     }
 }
