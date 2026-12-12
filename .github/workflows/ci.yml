@@ -63,25 +63,16 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
-      - name: Set up headless Chrome
+      - name: Set up headless Chrome and matching ChromeDriver
         id: chrome
-        uses: browser-actions/setup-chrome@v1
+        uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: stable
-      - name: Install matching ChromeDriver and configure browser binary
+          install-chromedriver: true
+      - name: Configure WebDriver to use the installed Chrome
         env:
           CHROME_BIN: ${{ steps.chrome.outputs.chrome-path }}
-          CHROME_VERSION: ${{ steps.chrome.outputs.chrome-version }}
         run: |
-          curl --fail --silent --show-error --location \
-            "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/linux64/chromedriver-linux64.zip" \
-            --output "$RUNNER_TEMP/chromedriver.zip"
-          unzip -q "$RUNNER_TEMP/chromedriver.zip" -d "$RUNNER_TEMP"
-          CHROMEDRIVER="$RUNNER_TEMP/chromedriver-linux64/chromedriver"
-          chmod +x "$CHROMEDRIVER"
-          CHROME_ACTUAL="$($CHROME_BIN --product-version)"
-          DRIVER_ACTUAL="$("$CHROMEDRIVER" --version | sed -E 's/^ChromeDriver ([^ ]+).*/\1/')"
-          test "$CHROME_ACTUAL" = "$DRIVER_ACTUAL"
           printf '{"goog:chromeOptions":{"binary":"%s"}}\n' "$CHROME_BIN" > "$RUNNER_TEMP/webdriver.json"
           echo "WASM_BINDGEN_TEST_WEBDRIVER_JSON=$RUNNER_TEMP/webdriver.json" >> "$GITHUB_ENV"
       - name: Install wasm-bindgen test runner
@@ -91,7 +82,7 @@ jobs:
       - name: Run Web backend browser smoke tests
         env:
           CHROME_BIN: ${{ steps.chrome.outputs.chrome-path }}
-          CHROMEDRIVER: ${{ runner.temp }}/chromedriver-linux64/chromedriver
+          CHROMEDRIVER: ${{ steps.chrome.outputs.chromedriver-path }}
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
         run: cargo test -p rih-web --target wasm32-unknown-unknown --test browser
 
