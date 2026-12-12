@@ -387,8 +387,13 @@ fn update_node(element: &Element, node: &SemanticNode) -> Result<(), wasm_bindge
                 .or(node.value.as_deref());
             element.set_text_content(content);
         }
-        SemanticRole::Button if node.children.is_empty() => {
-            element.set_text_content(node.label.as_deref());
+        SemanticRole::Button => {
+            // A bridged button may live inside an embedding application's form. Never inherit the
+            // HTML default `submit` behavior for a semantic action control.
+            element.set_attribute("type", "button")?;
+            if node.children.is_empty() {
+                element.set_text_content(node.label.as_deref());
+            }
         }
         SemanticRole::TextInput => {
             element.set_attribute("type", "text")?;

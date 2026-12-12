@@ -15,7 +15,7 @@ use rih_web::{
     WebSurface,
 };
 use rih_widgets::{Button, Container, CustomCanvas, TextField, UiApp};
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{closure::Closure, JsCast};
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::{
     CanvasRenderingContext2d, CompositionEvent, CompositionEventInit, HtmlCanvasElement,
@@ -393,6 +393,55 @@ fn accessibility_dom_bridge_recreates_native_element_when_role_changes() {
 
     drop(bridge);
     document().body().unwrap().remove_child(&host).unwrap();
+}
+
+#[wasm_bindgen_test]
+fn accessibility_dom_button_does_not_submit_an_embedding_form() {
+    let form = document().create_element("form").unwrap();
+    let host = document().create_element("div").unwrap();
+    form.append_child(&host).unwrap();
+    document().body().unwrap().append_child(&form).unwrap();
+
+    let submitted = Rc::new(RefCell::new(false));
+    let submitted_by_handler = Rc::clone(&submitted);
+    let submit_handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+        event.prevent_default();
+        *submitted_by_handler.borrow_mut() = true;
+    });
+    form.add_event_listener_with_callback("submit", submit_handler.as_ref().unchecked_ref())
+        .unwrap();
+
+    let actions = Rc::new(RefCell::new(Vec::<SemanticAction>::new()));
+    let received = Rc::clone(&actions);
+    let mut bridge = AccessibilityDomBridge::attach(&host, move |_, action, _| {
+        received.borrow_mut().push(action);
+    });
+    let mut root = SemanticNode::new("root", SemanticRole::Container, Rect::ZERO);
+    let mut button = SemanticNode::new("save", SemanticRole::Button, Rect::ZERO);
+    button.label = Some("Save document".to_owned());
+    button
+        .actions
+        .extend([SemanticAction::Click, SemanticAction::Focus]);
+    root.children.push(button);
+    bridge.sync(&root).unwrap();
+
+    let button = host
+        .query_selector("button[data-rih-semantic-id='save']")
+        .unwrap()
+        .unwrap();
+    assert_eq!(button.get_attribute("type").as_deref(), Some("button"));
+    button.unchecked_ref::<HtmlElement>().click();
+    assert!(actions.borrow().contains(&SemanticAction::Click));
+    assert!(
+        !*submitted.borrow(),
+        "a semantic action must not submit its host form"
+    );
+
+    drop(bridge);
+    form.remove_event_listener_with_callback("submit", submit_handler.as_ref().unchecked_ref())
+        .unwrap();
+    drop(submit_handler);
+    document().body().unwrap().remove_child(&form).unwrap();
 }
 
 #[wasm_bindgen_test]
