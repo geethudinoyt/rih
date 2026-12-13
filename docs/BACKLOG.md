@@ -16,7 +16,7 @@ do next, from docs only.
 - [x] `docs/STATUS.md` exists, ≤40 lines, measured.
 - [x] `docs/BACKLOG.md` exists (this file).
 - [x] `tools/agent-kit/` — bootstrap, gate, prompts, sandbox rules.
-- [ ] Fast-forward `main` to `b40c0e2` (149 commits). PR #3 is green.
+- [x] Fast-forward `main` to `b40c0e2` (149 commits). Done: `732960e`.
 - [ ] README: replace run-hash evidence with the Actions URL.
 - [ ] Rotate the push token: fine-grained, this repo only, contents write, 30 days.
       Record the **expiry date** in `docs/STATUS.md`, never the token.
