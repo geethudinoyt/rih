@@ -3,13 +3,17 @@
 #
 #   bash tools/agent-kit/sandbox-boot.sh [repo-dir]
 #
-# The sandbox is disposable: over one day it lost its git remote, its author
-# identity, and its credential helper, each at a different reset. Every failure
-# looked like a code problem and cost a turn. This script restores all three and
-# proves the fetch works, in one idempotent command.
+# The sandbox is disposable. In one day it lost, at different resets:
+#   1. remote.origin   -> git fetch silently did nothing
+#   2. user.name/email -> commits refused
+#   3. the askpass helper -> "authentication prevented git fetch"
 #
-# It prints no secrets and needs none: the token is read by the askpass helper,
-# never by this script.
+# Cause of (3), which is the subtle one: every agent turn runs in a FRESH SHELL.
+# `export GIT_ASKPASS=...` dies with the shell that set it, and a helper written
+# to /tmp can be cleaned between turns. So the helper is installed in $HOME and
+# registered in git config, which persists in .git/config and needs no exports.
+#
+# Prints no secrets; the token is read by the helper, never by this script.
 
 set -u
 
@@ -28,36 +32,40 @@ if ! git remote get-url origin >/dev/null 2>&1; then
     echo "sandbox-boot: restored missing remote origin"
 fi
 
-cat > /tmp/rh-askpass.sh <<'ASKPASS'
+HELPER="$HOME/.rih-askpass.sh"
+cat > "$HELPER" <<'ASKPASS'
 #!/bin/sh
 case "$1" in
     Username*) echo x-access-token ;;
     Password*) cat "$HOME/.github_token" ;;
 esac
 ASKPASS
-chmod +x /tmp/rh-askpass.sh
+chmod +x "$HELPER"
 
-export GIT_ASKPASS=/tmp/rh-askpass.sh
+# Persisted in git config, so it applies to every later shell and every plain
+# `git fetch` / `git push` without any environment variable.
+git config --global core.askpass "$HELPER"
+git config --global credential.helper ""
 export GIT_TERMINAL_PROMPT=0
 
 if [ ! -f "$HOME/.github_token" ]; then
     echo "sandbox-boot: WARNING ~/.github_token is missing; pushes will fail" >&2
 fi
 
-if GIT_ASKPASS=/tmp/rh-askpass.sh GIT_TERMINAL_PROMPT=0 \
-        git fetch origin --prune >/dev/null 2>&1; then
+if git fetch origin --prune >/dev/null 2>&1; then
     echo "sandbox-boot: fetch ok"
 else
-    echo "sandbox-boot: fetch FAILED - auth or network" >&2
+    echo "sandbox-boot: fetch FAILED - token or network" >&2
+    echo "sandbox-boot: askpass=$HELPER token=$([ -f "$HOME/.github_token" ] && echo present || echo missing)" >&2
 fi
 
-# Worktrees multiply the workspace file count, which is the quota that already
-# killed one session. Drop the ones left behind by finished turns.
+# Worktrees duplicate the tree and the workspace file quota already killed one
+# session. Report leftovers; remove them with git worktree remove --force.
 git worktree prune
 for path in $(git worktree list --porcelain | awk '/^worktree /{print $2}'); do
     case "$path" in
         "$REPO") ;;
-        *) echo "sandbox-boot: leftover worktree $path (remove with: git worktree remove --force $path)" ;;
+        *) echo "sandbox-boot: leftover worktree $path" ;;
     esac
 done
 

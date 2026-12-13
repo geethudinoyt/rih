@@ -1,4 +1,4 @@
-# RIH — Rust Interface Harness
+# RIH - Rust Interface Harness
 
 ![A dashboard rendered with the RIH software rasterizer](docs/hero.png)
 
