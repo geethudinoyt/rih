@@ -93,7 +93,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if let Some(index) = args.iter().position(|arg| arg == "--play") {
-        let query = args.get(index + 1).cloned().unwrap_or_else(|| "lofi".into());
+        let query = args
+            .get(index + 1)
+            .cloned()
+            .unwrap_or_else(|| "lofi".into());
         let seconds: u64 = args
             .get(index + 2)
             .and_then(|value| value.parse().ok())
@@ -143,6 +146,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 state.rows = rows;
             }
             Err(error) => model.borrow_mut().status = format!("failed: {error}"),
+        }
+        // A sample position so the static preview shows the player bar.
+        {
+            let playback = Playback::new("Nujabes - Feather".to_string());
+            playback.duration_ms.store(175_000, Ordering::Relaxed);
+            playback.position_ms.store(68_000, Ordering::Relaxed);
+            model.borrow_mut().playback = Some(playback);
         }
         let mut app = UiApp::new(build(Rc::clone(&model), || {}, |_, _| {}));
         let size = Size::new(760.0, 580.0);
@@ -294,7 +304,7 @@ fn build(
         .with_child(Text::new("title", "RIH Music").with_size(22.0))
         .with_child(
             TextField::new("query", "")
-                .with_placeholder("search a song, artist or album")
+                .with_placeholder("search songs")
                 .with_accessible_label("Search query")
                 .on_change(move |value| {
                     change_model.borrow_mut().query = value.to_string();
@@ -493,7 +503,12 @@ impl Widget for Player {
 
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
         let model = self.model.borrow();
-        let track = Rect::new(bounds.origin.x, bounds.origin.y + 12.0, bounds.size.width, 6.0);
+        let track = Rect::new(
+            bounds.origin.x,
+            bounds.origin.y + 12.0,
+            bounds.size.width,
+            6.0,
+        );
         list.push(DrawCommand::FillRect {
             rect: track,
             brush: Brush::Solid(Color::from_hex(0x232838)),
@@ -635,7 +650,12 @@ fn download_url(url: &str) -> Result<PathBuf, String> {
     }
     let status = std::process::Command::new(program)
         .arg("-f")
-        .arg("bestaudio[ext=m4a]/bestaudio")
+        .arg("bestaudio/best")
+        .arg("-x")
+        .arg("--audio-format")
+        .arg("mp3")
+        .arg("--audio-quality")
+        .arg("5")
         .arg("--no-playlist")
         .arg("--no-part")
         .arg("--no-mtime")
@@ -643,6 +663,7 @@ fn download_url(url: &str) -> Result<PathBuf, String> {
         .arg("duration < 900 & !is_live")
         .arg("--max-filesize")
         .arg("60M")
+        .args(ffmpeg_location())
         .arg("--no-warnings")
         .arg("-o")
         .arg(output)
@@ -668,7 +689,9 @@ fn download_url(url: &str) -> Result<PathBuf, String> {
             }
         }
     }
-    found.map(|(_, path)| path).ok_or_else(|| "no audio file produced".into())
+    found
+        .map(|(_, path)| path)
+        .ok_or_else(|| "no audio file produced".into())
 }
 
 fn search(query: &str) -> Result<Vec<Row>, String> {
@@ -706,6 +729,49 @@ fn search(query: &str) -> Result<Vec<Row>, String> {
     Ok(rows)
 }
 
+/// yt-dlp needs ffmpeg on PATH to extract audio. Locate it and pass it explicitly,
+/// so the app works even when the shell that started it has a stale PATH.
+fn ffmpeg_location() -> Vec<String> {
+    if std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok()
+    {
+        return Vec::new();
+    }
+    // WinGet installs ffmpeg into a versioned folder, so scan for it.
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let packages = std::path::PathBuf::from(local)
+        .join("Microsoft")
+        .join("WinGet")
+        .join("Packages");
+    let mut found: Option<std::path::PathBuf> = None;
+    if let Ok(entries) = std::fs::read_dir(&packages) {
+        for entry in entries.flatten() {
+            if !entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("Gyan.FFmpeg")
+            {
+                continue;
+            }
+            if let Ok(children) = std::fs::read_dir(entry.path()) {
+                for child in children.flatten() {
+                    let candidate = child.path().join("bin").join("ffmpeg.exe");
+                    if candidate.is_file() {
+                        found = Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    match found.and_then(|path| path.parent().map(|dir| dir.display().to_string())) {
+        Some(dir) => vec!["--ffmpeg-location".to_string(), dir],
+        None => Vec::new(),
+    }
+}
 fn yt_dlp_path() -> Result<String, String> {
     let candidates = [
         "yt-dlp".to_string(),
