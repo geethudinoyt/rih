@@ -7,6 +7,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+#[cfg(windows)]
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+
 const TOP_USAGE: &str = concat!(
     "Usage:\n  rih new <name> [--dir <parent>]\n  rih run [--release] [--path <dir>]\n",
     "  rih run --watch [--release] [--path <dir>]\n  rih --help\n  rih --version"
@@ -176,14 +189,40 @@ fn spawn_cargo(project: &Path, release: bool, cargo: &OsStr) -> Result<ChildGuar
     if release {
         command.arg("--release");
     }
-    let child = command
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
         .spawn()
         .map_err(|error| format!("cannot start cargo: {error}"))?;
-    Ok(ChildGuard { child: Some(child) })
+    #[cfg(unix)]
+    let process_group = child.id() as i32;
+    #[cfg(windows)]
+    let job = match JobObject::assign(&child) {
+        Ok(job) => job,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    };
+    Ok(ChildGuard {
+        child: Some(child),
+        #[cfg(unix)]
+        process_group,
+        #[cfg(windows)]
+        job: Some(job),
+    })
 }
 
 struct ChildGuard {
     child: Option<Child>,
+    #[cfg(unix)]
+    process_group: i32,
+    #[cfg(windows)]
+    job: Option<JobObject>,
 }
 
 impl ChildGuard {
@@ -196,27 +235,168 @@ impl ChildGuard {
         }
     }
 
-    fn kill_and_wait(&mut self) {
+    fn kill_and_wait(&mut self) -> Result<(), String> {
+        #[cfg(unix)]
+        terminate_process_group(self.process_group);
+        #[cfg(windows)]
+        if let Some(mut job) = self.job.take() {
+            job.terminate_and_wait()?;
+        }
         if let Some(child) = self.child.as_mut() {
             if child.try_wait().ok().flatten().is_none() {
                 let _ = child.kill();
             }
-            let _ = child.wait();
+            child
+                .wait()
+                .map_err(|error| format!("cannot reap cargo process: {error}"))?;
         }
+        #[cfg(unix)]
+        wait_for_process_group_exit(self.process_group);
         self.child = None;
+        Ok(())
+    }
+
+    fn is_gone(&self) -> bool {
+        self.child.is_none()
+            && {
+                #[cfg(windows)]
+                {
+                    self.job.is_none()
+                }
+                #[cfg(not(windows))]
+                {
+                    true
+                }
+            }
     }
 }
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        self.kill_and_wait();
+        let _ = self.kill_and_wait();
     }
+}
+
+#[cfg(unix)]
+fn signal_process_group(group: i32, signal: i32) -> i32 {
+    extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    // SAFETY: process_group is the positive id of the spawned cargo process group.
+    unsafe { kill(-group, signal) }
+}
+
+#[cfg(unix)]
+fn terminate_process_group(group: i32) {
+    const SIGKILL: i32 = 9;
+    let _ = signal_process_group(group, SIGKILL);
+}
+
+#[cfg(unix)]
+fn process_group_exists(group: i32) -> bool {
+    signal_process_group(group, 0) == 0
+}
+
+#[cfg(unix)]
+fn wait_for_process_group_exit(group: i32) {
+    while process_group_exists(group) {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(windows)]
+struct JobObject {
+    handle: HANDLE,
+}
+
+#[cfg(windows)]
+impl JobObject {
+    fn assign(child: &Child) -> Result<Self, String> {
+        let limits = job_limits();
+        // SAFETY: null security/name pointers request an unnamed default job object.
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return Err("cannot create Windows job object".to_string());
+        }
+        let job = Self { handle };
+        let configured = unsafe {
+            SetInformationJobObject(
+                job.handle,
+                JobObjectExtendedLimitInformation,
+                &limits as *const _ as *const _,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if configured == 0 {
+            return Err("cannot configure Windows job object".to_string());
+        }
+        // SAFETY: child owns a valid process handle for the duration of this call.
+        let assigned = unsafe { AssignProcessToJobObject(job.handle, child.as_raw_handle()) };
+        if assigned == 0 {
+            return Err("cannot assign cargo to Windows job object".to_string());
+        }
+        Ok(job)
+    }
+
+    fn terminate_and_wait(&mut self) -> Result<(), String> {
+        // SAFETY: the job handle is valid and owned by this object.
+        let state = unsafe { WaitForSingleObject(self.handle, 0) };
+        if state == WAIT_OBJECT_0 {
+            self.close();
+            return Ok(());
+        }
+        if state != WAIT_TIMEOUT {
+            self.close();
+            return Err("cannot inspect Windows job object".to_string());
+        }
+        // SAFETY: the job handle is valid and owned by this object.
+        let terminated = unsafe { TerminateJobObject(self.handle, 1) };
+        if terminated == 0 {
+            // SAFETY: the job handle remains valid until close below.
+            let state = unsafe { WaitForSingleObject(self.handle, 0) };
+            self.close();
+            if state == WAIT_OBJECT_0 {
+                return Ok(());
+            }
+            return Err("cannot terminate Windows job object".to_string());
+        }
+        // SAFETY: job objects are waitable until all assigned processes exit.
+        let waited = unsafe { WaitForSingleObject(self.handle, INFINITE) };
+        self.close();
+        if waited != WAIT_OBJECT_0 {
+            return Err("cannot stop all processes in Windows job object".to_string());
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: the handle is owned by this object and closed exactly once.
+            unsafe { CloseHandle(self.handle) };
+            self.handle = std::ptr::null_mut();
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for JobObject {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+#[cfg(windows)]
+fn job_limits() -> JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+    // SAFETY: zero is the documented default for unused job limits and counters.
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    limits
 }
 
 fn wait_or_interrupt(child: &mut ChildGuard) -> Result<Option<ExitStatus>, String> {
     loop {
         if INTERRUPTED.load(Ordering::SeqCst) {
-            child.kill_and_wait();
+            child.kill_and_wait()?;
             return Ok(None);
         }
         if let Some(status) = child.try_wait()? {
@@ -294,7 +474,7 @@ fn run_watch(project: &Path, release: bool, cargo: &OsStr) -> Result<i32, String
     loop {
         for _ in 0..3 {
             if INTERRUPTED.load(Ordering::SeqCst) {
-                child.kill_and_wait();
+                child.kill_and_wait()?;
                 return Ok(0);
             }
             let _ = child.try_wait()?;
@@ -302,7 +482,10 @@ fn run_watch(project: &Path, release: bool, cargo: &OsStr) -> Result<i32, String
         }
         let changed = project_fingerprint(project)? != fingerprint;
         if changed {
-            child.kill_and_wait();
+            child.kill_and_wait()?;
+            if !child.is_gone() {
+                return Err("previous cargo process is still running".to_string());
+            }
             fingerprint = project_fingerprint(project)?;
             child = spawn_cargo(project, release, cargo)?;
         }
@@ -833,4 +1016,39 @@ mod tests {
         assert_eq!(fs::read_to_string(args_file).unwrap(), "run\n--release\n");
         fs::remove_dir_all(temp).unwrap();
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_kills_and_waits_for_the_entire_process_group() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = temp_dir();
+        let project = temp.join("project");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Cargo.toml"), "[package]\n").unwrap();
+        let stub = temp.join("cargo-tree-stub");
+        fs::write(&stub, "#!/bin/sh\nsleep 30 &\nwait\n").unwrap();
+        let mut permissions = fs::metadata(&stub).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&stub, permissions).unwrap();
+
+        let mut child = spawn_cargo(&project, false, stub.as_os_str()).unwrap();
+        let group = child.process_group;
+        assert!(process_group_exists(group));
+        child.kill_and_wait().unwrap();
+
+        assert!(child.is_gone());
+        assert!(!process_group_exists(group));
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn job_object_policy_kills_members_when_rih_closes() {
+        assert_eq!(
+            job_limits().BasicLimitInformation.LimitFlags,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        );
+    }
+
 }

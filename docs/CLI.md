@@ -15,7 +15,8 @@ The `rih` binary is the developer-facing command shipped by `rih-cli`.
 - `--path` is a project root containing `Cargo.toml`; it is not a parent directory.
 - Watch mode is a process restart loop, not hot reload: it does not preserve application state,
   update a running UI in place, or offer an independent `--hot` mode.
-- `rih run --help` describes run options. Ctrl-C stops the child and exits successfully.
+- The child never outlives `rih` during shutdown or watch restarts: Ctrl-C cleans up and exits 0;
+  Windows Job Object kill-on-close also covers an unexpected parent exit.
 
 ## Deliberately not included yet
 
