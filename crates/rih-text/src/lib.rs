@@ -261,9 +261,11 @@ impl TextLayout {
                 "layout size must be finite and non-negative",
             ));
         }
-        if !valid_metrics(self.metrics) {
+        if !valid_metrics(self.metrics)
+            || !(self.metrics.ascent + self.metrics.descent).is_finite()
+        {
             return Err(TextError::InvalidLayout(
-                "font metrics must be finite and non-negative",
+                "font metrics must be finite, non-negative, and safe for derived geometry",
             ));
         }
 
@@ -276,9 +278,13 @@ impl TextLayout {
                     "line source ranges must be valid, ordered UTF-8 ranges",
                 ));
             }
-            if !line.baseline.is_finite() || !line.advance.is_finite() || line.advance < 0.0 {
+            if !line.baseline.is_finite()
+                || !line.advance.is_finite()
+                || line.advance < 0.0
+                || !(line.baseline - self.metrics.ascent).is_finite()
+            {
                 return Err(TextError::InvalidLayout(
-                    "line baseline and advance must be finite; advance must be non-negative",
+                    "line geometry must be finite; advance must be non-negative",
                 ));
             }
             previous_line_end = line.source_range.end;
@@ -301,9 +307,13 @@ impl TextLayout {
                             "glyph clusters must point to UTF-8 boundaries inside their run",
                         ));
                     }
-                    if !point_is_finite(glyph.origin) || !point_is_finite(glyph.advance) {
+                    if !point_is_finite(glyph.origin)
+                        || !point_is_finite(glyph.advance)
+                        || !(glyph.origin.x + glyph.advance.x).is_finite()
+                        || !(glyph.origin.y + glyph.advance.y).is_finite()
+                    {
                         return Err(TextError::InvalidLayout(
-                            "glyph origins and advances must be finite",
+                            "glyph origins, advances, and derived endpoints must be finite",
                         ));
                     }
                     if let Some(raster) = &glyph.raster {
@@ -895,6 +905,30 @@ mod tests {
             }
             .validate(),
             Err(TextError::InvalidConstraints(_))
+        ));
+    }
+
+    #[test]
+    fn layout_validation_rejects_overflowing_derived_geometry() {
+        let shaper = IdentityShaper;
+        let mut layout = shaper
+            .shape("x", &TextStyle::default(), TextConstraints::default())
+            .unwrap();
+        layout.lines[0].runs[0].glyphs[0].origin.x = f32::MAX;
+        layout.lines[0].runs[0].glyphs[0].advance.x = f32::MAX;
+        assert!(matches!(
+            layout.validate_for("x"),
+            Err(TextError::InvalidLayout(_))
+        ));
+
+        let mut layout = shaper
+            .shape("x", &TextStyle::default(), TextConstraints::default())
+            .unwrap();
+        layout.metrics.ascent = f32::MAX;
+        layout.metrics.descent = f32::MAX;
+        assert!(matches!(
+            layout.validate_for("x"),
+            Err(TextError::InvalidLayout(_))
         ));
     }
 
