@@ -44,6 +44,7 @@ struct Playback {
     position_ms: AtomicU64,
     duration_ms: AtomicU64,
     paused: AtomicBool,
+    pending_seek_ms: AtomicU64,
     stop: AtomicBool,
 }
 
@@ -54,6 +55,7 @@ impl Playback {
             position_ms: AtomicU64::new(0),
             duration_ms: AtomicU64::new(0),
             paused: AtomicBool::new(false),
+            pending_seek_ms: AtomicU64::new(u64::MAX),
             stop: AtomicBool::new(false),
         })
     }
@@ -72,6 +74,15 @@ impl Playback {
             return 0.0;
         }
         (self.position() / total).clamp(0.0, 1.0)
+    }
+
+    fn seek(&self, fraction: f32) {
+        let duration_ms = self.duration_ms.load(Ordering::Relaxed);
+        if duration_ms == 0 || !fraction.is_finite() {
+            return;
+        }
+        let target_ms = (fraction.clamp(0.0, 1.0) * duration_ms as f32) as u64;
+        self.pending_seek_ms.store(target_ms, Ordering::Relaxed);
     }
 }
 
@@ -560,8 +571,30 @@ impl Widget for Player {
         });
     }
 
-    fn on_event(&mut self, _event: &Event, _bounds: Rect) -> bool {
-        false
+    fn on_event(&mut self, event: &Event, bounds: Rect) -> bool {
+        let Event::PointerDown(pointer) = event else {
+            return false;
+        };
+        if pointer.button != Some(PointerButton::Primary) {
+            return false;
+        }
+        let track = Rect::new(
+            bounds.origin.x,
+            bounds.origin.y + 12.0,
+            bounds.size.width,
+            6.0,
+        );
+        if !track.contains(pointer.position) {
+            return false;
+        }
+        let fraction = ((pointer.position.x - track.origin.x) / track.size.width).clamp(0.0, 1.0);
+        let playback = self.model.borrow().playback.clone();
+        if let Some(playback) = playback {
+            playback.seek(fraction);
+            true
+        } else {
+            false
+        }
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
@@ -608,6 +641,10 @@ fn play_file(path: PathBuf, playback: Arc<Playback>, wake: Option<WakeHandle>) {
         if playback.stop.load(Ordering::Relaxed) {
             sink.stop();
             break;
+        }
+        let seek_ms = playback.pending_seek_ms.swap(u64::MAX, Ordering::Relaxed);
+        if seek_ms != u64::MAX {
+            let _ = sink.try_seek(Duration::from_millis(seek_ms));
         }
         let paused = playback.paused.load(Ordering::Relaxed);
         if paused {
@@ -776,7 +813,10 @@ fn yt_dlp_path() -> Result<String, String> {
     let candidates = [
         "yt-dlp".to_string(),
         format!(
-            "{}\\Microsoft\\WinGet\\Packages\\yt-dlp.yt-dlp_Microsoft.Winget.Source_8wekyb3d8bbwe\\yt-dlp.exe",
+            concat!(
+                "{}\\Microsoft\\WinGet\\Packages\\yt-dlp.yt-dlp_",
+                "Microsoft.Winget.Source_8wekyb3d8bbwe\\yt-dlp.exe"
+            ),
             std::env::var("LOCALAPPDATA").unwrap_or_default()
         ),
     ];
