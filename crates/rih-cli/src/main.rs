@@ -148,6 +148,12 @@ enum DoctorPlatform {
     Windows,
     Linux,
     MacOs,
+    /// Fallback for targets without a dedicated branch. Constructed only on those
+    /// targets, so it is intentionally unused on the three platforms we ship.
+    #[cfg_attr(
+        any(windows, target_os = "linux", target_os = "macos"),
+        allow(dead_code)
+    )]
     Other,
 }
 
@@ -161,8 +167,7 @@ struct DoctorSnapshot {
 
 fn run_doctor(args: &[OsString]) -> Result<i32, String> {
     if args.len() == 1
-        && (args[0].as_os_str() == OsStr::new("--help")
-            || args[0].as_os_str() == OsStr::new("-h"))
+        && (args[0].as_os_str() == OsStr::new("--help") || args[0].as_os_str() == OsStr::new("-h"))
     {
         println!("{DOCTOR_USAGE}");
         return Ok(0);
@@ -171,11 +176,8 @@ fn run_doctor(args: &[OsString]) -> Result<i32, String> {
         return Err(format!("unexpected doctor argument\n{DOCTOR_USAGE}"));
     }
     let (snapshot, rustup_available) = collect_doctor_snapshot();
-    let (report, ready) = format_doctor_report(
-        &snapshot,
-        current_doctor_platform(),
-        rustup_available,
-    );
+    let (report, ready) =
+        format_doctor_report(&snapshot, current_doctor_platform(), rustup_available);
     print!("{report}");
     Ok(if ready { 0 } else { 1 })
 }
@@ -262,18 +264,22 @@ fn detect_linker() -> Option<String> {
 }
 
 fn detect_gnu_toolchain() -> Option<String> {
-    let linker_text = ["ld", "ld.exe", "gld", "gld.exe", "x86_64-w64-mingw32-ld.exe"]
-        .iter()
-        .find_map(|name| {
-            let output = capture(OsStr::new(name), &["--version"])?;
-            if !output.status.success() {
-                return None;
-            }
-            let text = output_text(&output);
-            text.to_ascii_lowercase()
-                .contains("gnu ld")
-                .then_some(text)
-        })?;
+    let linker_text = [
+        "ld",
+        "ld.exe",
+        "gld",
+        "gld.exe",
+        "x86_64-w64-mingw32-ld.exe",
+    ]
+    .iter()
+    .find_map(|name| {
+        let output = capture(OsStr::new(name), &["--version"])?;
+        if !output.status.success() {
+            return None;
+        }
+        let text = output_text(&output);
+        text.to_ascii_lowercase().contains("gnu ld").then_some(text)
+    })?;
     let compiler = [
         "gcc",
         "gcc.exe",
@@ -340,10 +346,11 @@ fn format_doctor_report(
         linker_fix(platform),
         &mut ready,
     );
-    let wasm_installed = snapshot
-        .rustup_targets
-        .as_ref()
-        .is_some_and(|targets| targets.iter().any(|target| target == "wasm32-unknown-unknown"));
+    let wasm_installed = snapshot.rustup_targets.as_ref().is_some_and(|targets| {
+        targets
+            .iter()
+            .any(|target| target == "wasm32-unknown-unknown")
+    });
     if wasm_installed {
         report.push_str("wasm32-unknown-unknown: installed\n");
     } else {
@@ -1388,5 +1395,4 @@ mod tests {
             "brew install gcc binutils"
         );
     }
-
 }
