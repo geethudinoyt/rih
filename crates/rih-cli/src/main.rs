@@ -4,21 +4,23 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
-const TOP_USAGE: &str = "Usage:\n  rih new <name> [--dir <path>]\n  rih --help";
+const TOP_USAGE: &str = "Usage:\n  rih new <name> [--dir <parent>]\n  rih --help";
 const NEW_USAGE: &str = concat!(
-    "Usage: rih new <name> [--dir <path>]\n\n",
-    "Creates a starter desktop application."
+    "Usage: rih new <name> [--dir <parent>]\n\n",
+    "Creates a starter desktop application.\n",
+    "  <name>          project name and destination folder name\n",
+    "  --dir <parent>  parent directory to create the project in (default: cwd)"
 );
 const CARGO_TEMPLATE: &str = include_str!("../templates/Cargo.toml");
 const MAIN_TEMPLATE: &str = include_str!("../templates/main.rs");
 const GITIGNORE_TEMPLATE: &str = include_str!("../templates/.gitignore");
 const README_TEMPLATE: &str = include_str!("../templates/README.md");
 const KEYWORDS: &[&str] = &[
-    "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do",
-    "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "if", "impl", "in",
-    "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub",
-    "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "try",
-    "type", "typeof", "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
+    "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn",
+    "else", "enum", "extern", "false", "final", "fn", "for", "if", "impl", "in", "let", "loop",
+    "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref", "return", "self",
+    "Self", "static", "struct", "super", "trait", "true", "try", "type", "typeof", "unsafe",
+    "unsized", "use", "virtual", "where", "while", "yield",
 ];
 
 fn main() -> ExitCode {
@@ -43,13 +45,17 @@ fn execute(args: Vec<OsString>) -> Result<(), String> {
     if command.as_os_str() == OsStr::new("new") {
         return run_new(&args[1..]);
     }
-    Err(format!("unknown command `{}`\n{TOP_USAGE}", command.to_string_lossy()))
+    Err(format!(
+        "unknown command `{}`\n{TOP_USAGE}",
+        command.to_string_lossy()
+    ))
 }
 
 fn run_new(args: &[OsString]) -> Result<(), String> {
-    if args.iter().any(|arg| {
-        arg.as_os_str() == OsStr::new("--help") || arg.as_os_str() == OsStr::new("-h")
-    }) {
+    if args
+        .iter()
+        .any(|arg| arg.as_os_str() == OsStr::new("--help") || arg.as_os_str() == OsStr::new("-h"))
+    {
         println!("{NEW_USAGE}");
         return Ok(());
     }
@@ -72,7 +78,9 @@ fn run_new(args: &[OsString]) -> Result<(), String> {
                 return Err(format!("unknown option `{argument}`\n{NEW_USAGE}"));
             }
             if name.is_some() {
-                return Err(format!("unexpected extra argument `{argument}`\n{NEW_USAGE}"));
+                return Err(format!(
+                    "unexpected extra argument `{argument}`\n{NEW_USAGE}"
+                ));
             }
             name = Some(argument.to_string());
         } else {
@@ -85,7 +93,12 @@ fn run_new(args: &[OsString]) -> Result<(), String> {
         return Err(format!("missing project name\n{NEW_USAGE}"));
     };
     validate_project_name(&name)?;
-    let target = directory.unwrap_or_else(|| PathBuf::from(&name));
+    // `--dir` is the parent directory, not the project directory: the project is
+    // always created inside a folder named after it.
+    let target = match directory {
+        Some(parent) => parent.join(&name),
+        None => PathBuf::from(&name),
+    };
     let workspace = workspace_root()?;
     create_project(&name, &target, &workspace)?;
     println!("Created `{name}` at {}", target.display());
@@ -130,7 +143,10 @@ fn create_project(name: &str, target: &Path, workspace: &Path) -> Result<(), Str
     validate_project_name(name)?;
     if target.exists() {
         if !target.is_dir() {
-            return Err(format!("target exists and is not a directory: {}", target.display()));
+            return Err(format!(
+                "target exists and is not a directory: {}",
+                target.display()
+            ));
         }
         let mut entries = fs::read_dir(target)
             .map_err(|error| format!("cannot inspect {}: {error}", target.display()))?;
@@ -171,12 +187,14 @@ fn write_file(path: &Path, contents: &str) -> Result<(), String> {
 }
 
 fn relative_path(from: &Path, to: &Path) -> Result<String, String> {
-    let from = from
-        .canonicalize()
-        .map_err(|error| format!("cannot resolve project directory: {error}"))?;
-    let to = to
-        .canonicalize()
-        .map_err(|error| format!("cannot resolve dependency path: {error}"))?;
+    let from = strip_verbatim(
+        from.canonicalize()
+            .map_err(|error| format!("cannot resolve project directory: {error}"))?,
+    );
+    let to = strip_verbatim(
+        to.canonicalize()
+            .map_err(|error| format!("cannot resolve dependency path: {error}"))?,
+    );
     let from_parts = from.components().collect::<Vec<Component<'_>>>();
     let to_parts = to.components().collect::<Vec<Component<'_>>>();
     if let (Some(Component::Prefix(from_prefix)), Some(Component::Prefix(to_prefix))) =
@@ -202,6 +220,23 @@ fn relative_path(from: &Path, to: &Path) -> Result<String, String> {
         relative.push(".");
     }
     manifest_path(&relative)
+}
+
+/// Removes the Windows verbatim prefix (`\\?\` or `\\?\UNC\`) that
+/// `canonicalize` adds, because a manifest path containing `//?/` is invalid.
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    const VERBATIM_UNC: &str = "\\\\?\\UNC\\";
+    const VERBATIM: &str = "\\\\?\\";
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    if let Some(rest) = text.strip_prefix(VERBATIM_UNC) {
+        return PathBuf::from(format!("\\\\{rest}"));
+    }
+    match text.strip_prefix(VERBATIM) {
+        Some(rest) => PathBuf::from(rest),
+        None => path,
+    }
 }
 
 fn manifest_path(path: &Path) -> Result<String, String> {
@@ -278,9 +313,7 @@ mod tests {
                     );
                 }
             } else {
-                files.insert(
-                    path.file_name().unwrap().to_string_lossy().into_owned(),
-                );
+                files.insert(path.file_name().unwrap().to_string_lossy().into_owned());
             }
         }
         files
@@ -304,9 +337,18 @@ mod tests {
             ])
         );
         let manifest = fs::read_to_string(project.join("Cargo.toml")).unwrap();
-        assert_eq!(section_value(&manifest, "package", "name"), Some("\"sample_app\""));
-        assert_eq!(section_value(&manifest, "package", "version"), Some("\"0.1.0\""));
-        assert_eq!(section_value(&manifest, "package", "edition"), Some("\"2021\""));
+        assert_eq!(
+            section_value(&manifest, "package", "name"),
+            Some("\"sample_app\"")
+        );
+        assert_eq!(
+            section_value(&manifest, "package", "version"),
+            Some("\"0.1.0\"")
+        );
+        assert_eq!(
+            section_value(&manifest, "package", "edition"),
+            Some("\"2021\"")
+        );
         for dependency in ["rih", "rih-desktop"] {
             let value = section_value(&manifest, "dependencies", dependency).unwrap();
             let path = value
@@ -315,8 +357,17 @@ mod tests {
                 .expect("dependency must be a valid inline path table");
             assert!(project.join(path).join("Cargo.toml").is_file());
         }
-        assert_eq!(fs::read_to_string(project.join(".gitignore")).unwrap(), "/target\n");
-        assert_eq!(fs::read_to_string(project.join("README.md")).unwrap().lines().count(), 3);
+        assert_eq!(
+            fs::read_to_string(project.join(".gitignore")).unwrap(),
+            "/target\n"
+        );
+        assert_eq!(
+            fs::read_to_string(project.join("README.md"))
+                .unwrap()
+                .lines()
+                .count(),
+            3
+        );
         assert!(fs::read_to_string(project.join("src/main.rs"))
             .unwrap()
             .contains("CounterText"));
@@ -347,8 +398,52 @@ mod tests {
         let error = create_project("sample_app", &project, &workspace).unwrap_err();
 
         assert!(error.contains("non-empty directory"));
-        assert_eq!(fs::read_to_string(project.join("keep.txt")).unwrap(), "untouched");
+        assert_eq!(
+            fs::read_to_string(project.join("keep.txt")).unwrap(),
+            "untouched"
+        );
         assert!(!project.join("Cargo.toml").exists());
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn manifest_never_contains_a_verbatim_windows_prefix() {
+        let temp = temp_dir();
+        let project = temp.join("sample_app");
+        let workspace = workspace_root().unwrap();
+        create_project("sample_app", &project, &workspace).unwrap();
+        let manifest = fs::read_to_string(project.join("Cargo.toml")).unwrap();
+        assert!(
+            !manifest.contains("//?"),
+            "verbatim prefix leaked: {manifest}"
+        );
+        assert!(
+            !manifest.contains("\\\\?\\"),
+            "verbatim prefix leaked: {manifest}"
+        );
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn strip_verbatim_removes_windows_prefixes() {
+        let plain = strip_verbatim(PathBuf::from(r"\\?\D:\work\rih"));
+        assert_eq!(plain, PathBuf::from(r"D:\work\rih"));
+        let unc = strip_verbatim(PathBuf::from(r"\\?\UNC\server\share\rih"));
+        assert_eq!(unc, PathBuf::from(r"\\server\share\rih"));
+        let untouched = strip_verbatim(PathBuf::from(r"D:\work\rih"));
+        assert_eq!(untouched, PathBuf::from(r"D:\work\rih"));
+    }
+
+    #[test]
+    fn dir_option_is_a_parent_not_the_project_directory() {
+        let temp = temp_dir();
+        let parent = temp.join("parent");
+        fs::create_dir_all(&parent).unwrap();
+        let project = parent.join("sample_app");
+        let workspace = workspace_root().unwrap();
+        create_project("sample_app", &project, &workspace).unwrap();
+        assert!(project.join("Cargo.toml").is_file());
+        assert!(!parent.join("Cargo.toml").exists());
         fs::remove_dir_all(temp).unwrap();
     }
 }
