@@ -1,41 +1,38 @@
 # RIH — session state
 
-> The only file a new session reads first. Keep it ≤40 lines.
+> The only file a new session reads first. Keep it ≤50 lines.
 > One fact per line, only facts with a commit, a run or a command behind them.
 
-**Updated:** 2026-12-13 · **Branch:** `main` · **HEAD:** `6f9df3d` · **Tree:** clean
+**Updated:** 2026-12-13 · **Branch:** `main` · **HEAD:** `764a75f` · **Tree:** clean
 
 ## Where we are
 
-- **M0 done.** `main` carries the full history; one branch; PR #3 merged.
-- Working bottom-up through `docs/LAYERS.md`. L0–L3 audited and merged.
-- **L0** `docs/layers/L0_CORE.md` — signal re-entrancy panic, `lerp` overflow.
-- **L1** `docs/layers/L1_TEXT.md` — derived-geometry overflow in validation.
-- **L2** `docs/layers/L2_LAYOUT.md` — single-parent invariant, cross-axis
-  alignment with margins, end-aligned overflow; property checks added.
-- **L3** `docs/layers/L3_RENDER.md` — display-list contract sufficient for a
-  wgpu backend; malformed public `Framebuffer` no longer panics.
-- **L4 in progress** — widgets audit, async wake API, declarative layer sketch.
+- **L0–L5 audited and merged.** Each has a contract doc in `docs/layers/`.
+- **CLI works:** `rih new` scaffolds a project that compiles; `rih run` launches it;
+  `rih run --watch` restarts on save. Orphans fixed via Windows Job Object.
+- **Async wake path** merged: `WakeHandle` + `run_with_wake`, no runtime dependency.
+- Unattended queue (U1–U8) runs via the arena autopilot; reviewed turns are separate.
 
-## Baseline (measured 2026-12-13)
+## Verified on Windows (not just claimed)
 
-- 9 crates · 37 `.rs` files · **19,500 lines** · 158 unit tests + 25 wasm tests.
-- `rih-render` 5,760 (30%) · `rih-web` 3,506 · `rih-widgets` 3,232 ·
-  `rih-text` 1,731 · `rih-desktop` 1,225 · `rih` 1,222 · `rih-layout` 1,197 ·
-  `rih-studio` 949 · `rih-core` **361**.
+- `rih new demo --dir X` → `X/demo`, and the project passes `cargo check`.
+- `rih run --path X/demo` → `demo.exe` starts.
+- Hard-kill `rih.exe` → `demo after hard kill: 0`. No orphan.
+- Full gate green on every merge: fmt, clippy `-D warnings`, tests, wasm check.
 
-## Decisions recorded
+## Next four turns (order matters)
 
-- `docs/TARGETS.md` — device floor, frame/memory budgets, parity definition.
-- `docs/DX.md` — `rih new`, `run --watch` v1, `--hot` later, doctor, schema.
-- `docs/COMPARISON.md` — Flutter vs RIH, honest scorecard, L4 open decision.
-- `docs/APPS.md` — complete-app checklist; async wake path; five unretrofittable
-  architecture choices.
+- **A10 Typography**: system font, glyph rasterize, glyph cache, `cosmic-text` on.
+  Acceptance: starter app in real sans at 3 sizes; no pixelation; typing a char
+  damages only its line box, not the window; glyph atlas growth never forces a
+  full repaint.
+- **A11 Tokens + motion**: spacing/type/colour/radius/elevation; hover/press;
+  springs + easings; 150–250 ms transitions.
+- **A12 20 primitives** on top of tokens; each < 200 lines, public API only.
+- **A13 Template upgrade**: two screens, a form, a list, real type.
 
-## Next item
-
-- **L4** → then L5 platform audit, then 20 primitives + `rih new`.
-- Verify with: `docs/layers/L4_WIDGETS.md` exists and the gate is green.
+Prerequisite: **U4 `rih render --snapshot`** must land first — A10 is verified by
+headless pixels, not by eyeballing a window.
 
 ## Budget
 
@@ -44,4 +41,5 @@
 
 ## Blocked
 
-- Rotating the push token and protecting `main`: GitHub UI, human action.
+- Multi-language UI bindings: **rejected** — see `docs/POSITIONING.md`.
+- `wgpu` backend and mobile shells: after desktop alpha.
