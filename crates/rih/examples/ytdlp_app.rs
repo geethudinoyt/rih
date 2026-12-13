@@ -218,6 +218,15 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
     let play_sender = sender.clone();
     let play_row = move |title: String, url: String| {
         play_model.borrow_mut().status = format!("downloading {title}");
+        let next_url = {
+            let model = play_model.borrow();
+            model
+                .rows
+                .iter()
+                .position(|row| row.url == url)
+                .and_then(|index| model.rows.get(index + 1))
+                .map(|row| row.url.clone())
+        };
         let playback = Playback::new(title);
         play_model.borrow_mut().playback = Some(Arc::clone(&playback));
         let sender = play_sender.clone();
@@ -227,6 +236,13 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
             match result {
                 Ok(path) => {
                     let _ = sender.send(Ok(Vec::new()));
+                    if let Some(next_url) = next_url {
+                        thread::spawn(move || {
+                            if let Err(error) = download_url(&next_url) {
+                                eprintln!("next-track prefetch failed: {error}");
+                            }
+                        });
+                    }
                     if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
                         let _ = handle.wake();
                         play_file(path, playback, Some(handle));
@@ -738,13 +754,26 @@ fn download(row: &Row) -> Result<PathBuf, String> {
 }
 
 fn download_url(url: &str) -> Result<PathBuf, String> {
-    let program = yt_dlp_path()?;
+    let id = url
+        .rsplit("v=")
+        .next()
+        .unwrap_or_default()
+        .split('&')
+        .next()
+        .unwrap_or_default();
     let cache = std::env::temp_dir().join("rih-music-cache");
     std::fs::create_dir_all(&cache).map_err(|error| format!("cache dir: {error}"))?;
+    let cached_mp3 = cache.join(format!("{id}.mp3"));
+    if std::fs::metadata(&cached_mp3)
+        .map(|metadata| metadata.is_file() && metadata.len() > 0)
+        .unwrap_or(false)
+    {
+        return Ok(cached_mp3);
+    }
+    let program = yt_dlp_path()?;
     let output = cache.join("%(id)s.%(ext)s");
     // A previous interrupted download leaves a partial file that makes the next
     // attempt fail with HTTP 416, so clear anything for this video first.
-    let id = url.rsplit('=').next().unwrap_or_default();
     if let Ok(entries) = std::fs::read_dir(&cache) {
         for entry in entries.flatten() {
             let name = entry.file_name();
