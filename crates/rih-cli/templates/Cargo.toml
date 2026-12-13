@@ -1,0 +1,10 @@
+[package]
+name = __RIH_PROJECT_NAME__
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rih = { path = __RIH_CRATE_PATH__ }
+rih-desktop = { path = __RIH_DESKTOP_PATH__ }
+
+[workspace]
