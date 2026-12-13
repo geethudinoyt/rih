@@ -590,9 +590,7 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
                 self.handle_input(Event::ImePreedit(String::new()));
             }
             WindowEvent::Ime(Ime::Preedit(text, _)) => {
-                if !text.is_empty() {
-                    self.ime_composing = true;
-                }
+                self.ime_composing = ime_preedit_is_active(&text);
                 self.handle_input(Event::ImePreedit(text));
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
@@ -623,6 +621,10 @@ fn map_mouse_button(button: MouseButton) -> Option<PointerButton> {
         MouseButton::Middle => Some(PointerButton::Middle),
         MouseButton::Back | MouseButton::Forward | MouseButton::Other(_) => None,
     }
+}
+
+fn ime_preedit_is_active(text: &str) -> bool {
+    !text.is_empty()
 }
 
 fn should_forward_key_text(
@@ -1091,6 +1093,19 @@ mod tests {
             true,
             Modifiers { alt: true, ..plain },
             false,
+            true,
+        ));
+    }
+
+    #[test]
+    fn empty_ime_preedit_ends_composition_and_reenables_key_text() {
+        let plain = Modifiers::default();
+        assert!(ime_preedit_is_active("नम"));
+        assert!(!ime_preedit_is_active(""));
+        assert!(should_forward_key_text(
+            true,
+            plain,
+            ime_preedit_is_active(""),
             true,
         ));
     }

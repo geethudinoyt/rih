@@ -90,6 +90,7 @@ pub struct UiApp {
     node_map: Vec<NodeId>,
     node_subtree_sizes: Vec<usize>,
     focused_path: Option<Vec<usize>>,
+    focused_id: Option<String>,
     clipboard: Option<Box<dyn Clipboard>>,
 }
 
@@ -102,6 +103,7 @@ impl UiApp {
             node_map: Vec::new(),
             node_subtree_sizes: Vec::new(),
             focused_path: None,
+            focused_id: None,
             clipboard: None,
         }
     }
@@ -141,11 +143,10 @@ impl UiApp {
 
         let focus_targets =
             collect_focus_targets(self.root.as_ref(), &self.layout_tree, &self.node_map);
-        if self
-            .focused_path
-            .as_ref()
-            .is_some_and(|focused| !focus_targets.iter().any(|(path, _)| path == focused))
-        {
+        if self.focused_path.as_ref().is_some_and(|focused| {
+            widget_id_at_path(self.root.as_ref(), focused) != self.focused_id.as_deref()
+                || !focus_targets.iter().any(|(path, _)| path == focused)
+        }) {
             self.set_focus_path(None);
         }
 
@@ -321,8 +322,13 @@ impl UiApp {
     }
 
     fn set_focus_path(&mut self, target: Option<Vec<usize>>) {
+        let target_id = target
+            .as_deref()
+            .and_then(|path| widget_id_at_path(self.root.as_ref(), path))
+            .map(str::to_owned);
         apply_focus_path(self.root.as_mut(), &mut Vec::new(), target.as_deref());
         self.focused_path = target;
+        self.focused_id = target_id;
     }
 }
 
@@ -341,6 +347,15 @@ fn find_widget_path(root: &dyn Widget, target_id: &str) -> Option<Vec<usize>> {
         None
     }
     find(root, target_id, &mut Vec::new())
+}
+
+fn widget_id_at_path<'a>(root: &'a dyn Widget, path: &[usize]) -> Option<&'a str> {
+    let Some((&index, remainder)) = path.split_first() else {
+        return Some(root.id());
+    };
+    root.children()
+        .get(index)
+        .and_then(|child| widget_id_at_path(child.as_ref(), remainder))
 }
 
 fn widget_is_focusable_at(root: &dyn Widget, path: &[usize]) -> bool {
@@ -1061,5 +1076,25 @@ mod tests {
         assert!(app.dispatch_event(&shift_tab));
         let wrapped = app.render_frame(Size::new(300.0, 60.0));
         assert!(wrapped.semantic_root.children[1].focused);
+    }
+
+    #[test]
+    fn rebuilding_after_focus_replacement_does_not_transfer_focus_by_slot() {
+        let root = Container::new("root").with_child(Button::new("before", "Before"));
+        let mut app = UiApp::new(root);
+        app.render_frame(Size::new(200.0, 60.0));
+        let tab = Event::Key(KeyEvent {
+            key: "Tab".into(),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        });
+        assert!(app.dispatch_event(&tab));
+        assert!(app.render_frame(Size::new(200.0, 60.0)).semantic_root.children[0].focused);
+
+        app.root.children_mut()[0] = Box::new(Button::new("after", "After"));
+        let rebuilt = app.render_frame(Size::new(200.0, 60.0));
+
+        assert!(!rebuilt.semantic_root.children[0].focused);
     }
 }
