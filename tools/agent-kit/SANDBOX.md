@@ -72,6 +72,32 @@ find . -name target -type d -prune
 
 `.gitignore` does **not** protect the quota — only deleting does.
 
+## Formatting you cannot check
+
+There is no `cargo fmt` in the sandbox, so formatting failures land in CI and
+waste a merge cycle. Obey these by hand:
+
+- **No Rust line longer than 100 characters** (rustfmt's `max_width`).
+- Trailing commas in multi-line `struct`/enum/match arms.
+- `use` blocks sorted; one blank line between items.
+- Before finishing: `awk 'length > 100 {print FILENAME":"FNR": "length}' $(git diff --name-only HEAD~1 | grep '\.rs$')`
+  must print nothing.
+
+## Definition of done — check every line before you report
+
+```
+[ ] git status is clean
+[ ] HEAD is the commit you describe
+[ ] no deleted file you did not intend to delete
+[ ] no line > 100 chars
+[ ] the doc named in the prompt exists in that commit
+[ ] every fix has a test that would fail without it
+```
+
+If any box is unticked, say so in the report. A turn that says "done" while a
+box is unticked is worse than a turn that says "incomplete", because it costs a
+review cycle to discover.
+
 ## The one rule
 
 If `git status` is not clean and `HEAD != origin/main` at the end of a turn,
