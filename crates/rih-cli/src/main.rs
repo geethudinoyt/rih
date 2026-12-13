@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+mod snapshot;
+
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 #[cfg(windows)]
@@ -23,7 +25,7 @@ use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
 const TOP_USAGE: &str = concat!(
     "Usage:\n  rih new <name> [--dir <parent>]\n  rih run [--release] [--path <dir>]\n",
     "  rih run --watch [--release] [--path <dir>]\n  rih doctor\n",
-    "  rih --help\n  rih --version"
+    "  rih render --snapshot <file.png>\n  rih --help\n  rih --version"
 );
 const NEW_USAGE: &str = concat!(
     "Usage: rih new <name> [--dir <parent>]\n\n",
@@ -36,6 +38,7 @@ const RUN_USAGE: &str = concat!(
     "Runs the project's binary with cargo. Watch mode restarts on source or manifest changes."
 );
 const DOCTOR_USAGE: &str = "Usage: rih doctor";
+const RENDER_USAGE: &str = "Usage: rih render --snapshot <file.png>";
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 const CARGO_TEMPLATE: &str = include_str!("../templates/Cargo.toml");
 const MAIN_TEMPLATE: &str = include_str!("../templates/main.rs");
@@ -87,10 +90,39 @@ fn execute(args: Vec<OsString>) -> Result<i32, String> {
     if command.as_os_str() == OsStr::new("doctor") {
         return run_doctor(&args[1..]);
     }
+    if command.as_os_str() == OsStr::new("render") {
+        return run_render(&args[1..]);
+    }
     Err(format!(
         "unknown command `{}`\n{TOP_USAGE}",
         command.to_string_lossy()
     ))
+}
+
+fn run_render(args: &[OsString]) -> Result<i32, String> {
+    if args.len() == 1
+        && (args[0].as_os_str() == OsStr::new("--help")
+            || args[0].as_os_str() == OsStr::new("-h"))
+    {
+        println!("{RENDER_USAGE}");
+        return Ok(0);
+    }
+    if args.len() != 2 || args[0].as_os_str() != OsStr::new("--snapshot") {
+        return Err(format!("expected `--snapshot <file.png>`\n{RENDER_USAGE}"));
+    }
+    let path = PathBuf::from(&args[1]);
+    if !path
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+    {
+        return Err("snapshot path must end in `.png`".to_string());
+    }
+    fs::write(&path, snapshot::render_demo_png()).map_err(|error| {
+        format!("cannot write snapshot {}: {error}", path.display())
+    })?;
+    println!("Rendered demo snapshot to {}", path.display());
+    Ok(0)
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1419,5 +1451,25 @@ mod tests {
             linker_fix(DoctorPlatform::MacOs),
             "brew install gcc binutils"
         );
+    }
+
+    #[test]
+    fn render_requires_a_png_snapshot_path() {
+        assert_eq!(run_render(&args(&["--help"])).unwrap(), 0);
+        assert!(run_render(&args(&[])).is_err());
+        assert!(run_render(&args(&["--snapshot"])).is_err());
+        assert!(run_render(&args(&["--snapshot", "scene.jpg"])).is_err());
+        assert!(run_render(&args(&["--snapshot", "scene.png", "extra"])).is_err());
+    }
+
+    #[test]
+    fn render_command_writes_the_demo_png() {
+        let temp = temp_dir();
+        let output = temp.join("scene.png");
+        let output_arg = output.to_str().unwrap();
+
+        assert_eq!(execute(args(&["render", "--snapshot", output_arg])).unwrap(), 0);
+        assert_eq!(fs::read(&output).unwrap(), snapshot::render_demo_png());
+        fs::remove_dir_all(temp).unwrap();
     }
 }
