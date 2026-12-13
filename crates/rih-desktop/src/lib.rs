@@ -309,6 +309,13 @@ impl ClipboardProvider for SystemClipboard {
     }
 }
 
+/// Called once on the UI thread after the window exists, with a handle workers can
+/// use to wake the loop.
+type StartCallback = Box<dyn FnOnce(WakeHandle)>;
+
+/// Called on the UI thread for each wake; expected to drain app-owned messages.
+type WakeCallback = Box<dyn FnMut(&mut UiApp)>;
+
 struct DesktopRunner {
     app: UiApp,
     options: DesktopOptions,
@@ -331,8 +338,8 @@ struct DesktopRunner {
     cursor_position: Option<PhysicalPosition<f64>>,
     wake_state: Option<Arc<WakeState>>,
     start_wake_handle: Option<WakeHandle>,
-    on_start: Option<Box<dyn FnOnce(WakeHandle)>>,
-    on_wake: Option<Box<dyn FnMut(&mut UiApp)>>,
+    on_start: Option<StartCallback>,
+    on_wake: Option<WakeCallback>,
     #[cfg(feature = "ci-smoke")]
     ci_smoke_resize_proxy: Option<EventLoopProxy<DesktopUserEvent>>,
     #[cfg(feature = "ci-smoke")]
@@ -912,7 +919,13 @@ mod tests {
                 closed: Arc::clone(&closed),
             }),
         };
-        (WakeHandle { state: Arc::new(state) }, attempts, closed)
+        (
+            WakeHandle {
+                state: Arc::new(state),
+            },
+            attempts,
+            closed,
+        )
     }
 
     struct ResizeProbe {
