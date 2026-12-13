@@ -1479,6 +1479,7 @@ version = "0.1.0"
 dependencies = [
  "png",
  "rih-core",
+ "rih-desktop",
  "rih-layout",
  "rih-render",
  "rih-text",

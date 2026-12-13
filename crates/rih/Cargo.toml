@@ -19,4 +19,5 @@ rih-render.workspace = true
 rih-widgets = { workspace = true, default-features = false }
 
 [dev-dependencies]
+rih-desktop = { path = "../rih-desktop" }
 png = "0.18"
