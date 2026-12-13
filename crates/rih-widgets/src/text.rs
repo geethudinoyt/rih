@@ -54,6 +54,23 @@ impl Text {
         self.layout = Some(layout);
         self
     }
+
+    /// Natural single-line width of the content at this size.
+    fn natural_width(&self) -> f32 {
+        #[cfg(feature = "cosmic-text")]
+        {
+            static SYSTEM_SHAPER: OnceLock<CosmicTextShaper> = OnceLock::new();
+            let shaper = SYSTEM_SHAPER.get_or_init(CosmicTextShaper::new);
+            let style = TextStyle {
+                font_size: self.font_size,
+                ..TextStyle::default()
+            };
+            if let Ok(layout) = shaper.shape(&self.content, &style, TextConstraints::default()) {
+                return layout.size.width;
+            }
+        }
+        self.content.chars().count() as f32 * 0.6 * self.font_size
+    }
 }
 
 impl Widget for Text {
@@ -62,7 +79,17 @@ impl Widget for Text {
     }
 
     fn layout_style(&self) -> LayoutStyle {
-        self.style
+        let mut style = self.style;
+        // A text widget with no explicit width must report its shaped width, or the
+        // parent column gives it zero, the shaper wraps at zero, and one glyph is
+        // painted. Measuring here is what makes a label lay out like a label.
+        if style.width.is_none() {
+            style.width = Some(self.natural_width().max(1.0));
+        }
+        if style.height.is_none() {
+            style.height = Some((self.font_size * 1.4).max(1.0));
+        }
+        style
     }
 
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
@@ -77,14 +104,7 @@ impl Widget for Text {
                 ..TextStyle::default()
             };
             shaper
-                .shape(
-                    &self.content,
-                    &style,
-                    TextConstraints {
-                        max_width: Some(bounds.size.width.max(0.0)),
-                        max_height: Some(bounds.size.height.max(0.0)),
-                    },
-                )
+                .shape(&self.content, &style, TextConstraints::default())
                 .ok()
         });
         #[cfg(feature = "cosmic-text")]

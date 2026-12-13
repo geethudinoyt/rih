@@ -7,6 +7,11 @@ use rih_render::{
     SemanticRole,
 };
 
+#[cfg(feature = "cosmic-text")]
+use rih_text::{CosmicTextShaper, TextConstraints, TextShaper, TextStyle};
+#[cfg(feature = "cosmic-text")]
+use std::sync::OnceLock;
+
 use crate::Widget;
 
 type ClickHandler = Box<dyn FnMut()>;
@@ -91,6 +96,28 @@ impl Widget for Button {
             shadows: self.shadows.clone(),
             backdrop: None,
         });
+        // Labels go through the same shaper as Text, so a button never falls back to
+        // the 5x7 bitmap face while the rest of the UI uses real type.
+        #[cfg(feature = "cosmic-text")]
+        {
+            static SYSTEM_SHAPER: OnceLock<CosmicTextShaper> = OnceLock::new();
+            let shaper = SYSTEM_SHAPER.get_or_init(CosmicTextShaper::new);
+            let style = TextStyle {
+                font_size: 14.0,
+                ..TextStyle::default()
+            };
+            if let Ok(layout) = shaper.shape(&self.label, &style, TextConstraints::default()) {
+                let y = bounds.origin.y + (bounds.size.height - layout.size.height) * 0.5;
+                list.push(DrawCommand::DrawTextLayout {
+                    origin: Point::new(bounds.origin.x + 14.0, y.max(bounds.origin.y)),
+                    text: self.label.clone(),
+                    layout,
+                    color: self.text_color,
+                    fallback_font_size: 14.0,
+                });
+            }
+        }
+        #[cfg(not(feature = "cosmic-text"))]
         list.push(DrawCommand::DrawText {
             origin: Point::new(bounds.origin.x + 14.0, bounds.origin.y + 12.0),
             text: self.label.clone(),
