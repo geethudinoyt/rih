@@ -16,6 +16,7 @@
 | `Text` | Public id/content/color/font_size/shaped layout/style; `new`, `with_color`, `with_size`, `with_layout`; `Widget` implementation (`src/text.rs:10-53`, `55-96`). |
 | `TextField` | Public id/value/placeholder/style/colors/focused; cursor, selection, composition, handlers, shaper and cache are private. `new`, placeholder/accessibility/style/shaper/text-style/change builders, `set_value`; `Widget` IME/edit/clipboard/focus/semantic hooks (`src/text_field.rs:33-61`, `63-182`, `627-1005`). Text positions are UTF-8 byte offsets maintained at grapheme boundaries. |
 | `CustomCanvas` | Public id/style and private draw callback; `new`, accessible label/description builders; callback paints into a `DisplayList` (`src/canvas.rs:9-50`, `52-75`). |
+| `Scrollable` | Single-child viewport with configured content height, clamped offset/`visible_range`, wheel and focused keyboard scrolling; wraps child painting in clip and translation scopes (`src/scrollable.rs`). |
 | Desktop entry points | `DesktopOptions { title,width,height }` and `Default`; opaque `DesktopError` with `Display`/`Error`; blocking `run(UiApp, DesktopOptions)`; feature-gated hidden `run_ci_smoke` (`crates/rih-desktop/src/lib.rs:27-79`, `81-139`). There is no public general user-event/wake API. |
 
 ## Event order and consumption

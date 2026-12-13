@@ -3,12 +3,14 @@
 pub mod button;
 pub mod canvas;
 pub mod container;
+pub mod scrollable;
 pub mod text;
 pub mod text_field;
 
 pub use button::Button;
 pub use canvas::CustomCanvas;
 pub use container::Container;
+pub use scrollable::Scrollable;
 pub use text::Text;
 pub use text_field::TextField;
 
@@ -27,7 +29,25 @@ pub trait Clipboard {
 pub trait Widget {
     fn id(&self) -> &str;
     fn layout_style(&self) -> LayoutStyle;
+
+    /// Adjusts the layout style used for a direct child without changing that child's widget.
+    fn child_layout_style(&self, _index: usize, style: LayoutStyle) -> LayoutStyle {
+        style
+    }
+
     fn paint(&self, bounds: Rect, list: &mut DisplayList);
+
+    /// Emits display-list scope commands immediately before this widget's children are painted.
+    fn begin_children_paint(&self, _bounds: Rect, _list: &mut DisplayList) {}
+
+    /// Emits display-list scope commands immediately after this widget's children are painted.
+    fn end_children_paint(&self, _bounds: Rect, _list: &mut DisplayList) {}
+
+    /// Transforms an event before it is dispatched to this widget's children.
+    fn event_for_children(&self, event: &Event) -> Event {
+        event.clone()
+    }
+
     fn on_event(&mut self, event: &Event, bounds: Rect) -> bool;
     fn semantic(&self, bounds: Rect, children: Vec<SemanticNode>) -> SemanticNode;
 
@@ -134,6 +154,7 @@ impl UiApp {
 
         let root_id = build_layout_nodes(
             self.root.as_ref(),
+            None,
             &mut self.layout_tree,
             &mut self.node_map,
             &mut self.node_subtree_sizes,
@@ -434,6 +455,7 @@ fn apply_focus_path(widget: &mut dyn Widget, path: &mut Vec<usize>, target: Opti
 
 fn build_layout_nodes(
     widget: &dyn Widget,
+    style_override: Option<LayoutStyle>,
     tree: &mut LayoutTree,
     node_map: &mut Vec<NodeId>,
     subtree_sizes: &mut Vec<usize>,
@@ -443,16 +465,18 @@ fn build_layout_nodes(
     subtree_sizes.push(0);
 
     let mut child_ids = Vec::with_capacity(widget.children().len());
-    for child in widget.children() {
+    for (index, child) in widget.children().iter().enumerate() {
         child_ids.push(build_layout_nodes(
             child.as_ref(),
+            Some(widget.child_layout_style(index, child.layout_style())),
             tree,
             node_map,
             subtree_sizes,
         ));
     }
 
-    let id = tree.new_with_children(widget.layout_style(), child_ids);
+    let style = style_override.unwrap_or_else(|| widget.layout_style());
+    let id = tree.new_with_children(style, child_ids);
     node_map[my_index] = id;
     subtree_sizes[my_index] = node_map.len() - my_index;
     id
@@ -470,6 +494,7 @@ fn paint_and_build_semantics(
     let bounds = tree.layout(node_id);
 
     widget.paint(bounds, list);
+    widget.begin_children_paint(bounds, list);
 
     let mut child_semantics = Vec::with_capacity(widget.children().len());
     for child in widget.children() {
@@ -482,6 +507,7 @@ fn paint_and_build_semantics(
         ));
     }
 
+    widget.end_children_paint(bounds, list);
     widget.semantic(bounds, child_semantics)
 }
 
@@ -544,10 +570,11 @@ fn dispatch_recursive(
             | Event::Resized(_)
     );
     let mut handled = false;
+    let child_event = widget.event_for_children(event);
     for index in (0..child_starts.len()).rev() {
         if dispatch_recursive(
             widget.children_mut()[index].as_mut(),
-            event,
+            &child_event,
             tree,
             node_map,
             subtree_sizes,
