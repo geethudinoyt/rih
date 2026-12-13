@@ -3,10 +3,10 @@
 use std::cell::Cell;
 use std::ops::Range;
 
-use rih_core::{Event, Rect};
+use rih_core::{Color, Event, Rect};
 use rih_layout::LayoutStyle;
 use rih_render::{
-    DisplayList, DrawCommand, SemanticNode, SemanticRole, Transform2D,
+    BorderRadius, Brush, DisplayList, DrawCommand, SemanticNode, SemanticRole, Transform2D,
 };
 
 use crate::Widget;
@@ -96,6 +96,41 @@ impl Scrollable {
         self.clamp_offset();
     }
 
+    fn paint_scrollbar(&self, bounds: Rect, list: &mut DisplayList) {
+        let viewport = bounds.size.height;
+        if self.content_height <= viewport || viewport <= 8.0 || bounds.size.width <= 0.0 {
+            return;
+        }
+        let track_height = viewport - 8.0;
+        let thumb_height = (track_height * viewport / self.content_height)
+            .max(20.0)
+            .min(track_height);
+        let travel = track_height - thumb_height;
+        let thumb_top = bounds.origin.y
+            + 4.0
+            + travel * (self.offset.get() / self.max_offset()).clamp(0.0, 1.0);
+        let track = Rect::new(
+            bounds.origin.x + bounds.size.width - 9.0,
+            bounds.origin.y + 4.0,
+            5.0,
+            track_height,
+        );
+        let thumb = Rect::new(track.origin.x, thumb_top, track.size.width, thumb_height);
+        for (rect, color) in [
+            (track, Color::rgba(0.55, 0.59, 0.65, 0.20)),
+            (thumb, Color::rgba(0.76, 0.80, 0.87, 0.72)),
+        ] {
+            list.push(DrawCommand::FillRect {
+                rect,
+                brush: Brush::Solid(color),
+                radius: BorderRadius::all(2.5),
+                border: None,
+                shadows: Vec::new(),
+                backdrop: None,
+            });
+        }
+    }
+
     fn scroll_by(&self, delta: f32) -> bool {
         if !delta.is_finite() {
             return false;
@@ -131,8 +166,9 @@ impl Widget for Scrollable {
         style
     }
 
-    fn paint(&self, bounds: Rect, _list: &mut DisplayList) {
+    fn paint(&self, bounds: Rect, list: &mut DisplayList) {
         self.update_viewport(bounds);
+        self.paint_scrollbar(bounds, list);
     }
 
     fn begin_children_paint(&self, bounds: Rect, list: &mut DisplayList) {
@@ -224,7 +260,6 @@ fn finite_nonnegative(value: f32) -> f32 {
 mod tests {
     use super::*;
     use rih_core::Color;
-    use rih_render::{BorderRadius, Brush};
     use crate::UiApp;
 
     struct PaintChild;
@@ -297,6 +332,38 @@ mod tests {
             bounds,
         );
         assert_eq!(scrollable.offset(), 300.0);
+    }
+
+    #[test]
+    fn scrollbar_is_proportional_and_hidden_when_content_fits() {
+        let hidden = Scrollable::new("hidden", PaintChild, 100.0).with_style(LayoutStyle {
+            width: Some(100.0),
+            height: Some(100.0),
+            ..LayoutStyle::default()
+        });
+        let bounds = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let mut list = DisplayList::new();
+        hidden.paint_scrollbar(bounds, &mut list);
+        assert!(list.commands().is_empty());
+
+        let scrollable = Scrollable::new("scroll", PaintChild, 500.0).with_style(LayoutStyle {
+            width: Some(100.0),
+            height: Some(100.0),
+            ..LayoutStyle::default()
+        });
+        scrollable.scroll_to(400.0);
+        scrollable.paint_scrollbar(bounds, &mut list);
+        let commands = list.commands();
+        let (track, thumb) = match (&commands[0], &commands[1]) {
+            (
+                DrawCommand::FillRect { rect: track, .. },
+                DrawCommand::FillRect { rect: thumb, .. },
+            ) => (track, thumb),
+            _ => panic!("scrollbar should emit rounded track and thumb rectangles"),
+        };
+        assert_eq!(track.size.height, 92.0);
+        assert!((thumb.size.height - 20.0).abs() < f32::EPSILON);
+        assert!((thumb.origin.y + thumb.size.height - 96.0).abs() < f32::EPSILON);
     }
 
     #[test]
