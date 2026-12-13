@@ -29,6 +29,7 @@ type Shared = Rc<RefCell<Model>>;
 struct Row {
     title: String,
     url: String,
+    thumbnail_url: Option<String>,
 }
 
 #[derive(Default)]
@@ -38,6 +39,8 @@ struct Model {
     rows: Vec<Row>,
     selected_index: Option<usize>,
     playback: Option<Arc<Playback>>,
+    artwork_url: Option<String>,
+    artwork: Option<rih::render::ImageRef>,
 }
 
 struct Playback {
@@ -198,6 +201,7 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
         ..Model::default()
     }));
     let (sender, receiver) = mpsc::channel();
+    let (art_sender, art_receiver) = mpsc::channel();
     let wake: Arc<Mutex<Option<WakeHandle>>> = Arc::new(Mutex::new(None));
 
     let search_model = Rc::clone(&model);
@@ -216,17 +220,37 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
     let play_model = Rc::clone(&model);
     let play_wake = Arc::clone(&wake);
     let play_sender = sender.clone();
+    let play_art_sender = art_sender.clone();
     let play_row = move |title: String, url: String| {
         play_model.borrow_mut().status = format!("downloading {title}");
-        let next_url = {
+        let (next_url, thumbnail_url) = {
             let model = play_model.borrow();
-            model
-                .rows
-                .iter()
-                .position(|row| row.url == url)
+            let current = model.rows.iter().position(|row| row.url == url);
+            let next = current
                 .and_then(|index| model.rows.get(index + 1))
-                .map(|row| row.url.clone())
+                .map(|row| row.url.clone());
+            let thumbnail = current
+                .and_then(|index| model.rows.get(index))
+                .and_then(|row| row.thumbnail_url.clone());
+            (next, thumbnail)
         };
+        {
+            let mut model = play_model.borrow_mut();
+            model.artwork_url = Some(url.clone());
+            model.artwork = None;
+        }
+        if let Some(thumbnail_url) = thumbnail_url {
+            let sender = play_art_sender.clone();
+            let wake = Arc::clone(&play_wake);
+            let track_url = url.clone();
+            thread::spawn(move || {
+                let artwork = fetch_thumbnail(&thumbnail_url);
+                let _ = sender.send((track_url, artwork));
+                if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
+                    let _ = handle.wake();
+                }
+            });
+        }
         let playback = Playback::new(title);
         play_model.borrow_mut().playback = Some(Arc::clone(&playback));
         let sender = play_sender.clone();
@@ -294,6 +318,11 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     Err(error) => model.status = format!("failed: {error}"),
+                }
+            }
+            while let Ok((track_url, artwork)) = art_receiver.try_recv() {
+                if model.artwork_url.as_deref() == Some(track_url.as_str()) {
+                    model.artwork = artwork;
                 }
             }
             if let Some(playback) = &model.playback {
@@ -598,10 +627,21 @@ impl Widget for Player {
 
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
         let model = self.model.borrow();
+        let artwork = model.artwork.clone();
+        let art_width = if let Some(image) = artwork {
+            list.push(DrawCommand::DrawImage {
+                rect: Rect::new(bounds.origin.x, bounds.origin.y, 34.0, 34.0),
+                radius: BorderRadius::all(6.0),
+                image,
+            });
+            42.0
+        } else {
+            0.0
+        };
         let track = Rect::new(
-            bounds.origin.x,
+            bounds.origin.x + art_width,
             bounds.origin.y + 12.0,
-            bounds.size.width,
+            (bounds.size.width - art_width).max(0.0),
             6.0,
         );
         list.push(DrawCommand::FillRect {
@@ -662,13 +702,18 @@ impl Widget for Player {
         if pointer.button != Some(PointerButton::Primary) {
             return false;
         }
+        let art_width = if self.model.borrow().artwork.is_some() {
+            42.0
+        } else {
+            0.0
+        };
         let track = Rect::new(
-            bounds.origin.x,
+            bounds.origin.x + art_width,
             bounds.origin.y + 12.0,
-            bounds.size.width,
+            (bounds.size.width - art_width).max(0.0),
             6.0,
         );
-        if !track.contains(pointer.position) {
+        if track.size.width <= 0.0 || !track.contains(pointer.position) {
             return false;
         }
         let fraction = ((pointer.position.x - track.origin.x) / track.size.width).clamp(0.0, 1.0);
@@ -858,6 +903,7 @@ fn search(query: &str) -> Result<Vec<Row>, String> {
         rows.push(Row {
             title,
             url: format!("https://www.youtube.com/watch?v={id}"),
+            thumbnail_url: thumbnail_url(line),
         });
     }
     Ok(rows)
@@ -929,6 +975,49 @@ fn yt_dlp_path() -> Result<String, String> {
         }
     }
     Err("yt-dlp not found; install it with: winget install yt-dlp.yt-dlp".into())
+}
+
+fn thumbnail_url(line: &str) -> Option<String> {
+    if let Some(url) = field(line, "thumbnail").filter(|url| !url.is_empty()) {
+        return Some(url);
+    }
+    let start = line.find("\"thumbnails\":")?;
+    let thumbnails = &line[start..];
+    let end = thumbnails.find(']')?;
+    let mut remaining = &thumbnails[..end];
+    let mut selected = None;
+    while let Some(index) = remaining.find("\"url\":") {
+        let candidate = &remaining[index..];
+        selected = field(candidate, "url").or(selected);
+        remaining = &remaining[index + 6..];
+    }
+    selected
+}
+
+fn fetch_thumbnail(url: &str) -> Option<rih::render::ImageRef> {
+    let response = std::process::Command::new("curl")
+        .args([
+            "--location",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "20",
+            "--max-filesize",
+            "12582912",
+            url,
+        ])
+        .output()
+        .ok()?;
+    if !response.status.success() {
+        return None;
+    }
+    let rgba = image::load_from_memory(&response.stdout).ok()?.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(rih::render::ImageRef::new_rgba8(width, height, rgba.into_raw()))
 }
 
 /// yt-dlp prints `"title": "value"`, so the colon may be followed by spaces.
