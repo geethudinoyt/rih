@@ -89,8 +89,10 @@ impl Painter {
     }
 
     fn layout(&mut self, value: &str, size: f32) -> Option<TextLayout> {
-        let mut style = TextStyle::default();
-        style.font_size = size;
+        let style = TextStyle {
+            font_size: size,
+            ..TextStyle::default()
+        };
         let shaper = self.shaper.as_mut()?;
         match shaper.shape(value, &style, TextConstraints::default()) {
             Ok(layout) => {
