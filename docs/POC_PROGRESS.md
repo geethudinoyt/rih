@@ -3,7 +3,7 @@
 Updated by hand, one line per merged commit that proves something.
 A checkbox is ticked only when the app does it, not when the engine compiles.
 
-**Overall:** `[##------------------------] 10%`
+**Overall:** `[###-----------------------] 15%`
 
 | # | Requirement | State | Proof |
 |---|---|---|---|
@@ -15,14 +15,14 @@ A checkbox is ticked only when the app does it, not when the engine compiles.
 | 6 | Album art clips correctly inside a rounded rect | not started | - |
 | 7 | Keyboard-only operation, semantic names everywhere | not started | - |
 | 8 | Idle CPU < 2 % playing, < 1 % paused | not started | - |
-| 9 | Committed headless snapshot of now-playing | not started | - |
+| 9 | Committed headless snapshot of now-playing | **preview done** | ca92743 docs/music-preview.png, 54 commands |
 | 10 | This file lists every step with its commit | in progress | - |
 
 ## Engine prerequisites
 
 | Requirement | State | Proof |
 |---|---|---|
-| Real typography (A10) | in progress | - |
+| Real typography (A10a) | **done** | 53c3586 system shaper default; 39 runs shaped; cache 187 hits / 193 misses |
 | Design tokens + motion (A11) | not started | - |
 | `DrawImage` display-list command | not started | - |
 | `rih::process` (spawn/stream/cancel) | not started | - |
