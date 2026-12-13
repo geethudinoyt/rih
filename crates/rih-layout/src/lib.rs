@@ -25,11 +25,9 @@ impl std::fmt::Display for LayoutError {
                 "adding layout edge {} -> {} would create a cycle",
                 parent.0, child.0
             ),
-            Self::MultipleParents(child) => write!(
-                formatter,
-                "layout node {} already has a parent",
-                child.0
-            ),
+            Self::MultipleParents(child) => {
+                write!(formatter, "layout node {} already has a parent", child.0)
+            }
         }
     }
 }
@@ -795,7 +793,8 @@ mod tests {
             tree.try_add_child(first_parent, child),
             Err(LayoutError::MultipleParents(child))
         );
-        tree.try_compute(first_parent, Size::new(100.0, 80.0)).unwrap();
+        tree.try_compute(first_parent, Size::new(100.0, 80.0))
+            .unwrap();
         assert_eq!(tree.try_layout(child).unwrap().origin.x, 4.0);
     }
 
