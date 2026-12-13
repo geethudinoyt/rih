@@ -142,7 +142,96 @@ Rules that keep it safe:
 
 ---
 
-## What this costs, and when
+## Why not take any source file and compile it to the final binary?
+
+> "In the end every language has to become 0s and 1s, so why not convert any file
+> into the end product?"
+
+True — and it is exactly where the difficulty starts, because **there is no single
+set of 0s and 1s.** Three separate things must match before a binary runs:
+
+| Layer | Differs by | Example |
+|---|---|---|
+| **Instruction set** | CPU architecture | x86-64 vs ARM64 vs RISC-V. An ARM binary on x86 is not slow, it is impossible. |
+| **OS + object format + ABI** | operating system | Windows `PE`/`.exe`, Linux `ELF`, macOS `Mach-O`, Android `ELF` + bionic. Different syscalls, different loader, different calling convention. |
+| **Runtime expectations** | language | Rust/C need nothing. Go needs its runtime. Python needs CPython. JS needs an engine. |
+
+So "compile to the binary" is underspecified: *which* binary, for *which* CPU,
+under *which* OS, expecting *which* runtime.
+
+### And for interpreted languages there is no machine-code version to extract
+
+This is the part most people miss:
+
+- A **compiled** language (Rust, C, C++, Zig, Swift, Go) turns your *source* into
+  machine code. Your program **is** the binary.
+- An **interpreted** language (Python, JS, Ruby, PHP) does not. CPython is the
+  binary. Your program is **text that the binary reads**. There is nothing to
+  extract, because your program was never compiled.
+
+That is why `PyInstaller` is 20–80 MB: it does not convert your Python into
+machine code — it **bundles CPython and your source** and unpacks them at start.
+
+### Four blockers to universal conversion
+
+1. **Dynamic semantics resist ahead-of-time compilation.** `eval`, monkey-patching,
+   duck typing, C extensions, decorators created at runtime. Tools exist (Nuitka,
+   Cython, PyPy) but each restricts the language, needs type annotations, or ships
+   a JIT — they do not generalise.
+2. **ABI mismatch between compiled languages.** You cannot link a C++ object file
+   into Rust unless the ABI matches: name mangling, exception model, allocator
+   ownership, struct layout. This is why **the C ABI is the only universal
+   contract**, and why every serious interop layer (Python's C API, the JVM's JNI,
+   WASM's host functions) is defined in C terms.
+3. **Licensing.** Transpiling GPL code into your app makes your app a derivative
+   work. yt-dlp is Unlicense, but the general case is not safe.
+4. **Correctness ownership.** A transpiled program is *your* bug surface now. The
+   original authors cannot fix it.
+
+Conclusion: **you cannot convert arbitrary code. You can only compile what has a
+compiler, bundle what has a runtime, or invoke what is a program.** Those are the
+three rings, and each exists because one of these is the best available answer.
+
+### Assignment table — which ring does a given piece of code belong in?
+
+| Code | Ring | Reason |
+|---|---|---|
+| Rust crate, C library (SQLite, libpng) | **1 native** | compiles, stable C ABI, zero runtime cost |
+| C++ library | **1 native**, via `extern "C"` shim | ABI needs a flat boundary |
+| Zig / Swift / Go (`c-shared`) | **1 native** | can export C ABI |
+| Python **library** | **2 WASM** (or 3) | no native ABI; WASM gives isolation and portability |
+| Python **program** (`yt-dlp`) | **3 process** | it is a CLI app with its own dependency set |
+| JS library | **2 WASM** (QuickJS) | no native ABI |
+| Node **program**, a daemon | **3 process** | it is a server/CLI |
+| .NET library | **2 WASM** (CoreCLR-WASM) or 3 | too heavy to link |
+| any CLI tool | **3 process** | the original interface is the process |
+
+That is why `yt-dlp` is Ring 3 and not Ring 1: it is a **program**, not a library,
+with a Python dependency set, network behaviour, and its own release cadence. You
+do not link it — you *run* it, read its stdout, and show progress.
+
+### Why not write assembly directly?
+
+Assembly is just machine code written as text — one line per instruction. So
+"why not assembly" means "why not machine code". Three reasons:
+
+1. **It is CPU-specific.** x86 assembly does not run on ARM. You would write the
+   app once per architecture, per OS.
+2. **It has no types, modules, generics or memory safety.** You would rebuild in
+   hand what a compiler does automatically, and get it wrong.
+3. **LLVM already beats humans at it.** Optimisation is a solved problem for 99 %
+   of code, and it improves every year for free.
+
+Rust reaches machine code through LLVM — and keeps the escape hatch: `core::arch::asm!`
+for the rare hot loop, `#[target_feature]` for SIMD. We never hand-write an app in
+assembly, and neither does anyone who has shipped a real one.
+
+WASM, by contrast, is **portable** bytecode: not tied to any CPU, JIT/AOT-compiled
+by the host at load time, and sandboxed by construction. It is slower than native
+(~1.2–2×) and that is why it is Ring 2 for untrusted plugins only — **never** for
+the app itself, which is native machine code.
+
+
 
 | Piece | Effort | When |
 |---|---|---|
