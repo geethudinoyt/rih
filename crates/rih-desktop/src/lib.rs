@@ -175,7 +175,7 @@ struct DesktopRunner {
     ime_composing: bool,
     ime_allowed: bool,
     window_focused: bool,
-    cursor_position: Option<Point>,
+    cursor_position: Option<PhysicalPosition<f64>>,
     #[cfg(feature = "ci-smoke")]
     ci_smoke_resize_proxy: Option<EventLoopProxy<DesktopUserEvent>>,
     #[cfg(feature = "ci-smoke")]
@@ -427,6 +427,11 @@ impl DesktopRunner {
         physical_to_logical_position(position, self.scale_factor)
     }
 
+    fn cursor_logical_position(&self) -> Option<Point> {
+        self.cursor_position
+            .map(|position| self.logical_position(position))
+    }
+
     fn modifiers(&self) -> Modifiers {
         Modifiers {
             shift: self.modifiers.shift_key(),
@@ -502,12 +507,11 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
                 window.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let position = self.logical_position(position);
                 self.cursor_position = Some(position);
                 self.handle_input(Event::PointerMove(PointerEvent {
                     id: 0,
                     kind: PointerKind::Mouse,
-                    position,
+                    position: self.logical_position(position),
                     button: None,
                     modifiers: self.modifiers(),
                 }));
@@ -521,7 +525,7 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if let (Some(button), Some(position)) =
-                    (map_mouse_button(button), self.cursor_position)
+                    (map_mouse_button(button), self.cursor_logical_position())
                 {
                     let event = PointerEvent {
                         id: 0,
@@ -1134,11 +1138,17 @@ mod tests {
             (150.0, 75.0)
         );
         runner.handle_physical_resize(PhysicalSize::new(800, 600));
+        runner.cursor_position = Some(physical_position);
 
         runner.update_scale_factor(1.5);
         assert_eq!(
             runner.logical_position(physical_position),
             Point::new(100.0, 50.0)
+        );
+        assert_eq!(
+            runner.cursor_logical_position(),
+            Some(Point::new(100.0, 50.0)),
+            "mouse press coordinates must use the latest DPI factor"
         );
         assert_eq!(
             physical_to_logical_scroll_delta(physical_position, runner.scale_factor),
