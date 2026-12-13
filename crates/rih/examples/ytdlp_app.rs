@@ -36,6 +36,7 @@ struct Model {
     query: String,
     status: String,
     rows: Vec<Row>,
+    selected_index: Option<usize>,
     playback: Option<Arc<Playback>>,
 }
 
@@ -83,6 +84,16 @@ impl Playback {
         }
         let target_ms = (fraction.clamp(0.0, 1.0) * duration_ms as f32) as u64;
         self.pending_seek_ms.store(target_ms, Ordering::Relaxed);
+    }
+
+    fn seek_by_seconds(&self, delta: f32) {
+        let duration_ms = self.duration_ms.load(Ordering::Relaxed);
+        if duration_ms == 0 {
+            return;
+        }
+        let target = (self.position_ms.load(Ordering::Relaxed) as f32 / 1000.0 + delta)
+            .clamp(0.0, duration_ms as f32 / 1000.0);
+        self.seek(target / (duration_ms as f32 / 1000.0));
     }
 }
 
@@ -342,6 +353,7 @@ struct Rows {
     on_play: RefCell<Box<dyn FnMut(String, String)>>,
     shaper: RefCell<Option<CosmicTextShaper>>,
     cache: RefCell<HashMap<String, TextLayout>>,
+    focused: bool,
 }
 
 impl Rows {
@@ -351,6 +363,7 @@ impl Rows {
             on_play: RefCell::new(Box::new(on_play)),
             shaper: RefCell::new(Some(CosmicTextShaper::new())),
             cache: RefCell::new(HashMap::new()),
+            focused: false,
         }
     }
 
@@ -403,7 +416,9 @@ impl Widget for Rows {
         for (index, row) in model.rows.iter().take(9).enumerate() {
             list.push(DrawCommand::FillRect {
                 rect: Rect::new(bounds.origin.x, y - 4.0, bounds.size.width, 30.0),
-                brush: Brush::Solid(Color::from_hex(if index % 2 == 0 {
+                brush: Brush::Solid(Color::from_hex(if model.selected_index == Some(index) {
+                    0x29324A
+                } else if index % 2 == 0 {
                     0x141A28
                 } else {
                     0x101523
@@ -442,15 +457,68 @@ impl Widget for Rows {
 
     fn on_event(&mut self, event: &Event, bounds: Rect) -> bool {
         if let Event::PointerDown(pointer) = event {
-            if pointer.button == Some(rih_core::PointerButton::Primary) {
+            if pointer.button == Some(PointerButton::Primary) {
                 if let Some(index) = self.row_at(bounds, pointer.position) {
-                    let row = self.model.borrow().rows[index].clone();
+                    let row = {
+                        let mut model = self.model.borrow_mut();
+                        model.selected_index = Some(index);
+                        model.rows[index].clone()
+                    };
                     (self.on_play.borrow_mut())(row.title, row.url);
                     return true;
                 }
             }
         }
-        false
+        let Event::Key(key) = event else {
+            return false;
+        };
+        if !self.focused || !key.pressed || key.repeat {
+            return false;
+        }
+        match key.key.as_str() {
+            "Space" => {
+                if let Some(playback) = self.model.borrow().playback.clone() {
+                    let paused = playback.paused.load(Ordering::Relaxed);
+                    playback.paused.store(!paused, Ordering::Relaxed);
+                    true
+                } else {
+                    false
+                }
+            }
+            "ArrowLeft" | "ArrowRight" => {
+                if let Some(playback) = self.model.borrow().playback.clone() {
+                    let delta = if key.key == "ArrowLeft" { -5.0 } else { 5.0 };
+                    playback.seek_by_seconds(delta);
+                    true
+                } else {
+                    false
+                }
+            }
+            "Enter" => {
+                let row = {
+                    let model = self.model.borrow();
+                    model
+                        .selected_index
+                        .and_then(|index| model.rows.get(index).cloned())
+                        .or_else(|| model.rows.first().cloned())
+                };
+                if let Some(row) = row {
+                    (self.on_play.borrow_mut())(row.title, row.url);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn is_focusable(&self) -> bool {
+        true
+    }
+
+    fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
