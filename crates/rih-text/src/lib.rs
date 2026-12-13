@@ -261,8 +261,7 @@ impl TextLayout {
                 "layout size must be finite and non-negative",
             ));
         }
-        if !valid_metrics(self.metrics)
-            || !(self.metrics.ascent + self.metrics.descent).is_finite()
+        if !valid_metrics(self.metrics) || !(self.metrics.ascent + self.metrics.descent).is_finite()
         {
             return Err(TextError::InvalidLayout(
                 "font metrics must be finite, non-negative, and safe for derived geometry",
