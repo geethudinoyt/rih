@@ -2,15 +2,26 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, SystemTime};
 
-const TOP_USAGE: &str = "Usage:\n  rih new <name> [--dir <parent>]\n  rih --help";
+const TOP_USAGE: &str = concat!(
+    "Usage:\n  rih new <name> [--dir <parent>]\n  rih run [--release] [--path <dir>]\n",
+    "  rih run --watch [--release] [--path <dir>]\n  rih --help\n  rih --version"
+);
 const NEW_USAGE: &str = concat!(
     "Usage: rih new <name> [--dir <parent>]\n\n",
     "Creates a starter desktop application.\n",
     "  <name>          project name and destination folder name\n",
     "  --dir <parent>  parent directory to create the project in (default: cwd)"
 );
+const RUN_USAGE: &str = concat!(
+    "Usage: rih run [--release] [--path <dir>] [--watch]\n\n",
+    "Runs the project's binary with cargo. Watch mode restarts on source or manifest changes."
+);
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 const CARGO_TEMPLATE: &str = include_str!("../templates/Cargo.toml");
 const MAIN_TEMPLATE: &str = include_str!("../templates/main.rs");
 const GITIGNORE_TEMPLATE: &str = include_str!("../templates/.gitignore");
@@ -23,32 +34,315 @@ const KEYWORDS: &[&str] = &[
     "unsized", "use", "virtual", "where", "while", "yield",
 ];
 
-fn main() -> ExitCode {
+fn main() {
     match execute(env::args_os().skip(1).collect()) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => std::process::exit(code),
         Err(message) => {
             eprintln!("rih: {message}");
-            ExitCode::FAILURE
+            std::process::exit(1);
         }
     }
 }
 
-fn execute(args: Vec<OsString>) -> Result<(), String> {
+fn execute(args: Vec<OsString>) -> Result<i32, String> {
     let Some(command) = args.first() else {
         println!("{TOP_USAGE}");
-        return Ok(());
+        return Ok(0);
     };
-    if command.as_os_str() == OsStr::new("--help") || command.as_os_str() == OsStr::new("-h") {
+    if command.as_os_str() == OsStr::new("--help")
+        || command.as_os_str() == OsStr::new("-h")
+    {
         println!("{TOP_USAGE}");
-        return Ok(());
+        return Ok(0);
+    }
+    if command.as_os_str() == OsStr::new("--version")
+        || command.as_os_str() == OsStr::new("-V")
+    {
+        println!("rih {}", env!("CARGO_PKG_VERSION"));
+        return Ok(0);
     }
     if command.as_os_str() == OsStr::new("new") {
-        return run_new(&args[1..]);
+        run_new(&args[1..])?;
+        return Ok(0);
+    }
+    if command.as_os_str() == OsStr::new("run") {
+        let options = parse_run_args(&args[1..])?;
+        if options.help {
+            println!("{RUN_USAGE}");
+            return Ok(0);
+        }
+        return run_project(&options, OsStr::new("cargo"));
     }
     Err(format!(
         "unknown command `{}`\n{TOP_USAGE}",
         command.to_string_lossy()
     ))
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RunOptions {
+    release: bool,
+    path: Option<PathBuf>,
+    watch: bool,
+    help: bool,
+}
+
+fn parse_run_args(args: &[OsString]) -> Result<RunOptions, String> {
+    let mut options = RunOptions::default();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].to_str() {
+            Some("--help") | Some("-h") => options.help = true,
+            Some("--release") => {
+                if options.release {
+                    return Err("`--release` may only be supplied once".to_string());
+                }
+                options.release = true;
+            }
+            Some("--watch") => {
+                if options.watch {
+                    return Err("`--watch` may only be supplied once".to_string());
+                }
+                options.watch = true;
+            }
+            Some("--path") => {
+                if options.path.is_some() {
+                    return Err("`--path` may only be supplied once".to_string());
+                }
+                index += 1;
+                let Some(path) = args.get(index) else {
+                    return Err("`--path` requires a directory".to_string());
+                };
+                if path.to_string_lossy().starts_with('-') {
+                    return Err("`--path` requires a directory".to_string());
+                }
+                options.path = Some(PathBuf::from(path));
+            }
+            Some(unknown) => return Err(format!("unknown run option `{unknown}`\n{RUN_USAGE}")),
+            None => return Err("run arguments must be valid UTF-8".to_string()),
+        }
+        index += 1;
+    }
+    if options.help && args.len() != 1 {
+        return Err("`--help` must be used by itself".to_string());
+    }
+    Ok(options)
+}
+
+fn resolve_project_root(path: Option<&Path>, cwd: &Path) -> Result<PathBuf, String> {
+    let requested = path.unwrap_or(cwd);
+    let root = if requested.is_absolute() {
+        requested.to_path_buf()
+    } else {
+        cwd.join(requested)
+    };
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve project directory {}: {error}", root.display()))?;
+    if !root.is_dir() {
+        return Err(format!("project path is not a directory: {}", root.display()));
+    }
+    if !root.join("Cargo.toml").is_file() {
+        return Err(format!("no Cargo.toml found in {}", root.display()));
+    }
+    Ok(root)
+}
+
+fn run_project(options: &RunOptions, cargo: &OsStr) -> Result<i32, String> {
+    INTERRUPTED.store(false, Ordering::SeqCst);
+    install_interrupt_handler()?;
+    let cwd = env::current_dir()
+        .map_err(|error| format!("cannot read current directory: {error}"))?;
+    let project = resolve_project_root(options.path.as_deref(), &cwd)?;
+    if options.watch {
+        run_watch(&project, options.release, cargo)
+    } else {
+        let mut child = spawn_cargo(&project, options.release, cargo)?;
+        let status = wait_or_interrupt(&mut child)?;
+        Ok(status.map(|status| status.code().unwrap_or(1)).unwrap_or(0))
+    }
+}
+
+fn spawn_cargo(project: &Path, release: bool, cargo: &OsStr) -> Result<ChildGuard, String> {
+    let mut command = Command::new(cargo);
+    command
+        .arg("run")
+        .current_dir(project)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    if release {
+        command.arg("--release");
+    }
+    let child = command.spawn().map_err(|error| format!("cannot start cargo: {error}"))?;
+    Ok(ChildGuard { child: Some(child) })
+}
+
+struct ChildGuard {
+    child: Option<Child>,
+}
+
+impl ChildGuard {
+    fn try_wait(&mut self) -> Result<Option<ExitStatus>, String> {
+        match self.child.as_mut() {
+            Some(child) => child
+                .try_wait()
+                .map_err(|error| format!("cannot wait for cargo: {error}")),
+            None => Ok(None),
+        }
+    }
+
+    fn kill_and_wait(&mut self) {
+        if let Some(child) = self.child.as_mut() {
+            if child.try_wait().ok().flatten().is_none() {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+        self.child = None;
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        self.kill_and_wait();
+    }
+}
+
+fn wait_or_interrupt(child: &mut ChildGuard) -> Result<Option<ExitStatus>, String> {
+    loop {
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            child.kill_and_wait();
+            return Ok(None);
+        }
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct FileFingerprint {
+    path: PathBuf,
+    len: u64,
+    modified: SystemTime,
+}
+
+fn project_fingerprint(project: &Path) -> Result<Vec<FileFingerprint>, String> {
+    let mut files = Vec::new();
+    let manifest = project.join("Cargo.toml");
+    add_fingerprint(&manifest, project, &mut files)?;
+    let source = project.join("src");
+    if source.exists() {
+        collect_source_files(&source, project, &mut files)?;
+    }
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(files)
+}
+
+fn collect_source_files(
+    directory: &Path,
+    project: &Path,
+    files: &mut Vec<FileFingerprint>,
+) -> Result<(), String> {
+    for entry in fs::read_dir(directory)
+        .map_err(|error| format!("cannot watch {}: {error}", directory.display()))?
+    {
+        let entry = entry.map_err(|error| format!("cannot read watched entry: {error}"))?;
+        let path = entry.path();
+        let kind = entry
+            .file_type()
+            .map_err(|error| format!("cannot inspect {}: {error}", path.display()))?;
+        if kind.is_dir() {
+            collect_source_files(&path, project, files)?;
+        } else if kind.is_file() {
+            add_fingerprint(&path, project, files)?;
+        }
+    }
+    Ok(())
+}
+
+fn add_fingerprint(
+    path: &Path,
+    project: &Path,
+    files: &mut Vec<FileFingerprint>,
+) -> Result<(), String> {
+    let metadata = fs::metadata(path)
+        .map_err(|error| format!("cannot inspect watched file {}: {error}", path.display()))?;
+    let modified = metadata
+        .modified()
+        .map_err(|error| format!("cannot read modification time for {}: {error}", path.display()))?;
+    files.push(FileFingerprint {
+        path: path
+            .strip_prefix(project)
+            .unwrap_or(path)
+            .to_path_buf(),
+        len: metadata.len(),
+        modified,
+    });
+    Ok(())
+}
+
+fn run_watch(project: &Path, release: bool, cargo: &OsStr) -> Result<i32, String> {
+    let mut fingerprint = project_fingerprint(project)?;
+    let mut child = spawn_cargo(project, release, cargo)?;
+    loop {
+        for _ in 0..3 {
+            if INTERRUPTED.load(Ordering::SeqCst) {
+                child.kill_and_wait();
+                return Ok(0);
+            }
+            let _ = child.try_wait()?;
+            thread::sleep(Duration::from_millis(100));
+        }
+        let changed = project_fingerprint(project)? != fingerprint;
+        if changed {
+            child.kill_and_wait();
+            fingerprint = project_fingerprint(project)?;
+            child = spawn_cargo(project, release, cargo)?;
+        }
+    }
+}
+
+fn install_interrupt_handler() -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn signal(signal: i32, handler: extern "C" fn(i32)) -> usize;
+        }
+        extern "C" fn handle_interrupt(_: i32) {
+            INTERRUPTED.store(true, Ordering::SeqCst);
+        }
+        const SIGINT: i32 = 2;
+        // SAFETY: the handler only stores to a static atomic flag.
+        let previous = unsafe { signal(SIGINT, handle_interrupt) };
+        if previous == usize::MAX {
+            return Err("cannot install Ctrl-C handler".to_string());
+        }
+    }
+    #[cfg(windows)]
+    {
+        type Handler = unsafe extern "system" fn(u32) -> i32;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetConsoleCtrlHandler(handler: Option<Handler>, add: i32) -> i32;
+        }
+        unsafe extern "system" fn handle_interrupt(event: u32) -> i32 {
+            if event == 0 || event == 1 {
+                INTERRUPTED.store(true, Ordering::SeqCst);
+                1
+            } else {
+                0
+            }
+        }
+        // SAFETY: the callback only stores to a static atomic flag.
+        let installed = unsafe { SetConsoleCtrlHandler(Some(handle_interrupt), 1) };
+        if installed == 0 {
+            return Err("cannot install Ctrl-C handler".to_string());
+        }
+    }
+    Ok(())
 }
 
 fn run_new(args: &[OsString]) -> Result<(), String> {
@@ -446,4 +740,91 @@ mod tests {
         assert!(!parent.join("Cargo.toml").exists());
         fs::remove_dir_all(temp).unwrap();
     }
+
+    fn args(values: &[&str]) -> Vec<OsString> {
+        values.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn run_arguments_parse_and_reject_unknown_or_duplicate_options() {
+        assert_eq!(
+            parse_run_args(&args(&["--release", "--path", "app", "--watch"])).unwrap(),
+            RunOptions {
+                release: true,
+                path: Some(PathBuf::from("app")),
+                watch: true,
+                help: false,
+            }
+        );
+        assert!(parse_run_args(&args(&["--release", "--release"])).is_err());
+        assert!(parse_run_args(&args(&["--path"])).is_err());
+        assert!(parse_run_args(&args(&["--unknown"])).is_err());
+        assert!(parse_run_args(&args(&["--help", "--watch"])).is_err());
+    }
+
+    #[test]
+    fn project_root_resolution_uses_cwd_or_given_path() {
+        let temp = temp_dir();
+        let cwd = temp.join("cwd");
+        let project = cwd.join("nested");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(cwd.join("Cargo.toml"), "[package]\n").unwrap();
+        fs::write(project.join("Cargo.toml"), "[package]\n").unwrap();
+        assert_eq!(
+            resolve_project_root(None, &cwd).unwrap(),
+            cwd.canonicalize().unwrap()
+        );
+        assert_eq!(
+            resolve_project_root(Some(Path::new("nested")), &cwd).unwrap(),
+            project.canonicalize().unwrap()
+        );
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn project_fingerprint_detects_new_and_changed_source_files() {
+        let temp = temp_dir();
+        fs::write(temp.join("Cargo.toml"), "[package]\nname='x'\n").unwrap();
+        fs::create_dir_all(temp.join("src/nested")).unwrap();
+        let initial = project_fingerprint(&temp).unwrap();
+        fs::write(temp.join("src/nested/main.rs"), "fn main() {}\n").unwrap();
+        let added = project_fingerprint(&temp).unwrap();
+        assert_ne!(initial, added);
+        fs::write(temp.join("src/nested/main.rs"), "fn main() { println!(\"changed\"); }\n")
+            .unwrap();
+        let changed = project_fingerprint(&temp).unwrap();
+        assert_ne!(added, changed);
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cargo_program_is_injectable_and_child_status_is_returned() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = temp_dir();
+        let project = temp.join("project");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Cargo.toml"), "[package]\n").unwrap();
+        let args_file = temp.join("args.txt");
+        let stub = temp.join("cargo-stub");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nexit 7\n",
+            args_file.display()
+        );
+        fs::write(&stub, script).unwrap();
+        let mut permissions = fs::metadata(&stub).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&stub, permissions).unwrap();
+        let options = RunOptions {
+            release: true,
+            path: Some(project.clone()),
+            ..RunOptions::default()
+        };
+        let status = run_project(&options, stub.as_os_str()).unwrap();
+        assert_eq!(status, 7);
+        assert_eq!(fs::read_to_string(args_file).unwrap(), "run\n--release\n");
+        fs::remove_dir_all(temp).unwrap();
+    }
+
 }

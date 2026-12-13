@@ -1,20 +1,25 @@
 # RIH CLI
 
-The `rih` binary is the first developer-facing command, shipped by `rih-cli`.
+The `rih` binary is the developer-facing command shipped by `rih-cli`.
 
-## Available today
+## Commands
 
-- `rih --help` prints the command summary.
-- `rih new <name> [--dir <path>]` scaffolds a desktop app; the default path is `./<name>`.
-- `--dir` names the exact destination directory, not a parent directory.
-- Project names must be ASCII Rust crate identifiers; non-empty destinations are refused.
-- The generated manifest uses local path dependencies on this RIH workspace's `rih` and
-  `rih-desktop` crates. The workspace source must remain available to build the project.
-- `rih new --help` explains the scaffolding command.
+- `rih --help` prints the command summary; `rih --version` prints the CLI version.
+- `rih new <name> [--dir <parent>]` scaffolds a starter desktop app under `<parent>/<name>`;
+  by default the parent is the current working directory.
+- `rih run [--release] [--path <dir>]` runs `cargo run` directly in the selected project,
+  inheriting stdin, stdout, and stderr. The default project directory is the current directory.
+- `rih run --watch [--release] [--path <dir>]` polls `Cargo.toml` and files under `src/`
+  every 300 milliseconds. When a fingerprint changes, it stops the previous cargo process
+  and starts a fresh `cargo run`.
+- `--path` is a project root containing `Cargo.toml`; it is not a parent directory.
+- Watch mode is a process restart loop, not hot reload: it does not preserve application state,
+  update a running UI in place, or offer an independent `--hot` mode.
+- `rih run --help` describes run options. Ctrl-C stops the child and exits successfully.
 
 ## Deliberately not included yet
 
-There is no `build`, `run`, `check`, `add`, `doctor`, formatter, installer, package manager,
-registry dependency resolver, or project update/migration command. Templates are fixed and embedded
-in the CLI; projects use the current desktop backend and software renderer. No dependency is added
-to generated projects beyond the local RIH crates, and the CLI itself has no third-party dependencies.
+There is no `build`, `check`, `add`, `doctor`, formatter, installer, package manager, registry
+resolver, project migration, or source-level hot-reload command. `rih new` templates are fixed
+and embedded in the CLI; generated projects depend on the local RIH workspace crates. Watch mode
+only observes the root manifest and source tree; changes elsewhere do not trigger a restart.
