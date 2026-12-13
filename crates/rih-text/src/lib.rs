@@ -326,12 +326,10 @@ impl TextLayout {
                         if !point_is_finite(raster.offset)
                             || raster.coverage.len() != expected_pixels
                         {
-                            return Err(TextError::InvalidLayout(
-                                concat!(
-                                    "glyph raster must have finite offsets and one coverage ",
-                                    "value per pixel"
-                                ),
-                            ));
+                            return Err(TextError::InvalidLayout(concat!(
+                                "glyph raster must have finite offsets and one coverage ",
+                                "value per pixel"
+                            )));
                         }
                     }
                 }

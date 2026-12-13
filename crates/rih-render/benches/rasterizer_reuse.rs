@@ -180,12 +180,11 @@ fn measure(frames: usize, mut render: impl FnMut()) -> RunStats {
 fn report(label: &str, frames: usize, stats: RunStats) {
     let elapsed_ms = stats.elapsed.as_secs_f64() * 1000.0;
     println!(
-        concat!(
-            "{label}: frames={frames} total_ms={elapsed_ms:.3} ms_per_frame={:.3} ",
-            "allocations_per_frame={:.1} allocated_bytes_per_frame={:.0}"
-        ),
-        elapsed_ms / frames as f64,
-        stats.allocation_calls as f64 / frames as f64,
-        stats.allocated_bytes as f64 / frames as f64
+        "{label}: frames={frames} total_ms={elapsed_ms:.3} \
+         ms_per_frame={ms_per_frame:.3} allocations_per_frame={alloc_per_frame:.1} \
+         allocated_bytes_per_frame={bytes_per_frame:.0}",
+        ms_per_frame = elapsed_ms / frames as f64,
+        alloc_per_frame = stats.allocation_calls as f64 / frames as f64,
+        bytes_per_frame = stats.allocated_bytes as f64 / frames as f64
     );
 }
