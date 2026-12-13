@@ -148,12 +148,7 @@ enum DoctorPlatform {
     Windows,
     Linux,
     MacOs,
-    /// Fallback for targets without a dedicated branch. Constructed only on those
-    /// targets, so it is intentionally unused on the three platforms we ship.
-    #[cfg_attr(
-        any(windows, target_os = "linux", target_os = "macos"),
-        allow(dead_code)
-    )]
+    /// Fallback for targets without a dedicated branch.
     Other,
 }
 
@@ -412,20 +407,16 @@ fn linker_fix(platform: DoctorPlatform) -> String {
 }
 
 fn current_doctor_platform() -> DoctorPlatform {
-    #[cfg(windows)]
-    {
+    // `cfg!` rather than `#[cfg]` so every variant is named in code that compiles
+    // on every target; the compiler folds the branches away, and dead-code
+    // analysis stops reporting the variants of the other platforms.
+    if cfg!(windows) {
         DoctorPlatform::Windows
-    }
-    #[cfg(target_os = "linux")]
-    {
+    } else if cfg!(target_os = "linux") {
         DoctorPlatform::Linux
-    }
-    #[cfg(target_os = "macos")]
-    {
+    } else if cfg!(target_os = "macos") {
         DoctorPlatform::MacOs
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
+    } else {
         DoctorPlatform::Other
     }
 }
