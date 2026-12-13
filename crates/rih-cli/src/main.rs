@@ -101,8 +101,7 @@ fn execute(args: Vec<OsString>) -> Result<i32, String> {
 
 fn run_render(args: &[OsString]) -> Result<i32, String> {
     if args.len() == 1
-        && (args[0].as_os_str() == OsStr::new("--help")
-            || args[0].as_os_str() == OsStr::new("-h"))
+        && (args[0].as_os_str() == OsStr::new("--help") || args[0].as_os_str() == OsStr::new("-h"))
     {
         println!("{RENDER_USAGE}");
         return Ok(0);
@@ -118,9 +117,8 @@ fn run_render(args: &[OsString]) -> Result<i32, String> {
     {
         return Err("snapshot path must end in `.png`".to_string());
     }
-    fs::write(&path, snapshot::render_demo_png()).map_err(|error| {
-        format!("cannot write snapshot {}: {error}", path.display())
-    })?;
+    fs::write(&path, snapshot::render_demo_png())
+        .map_err(|error| format!("cannot write snapshot {}: {error}", path.display()))?;
     println!("Rendered demo snapshot to {}", path.display());
     Ok(0)
 }
@@ -1468,7 +1466,10 @@ mod tests {
         let output = temp.join("scene.png");
         let output_arg = output.to_str().unwrap();
 
-        assert_eq!(execute(args(&["render", "--snapshot", output_arg])).unwrap(), 0);
+        assert_eq!(
+            execute(args(&["render", "--snapshot", output_arg])).unwrap(),
+            0
+        );
         assert_eq!(fs::read(&output).unwrap(), snapshot::render_demo_png());
         fs::remove_dir_all(temp).unwrap();
     }

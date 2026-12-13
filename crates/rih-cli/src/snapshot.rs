@@ -141,7 +141,11 @@ pub(super) fn render_demo_png() -> Vec<u8> {
     canvas.rect(45, 34, 23, 3, [93, 111, 145]);
 
     for (index, y) in [56, 85, 114, 143, 172].iter().enumerate() {
-        let color = if index == 1 { [55, 79, 117] } else { [35, 47, 68] };
+        let color = if index == 1 {
+            [55, 79, 117]
+        } else {
+            [35, 47, 68]
+        };
         canvas.rounded_rect(22, *y, 68, 21, 6, color);
         canvas.circle(32, *y + 10, 3, [93, 160, 255]);
         canvas.rect(41, *y + 8, 33, 3, [126, 144, 174]);
@@ -316,7 +320,8 @@ mod tests {
         let (width, height, decoded) = decode_stored_png(&png);
         assert_eq!((width, height), (WIDTH as u32, HEIGHT as u32));
         assert_eq!(decoded.len(), HEIGHT * (1 + WIDTH * 3));
-        assert!(decoded.chunks_exact(WIDTH * 3 + 1).all(|row| row[0] == 0));
+        let stride = WIDTH * 3 + 1;
+        assert!(decoded.chunks(stride).all(|row| row[0] == 0));
     }
 
     #[test]
