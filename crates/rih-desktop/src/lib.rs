@@ -7,6 +7,7 @@
 use std::error::Error;
 use std::fmt;
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 use rih_core::{
@@ -18,9 +19,7 @@ use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
-#[cfg(feature = "ci-smoke")]
-use winit::event_loop::EventLoopProxy;
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
@@ -54,6 +53,51 @@ impl fmt::Display for DesktopError {
 
 impl Error for DesktopError {}
 
+/// Error returned when a wake is requested after the desktop event loop has closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeError {
+    /// The event loop is no longer able to receive user events.
+    EventLoopClosed,
+}
+
+impl fmt::Display for WakeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EventLoopClosed => formatter.write_str("desktop event loop is closed"),
+        }
+    }
+}
+
+impl Error for WakeError {}
+
+/// A thread-safe handle for notifying the desktop event loop that app data is ready.
+///
+/// Clones share a pending-wake latch, so repeated notifications coalesce until the UI thread
+/// begins handling the queued wake. Send app-owned data through a channel before calling `wake`.
+#[derive(Clone)]
+pub struct WakeHandle {
+    state: Arc<WakeState>,
+}
+
+impl WakeHandle {
+    fn from_proxy(proxy: EventLoopProxy<DesktopUserEvent>) -> Self {
+        Self {
+            state: Arc::new(WakeState {
+                status: AtomicU8::new(WAKE_IDLE),
+                notifier: Box::new(ProxyWakeNotifier(proxy)),
+            }),
+        }
+    }
+
+    /// Schedules one UI-thread wake, coalescing with any wake already pending.
+    ///
+    /// Returns [`WakeError::EventLoopClosed`] after the event loop has exited or when Winit
+    /// rejects the notification. This method never panics for a closed loop.
+    pub fn wake(&self) -> Result<(), WakeError> {
+        self.state.request()
+    }
+}
+
 /// Starts a native window and runs `app` until the user closes it.
 ///
 /// UI coordinates and input positions are logical pixels. The display list is scaled by the
@@ -72,6 +116,42 @@ pub fn run(app: UiApp, options: DesktopOptions) -> Result<(), DesktopError> {
     event_loop
         .run_app(&mut runner)
         .map_err(|error| DesktopError(error.to_string()))?;
+    match runner.failure {
+        Some(error) => Err(DesktopError(error)),
+        None => Ok(()),
+    }
+}
+
+/// Runs `app` with a thread-safe wake handle and UI-thread wake callback.
+///
+/// `on_start` runs once on the UI thread after window initialization. Workers may send app-owned
+/// messages and call the supplied handle; `on_wake` runs on the UI thread and must drain them.
+/// Multiple pending wake calls coalesce. No async runtime or cross-thread `UiApp` access is added.
+pub fn run_with_wake(
+    app: UiApp,
+    options: DesktopOptions,
+    on_start: impl FnOnce(WakeHandle) + 'static,
+    on_wake: impl FnMut(&mut UiApp) + 'static,
+) -> Result<(), DesktopError> {
+    if options.width == 0 || options.height == 0 {
+        return Err(DesktopError(
+            "initial desktop window dimensions must be non-zero".to_string(),
+        ));
+    }
+
+    let event_loop = EventLoop::<DesktopUserEvent>::with_user_event()
+        .build()
+        .map_err(|error| DesktopError(error.to_string()))?;
+    let wake_handle = WakeHandle::from_proxy(event_loop.create_proxy());
+    let mut runner = DesktopRunner::new(app, options);
+    runner.wake_state = Some(Arc::clone(&wake_handle.state));
+    runner.start_wake_handle = Some(wake_handle);
+    runner.on_start = Some(Box::new(on_start));
+    runner.on_wake = Some(Box::new(on_wake));
+
+    let run_result = event_loop.run_app(&mut runner);
+    runner.close_wake_loop();
+    run_result.map_err(|error| DesktopError(error.to_string()))?;
     match runner.failure {
         Some(error) => Err(DesktopError(error)),
         None => Ok(()),
@@ -139,9 +219,82 @@ pub fn run_ci_smoke() -> Result<(), DesktopError> {
 }
 
 struct DesktopUserEvent {
+    wake: bool,
     resize_to: Option<(u32, u32)>,
     exit_after_frame: bool,
     force_exit: bool,
+}
+
+const WAKE_IDLE: u8 = 0;
+const WAKE_PENDING: u8 = 1;
+const WAKE_CLOSED: u8 = 2;
+
+trait WakeNotifier: Send + Sync {
+    fn notify(&self) -> Result<(), WakeError>;
+}
+
+struct ProxyWakeNotifier(EventLoopProxy<DesktopUserEvent>);
+
+impl WakeNotifier for ProxyWakeNotifier {
+    fn notify(&self) -> Result<(), WakeError> {
+        self.0
+            .send_event(DesktopUserEvent {
+                wake: true,
+                resize_to: None,
+                exit_after_frame: false,
+                force_exit: false,
+            })
+            .map_err(|_| WakeError::EventLoopClosed)
+    }
+}
+
+struct WakeState {
+    status: AtomicU8,
+    notifier: Box<dyn WakeNotifier>,
+}
+
+impl WakeState {
+    fn request(&self) -> Result<(), WakeError> {
+        loop {
+            match self.status.load(Ordering::Acquire) {
+                WAKE_CLOSED => return Err(WakeError::EventLoopClosed),
+                WAKE_PENDING => return Ok(()),
+                WAKE_IDLE => {
+                    if self
+                        .status
+                        .compare_exchange(
+                            WAKE_IDLE,
+                            WAKE_PENDING,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    if let Err(error) = self.notifier.notify() {
+                        self.status.store(WAKE_CLOSED, Ordering::Release);
+                        return Err(error);
+                    }
+                    return Ok(());
+                }
+                _ => unreachable!("invalid wake state"),
+            }
+        }
+    }
+
+    fn mark_handled(&self) {
+        let _ = self.status.compare_exchange(
+            WAKE_PENDING,
+            WAKE_IDLE,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    fn close(&self) {
+        self.status.store(WAKE_CLOSED, Ordering::Release);
+    }
 }
 
 struct SystemClipboard(arboard::Clipboard);
@@ -176,6 +329,10 @@ struct DesktopRunner {
     ime_allowed: bool,
     window_focused: bool,
     cursor_position: Option<PhysicalPosition<f64>>,
+    wake_state: Option<Arc<WakeState>>,
+    start_wake_handle: Option<WakeHandle>,
+    on_start: Option<Box<dyn FnOnce(WakeHandle)>>,
+    on_wake: Option<Box<dyn FnMut(&mut UiApp)>>,
     #[cfg(feature = "ci-smoke")]
     ci_smoke_resize_proxy: Option<EventLoopProxy<DesktopUserEvent>>,
     #[cfg(feature = "ci-smoke")]
@@ -205,6 +362,10 @@ impl DesktopRunner {
             ime_allowed: false,
             window_focused: false,
             cursor_position: None,
+            wake_state: None,
+            start_wake_handle: None,
+            on_start: None,
+            on_wake: None,
             #[cfg(feature = "ci-smoke")]
             ci_smoke_resize_proxy: None,
             #[cfg(feature = "ci-smoke")]
@@ -369,6 +530,7 @@ impl DesktopRunner {
             #[cfg(feature = "ci-smoke")]
             if let Some(target_size) = self.ci_smoke_resize_to.take() {
                 let event = DesktopUserEvent {
+                    wake: false,
                     resize_to: Some(target_size),
                     exit_after_frame: true,
                     force_exit: false,
@@ -394,6 +556,12 @@ impl DesktopRunner {
     fn fail(&mut self, event_loop: &ActiveEventLoop, message: String) {
         self.failure = Some(message);
         event_loop.exit();
+    }
+
+    fn close_wake_loop(&self) {
+        if let Some(state) = &self.wake_state {
+            state.close();
+        }
     }
 
     fn resize_ready(&self) -> bool {
@@ -444,18 +612,31 @@ impl DesktopRunner {
 
 impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
+        if self.window.is_none() {
+            if let Err(error) = self.initialize(event_loop) {
+                self.fail(
+                    event_loop,
+                    format!("failed to initialize desktop window: {error}"),
+                );
+                return;
+            }
         }
-        if let Err(error) = self.initialize(event_loop) {
-            self.fail(
-                event_loop,
-                format!("failed to initialize desktop window: {error}"),
-            );
+        if let Some(on_start) = self.on_start.take() {
+            if let Some(wake_handle) = self.start_wake_handle.take() {
+                on_start(wake_handle);
+            }
         }
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: DesktopUserEvent) {
+        if event.wake {
+            if let Some(state) = &self.wake_state {
+                state.mark_handled();
+            }
+            if let Some(on_wake) = &mut self.on_wake {
+                on_wake(&mut self.app);
+            }
+        }
         if event.force_exit {
             event_loop.exit();
             return;
@@ -476,6 +657,10 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
         } else if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.close_wake_loop();
     }
 
     fn window_event(
@@ -689,6 +874,7 @@ fn finite_scale(scale: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -700,10 +886,88 @@ mod tests {
     #[cfg(target_os = "linux")]
     use rih_widgets::TextField;
 
+    struct TestWakeNotifier {
+        attempts: Arc<AtomicUsize>,
+        closed: Arc<AtomicBool>,
+    }
+
+    impl WakeNotifier for TestWakeNotifier {
+        fn notify(&self) -> Result<(), WakeError> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            if self.closed.load(Ordering::SeqCst) {
+                Err(WakeError::EventLoopClosed)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn test_wake_handle() -> (WakeHandle, Arc<AtomicUsize>, Arc<AtomicBool>) {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        let state = WakeState {
+            status: AtomicU8::new(WAKE_IDLE),
+            notifier: Box::new(TestWakeNotifier {
+                attempts: Arc::clone(&attempts),
+                closed: Arc::clone(&closed),
+            }),
+        };
+        (WakeHandle { state: Arc::new(state) }, attempts, closed)
+    }
+
     struct ResizeProbe {
         observed_sizes: Arc<Mutex<Vec<Size>>>,
         observed_focus_loss: Arc<Mutex<bool>>,
         observed_focus_gain: Arc<Mutex<bool>>,
+    }
+
+    #[test]
+    fn wake_handle_clones_share_one_pending_notification() {
+        let (wake, attempts, _) = test_wake_handle();
+        let clone = wake.clone();
+        let worker_clone = clone.clone();
+
+        std::thread::spawn(move || worker_clone.wake())
+            .join()
+            .unwrap()
+            .unwrap();
+        wake.wake().unwrap();
+
+        assert!(Arc::ptr_eq(&wake.state, &clone.state));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn wake_after_event_loop_close_returns_error_without_panicking() {
+        let (wake, attempts, _) = test_wake_handle();
+        wake.state.close();
+
+        assert_eq!(wake.wake(), Err(WakeError::EventLoopClosed));
+        assert_eq!(attempts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn rejected_proxy_notification_returns_closed_error() {
+        let (wake, attempts, closed) = test_wake_handle();
+        closed.store(true, Ordering::SeqCst);
+
+        assert_eq!(wake.wake(), Err(WakeError::EventLoopClosed));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(wake.wake(), Err(WakeError::EventLoopClosed));
+    }
+
+    #[test]
+    fn multiple_pending_wakes_coalesce_until_the_ui_handles_one() {
+        let (wake, attempts, _) = test_wake_handle();
+
+        for _ in 0..20 {
+            wake.wake().unwrap();
+        }
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+        wake.state.mark_handled();
+        wake.wake().unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
     }
 
     #[cfg(target_os = "linux")]
@@ -911,6 +1175,7 @@ mod tests {
             let input_result = drive_native_input("RIH native smoke test", "x");
             let _ = input_result_sender.send(input_result);
             let _ = proxy.send_event(DesktopUserEvent {
+                wake: false,
                 resize_to: Some(resize_to),
                 exit_after_frame: true,
                 force_exit: false,
@@ -920,6 +1185,7 @@ mod tests {
                 .is_err()
             {
                 let _ = proxy.send_event(DesktopUserEvent {
+                    wake: false,
                     resize_to: None,
                     exit_after_frame: false,
                     force_exit: true,
