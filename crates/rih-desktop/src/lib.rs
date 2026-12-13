@@ -9,6 +9,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use rih_core::{
     Color, Event, KeyEvent, Modifiers, Point, PointerButton, PointerEvent, PointerKind, Size,
@@ -19,7 +20,7 @@ use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
@@ -113,6 +114,43 @@ pub fn run(app: UiApp, options: DesktopOptions) -> Result<(), DesktopError> {
         .build()
         .map_err(|error| DesktopError(error.to_string()))?;
     let mut runner = DesktopRunner::new(app, options);
+    event_loop
+        .run_app(&mut runner)
+        .map_err(|error| DesktopError(error.to_string()))?;
+    match runner.failure {
+        Some(error) => Err(DesktopError(error)),
+        None => Ok(()),
+    }
+}
+
+/// Runs `app` on a periodic frame clock, invoking `on_tick` before every redraw.
+///
+/// The event loop sleeps with `ControlFlow::WaitUntil` between scheduled ticks. Window events may
+/// trigger additional redraws; the callback still runs before each rendered frame.
+pub fn run_with_tick(
+    app: UiApp,
+    options: DesktopOptions,
+    period_ms: u64,
+    on_tick: impl FnMut(&mut UiApp) + 'static,
+) -> Result<(), DesktopError> {
+    if options.width == 0 || options.height == 0 {
+        return Err(DesktopError(
+            "initial desktop window dimensions must be non-zero".to_string(),
+        ));
+    }
+    if period_ms == 0 {
+        return Err(DesktopError("frame tick period must be non-zero".to_string()));
+    }
+
+    let event_loop = EventLoop::<DesktopUserEvent>::with_user_event()
+        .build()
+        .map_err(|error| DesktopError(error.to_string()))?;
+    let period = Duration::from_millis(period_ms);
+    let now = Instant::now();
+    let mut runner = DesktopRunner::new(app, options);
+    runner.tick_period = Some(period);
+    runner.next_tick = Some(next_tick_deadline(now, now, period));
+    runner.on_tick = Some(Box::new(on_tick));
     event_loop
         .run_app(&mut runner)
         .map_err(|error| DesktopError(error.to_string()))?;
@@ -340,6 +378,9 @@ struct DesktopRunner {
     start_wake_handle: Option<WakeHandle>,
     on_start: Option<StartCallback>,
     on_wake: Option<WakeCallback>,
+    tick_period: Option<Duration>,
+    next_tick: Option<Instant>,
+    on_tick: Option<WakeCallback>,
     #[cfg(feature = "ci-smoke")]
     ci_smoke_resize_proxy: Option<EventLoopProxy<DesktopUserEvent>>,
     #[cfg(feature = "ci-smoke")]
@@ -373,6 +414,9 @@ impl DesktopRunner {
             start_wake_handle: None,
             on_start: None,
             on_wake: None,
+            tick_period: None,
+            next_tick: None,
+            on_tick: None,
             #[cfg(feature = "ci-smoke")]
             ci_smoke_resize_proxy: None,
             #[cfg(feature = "ci-smoke")]
@@ -458,6 +502,9 @@ impl DesktopRunner {
             return;
         };
         let scale = finite_scale(self.scale_factor);
+        if let Some(on_tick) = &mut self.on_tick {
+            on_tick(&mut self.app);
+        }
         let frame = self.app.render_frame(logical_size);
         let ime_area = self.app.ime_cursor_area();
         let ime_allowed = self.window_focused && ime_area.is_some();
@@ -666,6 +713,22 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
         }
     }
 
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(period), Some(deadline)) = (self.tick_period, self.next_tick) else {
+            return;
+        };
+        let now = Instant::now();
+        if now >= deadline {
+            self.next_tick = Some(next_tick_deadline(deadline, now, period));
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
+        if let Some(next_tick) = self.next_tick {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next_tick));
+        }
+    }
+
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.close_wake_loop();
     }
@@ -810,6 +873,15 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
     }
 }
 
+fn next_tick_deadline(previous: Instant, now: Instant, period: Duration) -> Instant {
+    let scheduled = previous.checked_add(period).unwrap_or(now);
+    if scheduled > now {
+        scheduled
+    } else {
+        now.checked_add(period).unwrap_or(now)
+    }
+}
+
 fn map_mouse_button(button: MouseButton) -> Option<PointerButton> {
     match button {
         MouseButton::Left => Some(PointerButton::Primary),
@@ -892,6 +964,18 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     use rih_widgets::TextField;
+
+    #[test]
+    fn tick_deadline_preserves_cadence_and_skips_missed_periods() {
+        let start = Instant::now();
+        let period = Duration::from_millis(16);
+        assert_eq!(
+            next_tick_deadline(start, start, period),
+            start + period
+        );
+        let late = start + period * 3;
+        assert_eq!(next_tick_deadline(start, late, period), late + period);
+    }
 
     struct TestWakeNotifier {
         attempts: Arc<AtomicUsize>,
