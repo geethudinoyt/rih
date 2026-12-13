@@ -11,6 +11,37 @@ Universal footer (append to every prompt if the agent drifts):
 
 ---
 
+## Phase 0 — layer audit, bottom-up (do these before turn 1)
+
+These implement `docs/LAYERS.md`: freeze the stack from the bottom up. One layer
+per turn. Do not start a layer until the one below it is frozen.
+
+A1. **L0 `rih-core` audit.** Read every line. List: public API, invariants,
+panics reachable from input, missing property tests. Write `docs/layers/L0_CORE.md`
+(what is guaranteed, what is not). Fix the two worst issues. Do not touch other crates.
+
+A2. **L1 `rih-text` audit.** Same procedure. Focus on UTF-8/UTF-16 offset
+conversion and grapheme boundaries — that is where silent corruption lives.
+`docs/layers/L1_TEXT.md`.
+
+A3. **L2 `rih-layout` audit.** Flexbox spec conformance: list every CSS rule you
+implement, every rule you deliberately do not, and every rule you implement
+differently. `docs/layers/L2_LAYOUT.md`. Add property tests for size/position
+invariants.
+
+A4. **L3 `rih-render` audit.** Separate the display list from the rasterizer in
+the docs (not the code): what is a backend contract, what is software-specific.
+`docs/layers/L3_RENDER.md`. Name every place a `wgpu` backend would have to
+reimplement something.
+
+A5. **L4 `rih-widgets` audit.** Document the runtime contract: event order, focus
+model, when a display list is rebuilt. `docs/layers/L4_WIDGETS.md`.
+
+A6. **L5 platform audit.** `docs/layers/L5_PLATFORM.md`: what each backend does,
+what it deliberately does not, and the exact list of OS events not yet handled.
+
+---
+
 ## M1 — close the loop
 
 1. `git pull main`. Delete local branches that are merged. Confirm `git status` clean and `main == origin/main`. Report the two SHAs.
