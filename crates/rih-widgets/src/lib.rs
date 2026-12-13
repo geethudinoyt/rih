@@ -1090,7 +1090,12 @@ mod tests {
             modifiers: Modifiers::default(),
         });
         assert!(app.dispatch_event(&tab));
-        assert!(app.render_frame(Size::new(200.0, 60.0)).semantic_root.children[0].focused);
+        assert!(
+            app.render_frame(Size::new(200.0, 60.0))
+                .semantic_root
+                .children[0]
+                .focused
+        );
 
         app.root.children_mut()[0] = Box::new(Button::new("after", "After"));
         let rebuilt = app.render_frame(Size::new(200.0, 60.0));
