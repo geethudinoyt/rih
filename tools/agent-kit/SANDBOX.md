@@ -102,3 +102,17 @@ review cycle to discover.
 
 If `git status` is not clean and `HEAD != origin/main` at the end of a turn,
 the turn failed, regardless of what the report says.
+
+## Run this first, every session
+
+```bash
+cd ~/rih && bash tools/agent-kit/sandbox-boot.sh
+```
+
+It restores the author identity, the missing origin remote and the askpass
+helper, proves git fetch works, and reports leftover worktrees. Each of those
+three broke separately during a single day, and each cost a turn that looked like
+a code failure. One script, run first, removes the whole class.
+
+Never leave a worktree behind after pushing: worktrees duplicate the tree, and
+the workspace file quota is what killed the first long session.
