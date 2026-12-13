@@ -2823,6 +2823,109 @@ mod tests {
         rasterize_with_regions(list, fb, &mut scratch, &regions);
     }
 
+    fn determinism_scene() -> DisplayList {
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(0.0, 0.0, 64.0, 48.0),
+            brush: Brush::LinearGradient(crate::LinearGradient {
+                start: Point::new(0.0, 0.0),
+                end: Point::new(1.0, 1.0),
+                stops: vec![
+                    GradientStop::new(0.0, Color::from_hex(0x10182A)),
+                    GradientStop::new(1.0, Color::from_hex(0x176B78)),
+                ],
+            }),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(10.0, 8.0, 44.0, 32.0),
+            brush: Brush::Solid(Color::from_hex(0x202A3C)),
+            radius: BorderRadius::all(5.0),
+            border: None,
+            shadows: vec![BoxShadow {
+                offset_x: 1.0,
+                offset_y: 2.0,
+                blur_radius: 4.0,
+                spread: 0.5,
+                color: Color::rgba(0.0, 0.0, 0.0, 0.55),
+            }],
+            backdrop: None,
+        });
+        list.push(DrawCommand::PushClip {
+            rect: Rect::new(5.0, 5.0, 54.0, 38.0),
+            radius: BorderRadius::all(9.0),
+        });
+        list.push(DrawCommand::PushClip {
+            rect: Rect::new(13.0, 11.0, 37.0, 25.0),
+            radius: BorderRadius::all(4.0),
+        });
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(2.0, 16.0, 60.0, 5.0),
+            brush: Brush::LinearGradient(crate::LinearGradient {
+                start: Point::new(0.0, 0.0),
+                end: Point::new(1.0, 0.0),
+                stops: vec![
+                    GradientStop::new(0.0, Color::from_hex(0x2563EB)),
+                    GradientStop::new(1.0, Color::from_hex(0xA855F7)),
+                ],
+            }),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        list.push(DrawCommand::PopClip);
+        list.push(DrawCommand::PopClip);
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(25.0, 12.0, 22.0, 20.0),
+            brush: Brush::Solid(Color::rgba(1.0, 1.0, 1.0, 0.12)),
+            radius: BorderRadius::all(4.0),
+            border: None,
+            shadows: Vec::new(),
+            backdrop: Some(BackdropFilter { blur_radius: 3.5 }),
+        });
+        list.push(DrawCommand::PushLayer {
+            opacity: 0.75,
+            transform: Transform2D::translate(1.0, 0.0),
+        });
+        list.push(DrawCommand::DrawText {
+            origin: Point::new(8.0, 30.0),
+            text: "RIH 42".to_string(),
+            color: Color::WHITE,
+            font_size: 7.0,
+        });
+        list.push(DrawCommand::PopLayer);
+        list
+    }
+
+    fn render_determinism_scene(list: &DisplayList) -> Vec<u8> {
+        let mut framebuffer = Framebuffer::new(64, 48);
+        framebuffer.clear(Color::from_hex(0x080C14));
+        rasterize(list, &mut framebuffer);
+        framebuffer.pixels
+    }
+
+    #[test]
+    fn mixed_scene_is_byte_identical_with_fresh_and_reused_rasterizers() {
+        let scene = determinism_scene();
+        let expected = render_determinism_scene(&scene);
+
+        for _ in 0..4 {
+            assert_eq!(render_determinism_scene(&scene), expected);
+        }
+
+        let mut rasterizer = Rasterizer::new();
+        let mut framebuffer = Framebuffer::new(64, 48);
+        for _ in 0..6 {
+            framebuffer.clear(Color::from_hex(0x080C14));
+            rasterizer.rasterize(&scene, &mut framebuffer);
+            assert_eq!(framebuffer.pixels, expected);
+        }
+    }
+
     #[test]
     fn framebuffer_pixel_access_is_checked_for_bounds_and_storage_length() {
         let framebuffer = Framebuffer::new(1, 1);
