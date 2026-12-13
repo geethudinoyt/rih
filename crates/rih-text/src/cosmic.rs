@@ -78,9 +78,7 @@ impl GlyphCache {
         if let Some(previous) = self.entries.remove(&key) {
             self.stats.bytes -= previous.accounted_bytes;
         }
-        let coverage_bytes = raster
-            .as_ref()
-            .map_or(0, |glyph| glyph.coverage.capacity());
+        let coverage_bytes = raster.as_ref().map_or(0, |glyph| glyph.coverage.capacity());
         let accounted_bytes = size_of::<GlyphCacheKey>()
             + size_of::<GlyphCacheEntry>()
             + size_of::<(u64, GlyphCacheKey)>()
@@ -254,8 +252,8 @@ impl CosmicTextShaper {
         let raster = if image.content != SwashContent::Mask {
             None
         } else {
-            let expected = (image.placement.width as usize)
-                .checked_mul(image.placement.height as usize)?;
+            let expected =
+                (image.placement.width as usize).checked_mul(image.placement.height as usize)?;
             if image.data.len() != expected {
                 None
             } else {
@@ -277,7 +275,6 @@ impl CosmicTextShaper {
         state.glyph_cache.insert(key, raster.clone());
         raster
     }
-
 }
 
 fn px_size_bucket(font_size: f32) -> u32 {
@@ -298,7 +295,6 @@ fn subpixel_bucket(glyph: &cosmic_text::LayoutGlyph, line_y: f32) -> u8 {
     let y = glyph.y - glyph.y_offset + line_y;
     axis_bucket(x) | (axis_bucket(y) << 2)
 }
-
 
 impl Default for CosmicTextShaper {
     fn default() -> Self {
@@ -395,11 +391,7 @@ impl TextShaper for CosmicTextShaper {
                 line_start = line_start.min(cluster);
                 line_end = line_end.max(cluster_end);
 
-                let font = Self::font_id_for(
-                    &mut state,
-                    glyph.font_id,
-                    glyph.font_weight.0,
-                )?;
+                let font = Self::font_id_for(&mut state, glyph.font_id, glyph.font_weight.0)?;
                 let direction = if glyph.level.is_rtl() {
                     TextDirection::RightToLeft
                 } else {
@@ -640,7 +632,10 @@ mod glyph_cache_tests {
 
         shaper.shape("Hello", &style, constraints).unwrap();
         let stats = shaper.glyph_cache_stats().unwrap();
-        assert!(stats.hits > 0, "identical layout should reuse cached glyphs");
+        assert!(
+            stats.hits > 0,
+            "identical layout should reuse cached glyphs"
+        );
     }
 
     #[test]

@@ -23,13 +23,13 @@ pub mod prelude {
         PathBuilder, PathVerb, RadialGradient, Rasterizer, SemanticAction, SemanticNode,
         SemanticRole, SemanticValidationError, Transform2D,
     };
-    #[cfg(feature = "cosmic-text")]
-    pub use rih_text::{CosmicTextShaper, GlyphCacheStats};
     pub use rih_text::{
         CaretAffinity, FontId, FontMetrics, FontSlant, FontWeight, GlyphId, GlyphRaster, GlyphRun,
         PositionedGlyph, TextAlignment, TextConstraints, TextDirection, TextError, TextLayout,
         TextLine, TextShaper, TextStyle, TextWrap, ValidatedTextShaper,
     };
+    #[cfg(feature = "cosmic-text")]
+    pub use rih_text::{CosmicTextShaper, GlyphCacheStats};
     pub use rih_widgets::{
         Button, Container, CustomCanvas, FrameOutput, Text, TextField, UiApp, Widget,
     };

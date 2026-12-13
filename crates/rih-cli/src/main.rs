@@ -225,9 +225,7 @@ fn collect_doctor_snapshot() -> (DoctorSnapshot, bool) {
         });
     let linker = detect_linker().or_else(verify_by_building);
     #[cfg(feature = "cosmic-text")]
-    let system_font_count = rih_text::CosmicTextShaper::new()
-        .system_font_count()
-        .ok();
+    let system_font_count = rih_text::CosmicTextShaper::new().system_font_count().ok();
     #[cfg(not(feature = "cosmic-text"))]
     let system_font_count = None;
     (
@@ -1093,7 +1091,7 @@ fn toml_string(value: &str) -> String {
         match character {
             '\\' => quoted.push_str("\\\\"),
             '\"' => quoted.push_str("\\\""),
-            '\n' => quoted.push_str("\n"),
+            '\n' => quoted.push('\n'),
             '\r' => quoted.push_str("\\r"),
             '\t' => quoted.push_str("\\t"),
             character if character.is_control() => {

@@ -88,9 +88,10 @@ impl Widget for Text {
                 .ok()
         });
         #[cfg(feature = "cosmic-text")]
-        let layout = self.layout.as_ref().or_else(|| {
-            generated_layout.as_ref().and_then(Option::as_ref)
-        });
+        let layout = self
+            .layout
+            .as_ref()
+            .or_else(|| generated_layout.as_ref().and_then(Option::as_ref));
         #[cfg(not(feature = "cosmic-text"))]
         let layout = self.layout.as_ref();
         if let Some(layout) = layout.filter(|layout| {

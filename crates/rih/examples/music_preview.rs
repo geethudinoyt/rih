@@ -1,8 +1,8 @@
 //! Music player preview, rendered entirely by RIH.
 //!
-//! Every pixel below is produced by `rih-render`'s software rasterizer from a
-//! `DisplayList` — the same command stream the real app will emit. There is no
-//! image file, no HTML, no foreign renderer involved.
+//! Every pixel is produced by `rih-render`'s software rasterizer from a
+//! `DisplayList`, and every string is shaped and rasterized by `rih-text`
+//! through cosmic-text. No image file, no HTML, no foreign renderer.
 //!
 //!     cargo run -p rih --example music_preview -- docs/music-preview.png
 
@@ -25,7 +25,10 @@ fn main() {
         .nth(1)
         .unwrap_or_else(|| "target/music-preview.png".to_string());
 
-    let list = scene();
+    let mut painter = Painter::new();
+    scene(&mut painter);
+    let report = painter.report();
+    let list = std::mem::take(&mut painter.list);
 
     let mut framebuffer = Framebuffer::new(W, H);
     framebuffer.clear(Color::from_hex(SURFACE_0));
@@ -46,58 +49,147 @@ fn main() {
         ),
         Err(error) => eprintln!("could not write {target}: {error}"),
     }
+    drop(rasterizer);
+    println!("painter: {report}");
 }
 
-fn scene() -> DisplayList {
-    let mut list = DisplayList::new();
+struct Painter {
+    list: DisplayList,
+    shaper: Option<CosmicTextShaper>,
+    shaped: usize,
+    failed: usize,
+}
 
-    // Window background: a soft vertical wash, then a coloured bloom behind art.
-    rect(
-        &mut list,
+impl Painter {
+    fn new() -> Self {
+        let shaper = Some(CosmicTextShaper::new());
+        Self {
+            list: DisplayList::new(),
+            shaper,
+            shaped: 0,
+            failed: 0,
+        }
+    }
+
+    fn report(&self) -> String {
+        match self
+            .shaper
+            .as_ref()
+            .and_then(|s| s.glyph_cache_stats().ok())
+        {
+            Some(stats) => format!(
+                "shaped {} runs, {} failed, glyph cache hits={} misses={} evictions={} bytes={}",
+                self.shaped, self.failed, stats.hits, stats.misses, stats.evictions, stats.bytes
+            ),
+            None => format!(
+                "shaped {} runs, {} failed, no shaper",
+                self.shaped, self.failed
+            ),
+        }
+    }
+
+    fn layout(&mut self, value: &str, size: f32) -> Option<TextLayout> {
+        let mut style = TextStyle::default();
+        style.font_size = size;
+        let shaper = self.shaper.as_mut()?;
+        match shaper.shape(value, &style, TextConstraints::default()) {
+            Ok(layout) => {
+                self.shaped += 1;
+                Some(layout)
+            }
+            Err(_) => {
+                self.failed += 1;
+                None
+            }
+        }
+    }
+
+    fn width(&mut self, value: &str, size: f32) -> f32 {
+        match self.layout(value, size) {
+            Some(layout) => layout.size.width,
+            None => value.chars().count() as f32 * 0.6 * size,
+        }
+    }
+
+    fn text(&mut self, x: f32, y: f32, value: &str, size: f32, color: u32) {
+        let color = Color::from_hex(color);
+        if let Some(layout) = self.layout(value, size) {
+            self.list.push(DrawCommand::DrawTextLayout {
+                origin: Point::new(x, y),
+                text: value.to_string(),
+                layout,
+                color,
+                fallback_font_size: size,
+            });
+        } else {
+            self.list.push(DrawCommand::DrawText {
+                origin: Point::new(x, y),
+                text: value.to_string(),
+                color,
+                font_size: size,
+            });
+        }
+    }
+
+    fn text_right(&mut self, right: f32, y: f32, value: &str, size: f32, color: u32) {
+        let x = right - self.width(value, size);
+        self.text(x, y, value, size, color);
+    }
+
+    fn text_center(&mut self, center: f32, y: f32, value: &str, size: f32, color: u32) {
+        let x = center - self.width(value, size) * 0.5;
+        self.text(x, y, value, size, color);
+    }
+
+    fn rect(&mut self, rect: Rect, brush: Brush, radius: f32, shadows: Vec<BoxShadow>) {
+        self.list.push(DrawCommand::FillRect {
+            rect,
+            brush,
+            radius: BorderRadius::all(radius),
+            border: None,
+            shadows,
+            backdrop: None,
+        });
+    }
+
+    fn circle(&mut self, cx: f32, cy: f32, radius: f32, brush: Brush) {
+        self.rect(
+            Rect::new(cx - radius, cy - radius, radius * 2.0, radius * 2.0),
+            brush,
+            radius,
+            Vec::new(),
+        );
+    }
+}
+
+fn scene(p: &mut Painter) {
+    p.rect(
         Rect::new(0.0, 0.0, W as f32, H as f32),
-        vertical(Color::from_hex(0x0D1120), Color::from_hex(0x05070C)),
+        vertical(0x0D1120, 0x05070C),
         0.0,
         Vec::new(),
     );
-    rect(
-        &mut list,
+    p.rect(
         Rect::new(300.0, 40.0, 620.0, 420.0),
-        radial(Color::from_hex(0x2A1E5C), Color::from_hex(0x0A0D16)),
+        radial(0x2A1E5C, 0x0A0D16),
         24.0,
         Vec::new(),
     );
 
-    // Left rail: search field, result rows.
-    rect(
-        &mut list,
+    p.rect(
         Rect::new(0.0, 0.0, 300.0, H as f32),
-        solid(Color::from_hex(SURFACE_1)),
+        solid(SURFACE_1),
         0.0,
         Vec::new(),
     );
-    rect(
-        &mut list,
+    p.rect(
         Rect::new(20.0, 24.0, 260.0, 40.0),
-        solid(Color::from_hex(SURFACE_2)),
+        solid(SURFACE_2),
         12.0,
         Vec::new(),
     );
-    text(
-        &mut list,
-        36.0,
-        38.0,
-        "Search a song or artist",
-        13.0,
-        Color::from_hex(MUTED),
-    );
-    text(
-        &mut list,
-        20.0,
-        84.0,
-        "RESULTS",
-        11.0,
-        Color::from_hex(MUTED),
-    );
+    p.text(36.0, 36.0, "Search a song or artist", 14.0, MUTED);
+    p.text(20.0, 84.0, "RESULTS", 11.0, MUTED);
 
     let rows = [
         ("Midnight Drive", "Neon Harbor", "3:41"),
@@ -111,64 +203,37 @@ fn scene() -> DisplayList {
         let y = 104.0 + index as f32 * 64.0;
         let selected = index == 0;
         if selected {
-            rect(
-                &mut list,
+            p.rect(
                 Rect::new(14.0, y, 272.0, 56.0),
-                solid(Color::from_hex(0x1F2440)),
+                solid(0x1F2440),
                 12.0,
                 Vec::new(),
             );
-            rect(
-                &mut list,
+            p.rect(
                 Rect::new(14.0, y + 12.0, 3.0, 32.0),
-                solid(Color::from_hex(ACCENT)),
+                solid(ACCENT),
                 2.0,
                 Vec::new(),
             );
         }
-        // thumbnail
-        rect(
-            &mut list,
+        p.rect(
             Rect::new(28.0, y + 8.0, 40.0, 40.0),
             diagonal(
-                Color::from_hex(if selected { 0x8B6BFF } else { 0x2A3145 }),
-                Color::from_hex(if selected { 0x3B2E7A } else { 0x1B2030 }),
+                if selected { 0x8B6BFF } else { 0x2A3145 },
+                if selected { 0x3B2E7A } else { 0x1B2030 },
             ),
             8.0,
             Vec::new(),
         );
-        text(
-            &mut list,
-            80.0,
-            y + 14.0,
-            title,
-            12.0,
-            Color::from_hex(TEXT),
-        );
-        text(
-            &mut list,
-            80.0,
-            y + 32.0,
-            artist,
-            11.0,
-            Color::from_hex(MUTED),
-        );
-        text_right(
-            &mut list,
-            280.0,
-            y + 22.0,
-            length,
-            11.0,
-            Color::from_hex(MUTED),
-        );
+        p.text(80.0, y + 12.0, title, 14.0, TEXT);
+        p.text(80.0, y + 32.0, artist, 11.0, MUTED);
+        p.text_right(278.0, y + 20.0, length, 11.0, MUTED);
     }
 
-    // Now playing: album art as a gradient with a vinyl disc, big drop shadow.
     let art = Rect::new(360.0, 60.0, 300.0, 300.0);
-    rect(
-        &mut list,
+    p.rect(
         art,
-        diagonal(Color::from_hex(0x8B6BFF), Color::from_hex(0x22D3EE)),
+        diagonal(0x8B6BFF, 0x22D3EE),
         20.0,
         vec![BoxShadow {
             offset_x: 0.0,
@@ -178,154 +243,77 @@ fn scene() -> DisplayList {
             color: rgba(0x000000, 0.55),
         }],
     );
-    // vinyl
-    rect(
-        &mut list,
-        Rect::new(430.0, 130.0, 160.0, 160.0),
-        solid(rgba(0x0B0E16, 0.55)),
-        80.0,
-        Vec::new(),
-    );
-    rect(
-        &mut list,
-        Rect::new(478.0, 178.0, 64.0, 64.0),
-        diagonal(Color::from_hex(0xF2F4F8), Color::from_hex(0xB9C0D4)),
-        32.0,
-        Vec::new(),
-    );
-    rect(
-        &mut list,
-        Rect::new(504.0, 204.0, 12.0, 12.0),
-        solid(Color::from_hex(0x0B0E16)),
-        6.0,
-        Vec::new(),
-    );
+    p.circle(510.0, 210.0, 80.0, solid_color(rgba(0x0B0E16, 0.55)));
+    p.circle(510.0, 210.0, 32.0, diagonal(0xF2F4F8, 0xB9C0D4));
+    p.circle(510.0, 210.0, 6.0, solid(0x0B0E16));
 
-    text(
-        &mut list,
-        360.0,
-        396.0,
-        "Midnight Drive",
-        26.0,
-        Color::from_hex(TEXT),
-    );
-    text(
-        &mut list,
-        360.0,
-        432.0,
-        "Neon Harbor  -  Afterglow EP",
-        13.0,
-        Color::from_hex(MUTED),
-    );
+    p.text(360.0, 392.0, "Midnight Drive", 28.0, TEXT);
+    p.text(360.0, 432.0, "Neon Harbor  -  Afterglow EP", 13.0, MUTED);
 
-    // Progress: track, played portion, knob.
     let bar = Rect::new(360.0, 478.0, 540.0, 6.0);
-    rect(
-        &mut list,
-        bar,
-        solid(Color::from_hex(0x232838)),
-        3.0,
-        Vec::new(),
-    );
-    rect(
-        &mut list,
+    p.rect(bar, solid(0x232838), 3.0, Vec::new());
+    p.rect(
         Rect::new(360.0, 478.0, 540.0 * 0.38, 6.0),
-        horizontal(Color::from_hex(ACCENT), Color::from_hex(0x22D3EE)),
+        horizontal(ACCENT, 0x22D3EE),
         3.0,
         Vec::new(),
     );
-    rect(
-        &mut list,
+    p.rect(
         Rect::new(360.0 + 540.0 * 0.38 - 7.0, 473.0, 14.0, 16.0),
-        solid(Color::from_hex(TEXT)),
+        solid(TEXT),
         7.0,
         Vec::new(),
     );
-    text(
-        &mut list,
-        360.0,
-        496.0,
-        "1:24",
-        11.0,
-        Color::from_hex(MUTED),
-    );
-    text_right(
-        &mut list,
-        900.0,
-        496.0,
-        "3:41",
-        11.0,
-        Color::from_hex(MUTED),
-    );
+    p.text(360.0, 496.0, "1:24", 11.0, MUTED);
+    p.text_right(900.0, 496.0, "3:41", 11.0, MUTED);
 
-    // Transport: prev, play, next. Play is a pill with the accent gradient.
-    circle(
-        &mut list,
-        470.0,
-        548.0,
-        20.0,
-        solid(Color::from_hex(0x1B2030)),
-    );
-    text_centered(&mut list, 470.0, 542.0, "<<", 13.0, Color::from_hex(TEXT));
-    rect(
-        &mut list,
+    p.circle(470.0, 548.0, 20.0, solid(0x1B2030));
+    p.text_center(470.0, 540.0, "<", 13.0, TEXT);
+    p.rect(
         Rect::new(494.0, 528.0, 92.0, 40.0),
-        horizontal(Color::from_hex(ACCENT), Color::from_hex(0x9D7BFF)),
+        horizontal(ACCENT, 0x9D7BFF),
         20.0,
         Vec::new(),
     );
-    text_centered(
-        &mut list,
-        540.0,
-        542.0,
-        "PLAY",
-        13.0,
-        Color::from_hex(0xF7F5FF),
-    );
-    circle(
-        &mut list,
-        610.0,
-        548.0,
-        20.0,
-        solid(Color::from_hex(0x1B2030)),
-    );
-    text_centered(&mut list, 610.0, 542.0, ">>", 13.0, Color::from_hex(TEXT));
+    p.text_center(540.0, 540.0, "Play", 14.0, 0xF7F5FF);
+    p.circle(610.0, 548.0, 20.0, solid(0x1B2030));
+    p.text_center(610.0, 540.0, ">", 13.0, TEXT);
 
-    // Volume, right of transport.
-    text(&mut list, 690.0, 542.0, "VOL", 11.0, Color::from_hex(MUTED));
-    rect(
-        &mut list,
+    p.text(690.0, 540.0, "Vol", 11.0, MUTED);
+    p.rect(
         Rect::new(726.0, 546.0, 174.0, 5.0),
-        solid(Color::from_hex(0x232838)),
+        solid(0x232838),
         2.5,
         Vec::new(),
     );
-    rect(
-        &mut list,
+    p.rect(
         Rect::new(726.0, 546.0, 174.0 * 0.62, 5.0),
-        solid(Color::from_hex(0x5F6B85)),
+        solid(0x5F6B85),
         2.5,
         Vec::new(),
     );
 
-    // Footer status line: the interop proof, stated where it belongs.
-    rect(
-        &mut list,
+    p.rect(
         Rect::new(0.0, H as f32 - 26.0, W as f32, 26.0),
-        solid(Color::from_hex(0x070A11)),
+        solid(0x070A11),
         0.0,
         Vec::new(),
     );
-    text(
-        &mut list,
+    p.text(
         16.0,
-        H as f32 - 19.0,
-        "rendered by rih-render  |  search via yt-dlp subprocess  |  0 foreign runtimes in-process",
-        10.0,
-        Color::from_hex(0x556074),
+        H as f32 - 21.0,
+        "rih-render software rasterizer  |  search via yt-dlp subprocess  |  0 foreign runtimes in-process",
+        11.0,
+        0x556074,
     );
+}
 
-    list
+fn solid(value: u32) -> Brush {
+    Brush::Solid(Color::from_hex(value))
+}
+
+fn solid_color(color: Color) -> Brush {
+    Brush::Solid(color)
 }
 
 fn rgba(value: u32, alpha: f32) -> Color {
@@ -334,102 +322,48 @@ fn rgba(value: u32, alpha: f32) -> Color {
     color
 }
 
-fn solid(color: Color) -> Brush {
-    Brush::Solid(color)
-}
-
-fn vertical(from: Color, to: Color) -> Brush {
+fn vertical(from: u32, to: u32) -> Brush {
     Brush::LinearGradient(LinearGradient {
         start: Point::new(0.0, 0.0),
         end: Point::new(0.0, 1.0),
-        stops: vec![GradientStop::new(0.0, from), GradientStop::new(1.0, to)],
+        stops: vec![
+            GradientStop::new(0.0, Color::from_hex(from)),
+            GradientStop::new(1.0, Color::from_hex(to)),
+        ],
     })
 }
 
-fn horizontal(from: Color, to: Color) -> Brush {
+fn horizontal(from: u32, to: u32) -> Brush {
     Brush::LinearGradient(LinearGradient {
         start: Point::new(0.0, 0.0),
         end: Point::new(1.0, 0.0),
-        stops: vec![GradientStop::new(0.0, from), GradientStop::new(1.0, to)],
+        stops: vec![
+            GradientStop::new(0.0, Color::from_hex(from)),
+            GradientStop::new(1.0, Color::from_hex(to)),
+        ],
     })
 }
 
-fn diagonal(from: Color, to: Color) -> Brush {
+fn diagonal(from: u32, to: u32) -> Brush {
     Brush::LinearGradient(LinearGradient {
         start: Point::new(0.0, 0.0),
         end: Point::new(1.0, 1.0),
-        stops: vec![GradientStop::new(0.0, from), GradientStop::new(1.0, to)],
+        stops: vec![
+            GradientStop::new(0.0, Color::from_hex(from)),
+            GradientStop::new(1.0, Color::from_hex(to)),
+        ],
     })
 }
 
-fn radial(from: Color, to: Color) -> Brush {
+fn radial(from: u32, to: u32) -> Brush {
     Brush::RadialGradient(RadialGradient {
         center: Point::new(0.5, 0.45),
         radius: 0.75,
-        stops: vec![GradientStop::new(0.0, from), GradientStop::new(1.0, to)],
+        stops: vec![
+            GradientStop::new(0.0, Color::from_hex(from)),
+            GradientStop::new(1.0, Color::from_hex(to)),
+        ],
     })
-}
-
-fn rect(list: &mut DisplayList, rect: Rect, brush: Brush, radius: f32, shadows: Vec<BoxShadow>) {
-    list.push(DrawCommand::FillRect {
-        rect,
-        brush,
-        radius: BorderRadius::all(radius),
-        border: None,
-        shadows,
-        backdrop: None,
-    });
-}
-
-fn circle(list: &mut DisplayList, center_x: f32, center_y: f32, radius: f32, brush: Brush) {
-    list.push(DrawCommand::FillRect {
-        rect: Rect::new(
-            center_x - radius,
-            center_y - radius,
-            radius * 2.0,
-            radius * 2.0,
-        ),
-        brush,
-        radius: BorderRadius::all(radius),
-        border: None,
-        shadows: Vec::new(),
-        backdrop: None,
-    });
-}
-
-fn text(list: &mut DisplayList, x: f32, y: f32, value: &str, size: f32, color: Color) {
-    list.push(DrawCommand::DrawText {
-        origin: Point::new(x, y),
-        text: value.to_string(),
-        color,
-        font_size: size,
-    });
-}
-
-fn text_width(value: &str, size: f32) -> f32 {
-    value.chars().count() as f32 * (6.0 / 7.0) * size
-}
-
-fn text_right(list: &mut DisplayList, right: f32, y: f32, value: &str, size: f32, color: Color) {
-    text(list, right - text_width(value, size), y, value, size, color);
-}
-
-fn text_centered(
-    list: &mut DisplayList,
-    center: f32,
-    y: f32,
-    value: &str,
-    size: f32,
-    color: Color,
-) {
-    text(
-        list,
-        center - text_width(value, size) * 0.5,
-        y,
-        value,
-        size,
-        color,
-    );
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
