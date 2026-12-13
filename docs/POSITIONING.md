@@ -25,9 +25,64 @@ Everything else in this repository exists to make that sentence true.
 | Platform | Language-agnostic, owns compilation + packaging + ecosystem | Wrong. We do not own rustc, LLVM or crates.io |
 | SDK | The bundle a developer installs (framework + CLI + docs) | Accurate for the *deliverable* |
 
-**Decision: describe it as a framework. Say "SDK" when talking about the thing
-you install.** Never "platform" — it invites comparison with Qt and Electron and
-promises an ecosystem we do not have.
+**Decision: describe it as a framework. Say "SDK" for the thing you install.**
+Do not call it a platform — that word promises an ecosystem we do not have yet.
+
+But do not confuse the *category* with the *ambition*. The ambition is explicit:
+**RIH is a Rust competitor to Qt and Electron.** §3 covers what that means and
+where we actually win.
+
+---
+
+## 3. Qt and Electron — the market we are entering
+
+Both are the reference points a buyer already knows. Stating the comparison
+honestly is more persuasive than inventing a new category.
+
+| | **Qt** | **Electron** | **RIH** |
+|---|---|---|---|
+| App language | C++ (QML/JS for UI) | JS/TS | **Rust** |
+| Rendering | native, own | Chromium | native, own display list |
+| Installer size | ~30–60 MB | **~120–250 MB** | target ≤ 8 MB |
+| RAM, chat app | ~120 MB | **~300–500 MB** | target ≤ 80 MB |
+| Cold start | ~300 ms | **~1.5–3 s** | target ≤ 300 ms |
+| Widget set | huge, 30 years | the web | 20 + kits |
+| Designer | Qt Designer, Qt Creator | none first-party | `rih-studio` (planned) |
+| Bindings | PySide/PyQt, many | n/a (it *is* JS) | none by us; C ABI for shells |
+| Licensing | LGPL / commercial | MIT (Chromium-sized) | MIT/Apache-2.0 |
+| Ecosystem | Qt modules + C++ | **npm, huge** | crates.io + **interop** |
+| Platform quirks handled | 30 years of them | the browser's | **years of work still ahead** |
+
+### The wedge
+
+> Electron apps pay 150 MB and 300 MB of RAM to render a chat window. Qt can do
+> it in 15 MB but needs a C++ team and a licensing decision. RIH targets 8 MB in
+> Rust, one codebase, no webview, no VM.
+
+That is a position nobody occupies today. It is also testable — which is why
+`docs/TARGETS.md` puts numbers on it and `docs/APPS.md` names the reference app.
+
+### Interop *is* our ecosystem strategy
+
+The gap against both competitors is ecosystem. The wrong response is to try to
+beat npm and Qt's module catalogue on package count — that is a decade of
+catching up.
+
+The right response is `docs/INTEROP.md`: **a RIH app can use any tool, library or
+service from any language** — `yt-dlp`, `ffmpeg`, `git`, PyTorch, a Go binary, a
+Node tool — as a subprocess, over FFI, or as a WASM plugin.
+
+That single property means:
+
+- We do not need a Python binding, because we can *run* Python tools.
+- We do not need a media-decoding module, because `ffmpeg` exists.
+- We do not need an ML module, because a model server is a subprocess.
+- A developer who needs something we lack is never blocked — which is exactly the
+  objection that kills new frameworks.
+
+Qt solved this with bindings (PySide) and Electron with node-gyp. We solve it
+with process boundaries that keep the frame loop clean. That is a better answer,
+and it is the one thing in this document that is genuinely ours to claim.
 
 ---
 
