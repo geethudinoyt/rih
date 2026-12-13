@@ -9,6 +9,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use rih_core::{
     Color, Event, KeyEvent, Modifiers, Point, PointerButton, PointerEvent, PointerKind, Size,
@@ -19,7 +20,7 @@ use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
@@ -152,6 +153,45 @@ pub fn run_with_wake(
     let run_result = event_loop.run_app(&mut runner);
     runner.close_wake_loop();
     run_result.map_err(|error| DesktopError(error.to_string()))?;
+    match runner.failure {
+        Some(error) => Err(DesktopError(error)),
+        None => Ok(()),
+    }
+}
+
+/// Runs `app` with a periodic UI-thread callback before every rendered frame.
+///
+/// The event loop sleeps with Winit's `ControlFlow::WaitUntil` between frame deadlines. Input- or
+/// OS-requested redraws also call `on_tick` immediately before rendering. `period_ms` must be
+/// non-zero; the existing [`run`] and [`run_with_wake`] entry points are unchanged.
+pub fn run_with_tick(
+    app: UiApp,
+    options: DesktopOptions,
+    period_ms: u64,
+    on_tick: impl FnMut(&mut UiApp) + 'static,
+) -> Result<(), DesktopError> {
+    if options.width == 0 || options.height == 0 {
+        return Err(DesktopError(
+            "initial desktop window dimensions must be non-zero".to_string(),
+        ));
+    }
+    if period_ms == 0 {
+        return Err(DesktopError("tick period must be non-zero".to_string()));
+    }
+    let period = Duration::from_millis(period_ms);
+    let next_tick = Instant::now()
+        .checked_add(period)
+        .ok_or_else(|| DesktopError("tick period is too large".to_string()))?;
+    let event_loop = EventLoop::<DesktopUserEvent>::with_user_event()
+        .build()
+        .map_err(|error| DesktopError(error.to_string()))?;
+    let mut runner = DesktopRunner::new(app, options);
+    runner.on_tick = Some(Box::new(on_tick));
+    runner.tick_period = Some(period);
+    runner.next_tick = Some(next_tick);
+    event_loop
+        .run_app(&mut runner)
+        .map_err(|error| DesktopError(error.to_string()))?;
     match runner.failure {
         Some(error) => Err(DesktopError(error)),
         None => Ok(()),
@@ -316,6 +356,9 @@ type StartCallback = Box<dyn FnOnce(WakeHandle)>;
 /// Called on the UI thread for each wake; expected to drain app-owned messages.
 type WakeCallback = Box<dyn FnMut(&mut UiApp)>;
 
+/// Called on the UI thread immediately before a requested frame is rendered.
+type TickCallback = Box<dyn FnMut(&mut UiApp)>;
+
 struct DesktopRunner {
     app: UiApp,
     options: DesktopOptions,
@@ -340,6 +383,9 @@ struct DesktopRunner {
     start_wake_handle: Option<WakeHandle>,
     on_start: Option<StartCallback>,
     on_wake: Option<WakeCallback>,
+    on_tick: Option<TickCallback>,
+    tick_period: Option<Duration>,
+    next_tick: Option<Instant>,
     #[cfg(feature = "ci-smoke")]
     ci_smoke_resize_proxy: Option<EventLoopProxy<DesktopUserEvent>>,
     #[cfg(feature = "ci-smoke")]
@@ -373,6 +419,9 @@ impl DesktopRunner {
             start_wake_handle: None,
             on_start: None,
             on_wake: None,
+            on_tick: None,
+            tick_period: None,
+            next_tick: None,
             #[cfg(feature = "ci-smoke")]
             ci_smoke_resize_proxy: None,
             #[cfg(feature = "ci-smoke")]
@@ -666,6 +715,24 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
         }
     }
 
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(period), Some(deadline)) = (self.tick_period, self.next_tick) else {
+            return;
+        };
+        let now = Instant::now();
+        let next = if now >= deadline {
+            let next = next_tick_deadline(now, deadline, period);
+            self.next_tick = Some(next);
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+            next
+        } else {
+            deadline
+        };
+        event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+    }
+
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.close_wake_loop();
     }
@@ -804,7 +871,12 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
                 }
                 self.handle_input(Event::FocusChanged(focused));
             }
-            WindowEvent::RedrawRequested => self.present_frame(event_loop),
+            WindowEvent::RedrawRequested => {
+                if let Some(on_tick) = &mut self.on_tick {
+                    on_tick(&mut self.app);
+                }
+                self.present_frame(event_loop);
+            }
             _ => {}
         }
     }
@@ -879,6 +951,24 @@ fn finite_scale(scale: f64) -> f64 {
     }
 }
 
+fn next_tick_deadline(now: Instant, previous: Instant, period: Duration) -> Instant {
+    if period.is_zero() {
+        return now;
+    }
+    let overdue = now.saturating_duration_since(previous);
+    let intervals = overdue.as_nanos() / period.as_nanos() + 1;
+    let advance_nanos = period.as_nanos().saturating_mul(intervals);
+    let seconds = advance_nanos / 1_000_000_000;
+    let nanos = (advance_nanos % 1_000_000_000) as u32;
+    let advance = u64::try_from(seconds)
+        .ok()
+        .map(|seconds| Duration::new(seconds, nanos));
+    advance
+        .and_then(|duration| previous.checked_add(duration))
+        .or_else(|| now.checked_add(period))
+        .unwrap_or(now)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -892,6 +982,22 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     use rih_widgets::TextField;
+
+    #[test]
+    fn tick_deadline_advances_from_the_scheduled_time_without_catch_up_bursts() {
+        let start = Instant::now();
+        let period = Duration::from_millis(10);
+
+        assert_eq!(next_tick_deadline(start, start, period), start + period);
+        assert_eq!(
+            next_tick_deadline(start + Duration::from_millis(35), start, period),
+            start + Duration::from_millis(40)
+        );
+        assert_eq!(
+            next_tick_deadline(start + Duration::from_millis(20), start, period),
+            start + Duration::from_millis(30)
+        );
+    }
 
     struct TestWakeNotifier {
         attempts: Arc<AtomicUsize>,
