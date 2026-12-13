@@ -24,7 +24,7 @@ pub mod prelude {
         SemanticRole, SemanticValidationError, Transform2D,
     };
     #[cfg(feature = "cosmic-text")]
-    pub use rih_text::CosmicTextShaper;
+    pub use rih_text::{CosmicTextShaper, GlyphCacheStats};
     pub use rih_text::{
         CaretAffinity, FontId, FontMetrics, FontSlant, FontWeight, GlyphId, GlyphRaster, GlyphRun,
         PositionedGlyph, TextAlignment, TextConstraints, TextDirection, TextError, TextLayout,

@@ -1,9 +1,9 @@
 //! Backend-neutral text styling, shaping, and layout contracts for RIH.
 //!
-//! This crate intentionally provides no font parser, shaper, or rasterizer. Platform adapters can
-//! implement [`TextShaper`] using native text APIs, while optional pure-Rust implementations can
-//! provide the same contract without becoming a default runtime dependency. The software renderer's
-//! deterministic bitmap text remains available as a fallback.
+//! The crate defines backend-neutral contracts and includes an optional pure-Rust system-font
+//! provider powered by Cosmic Text. The `cosmic-text` feature is enabled by default; disable
+//! default features to keep only the contracts. The software renderer's deterministic bitmap text
+//! remains available as a fallback.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -13,7 +13,7 @@ use rih_core::{Point, Rect, Size};
 #[cfg(feature = "cosmic-text")]
 mod cosmic;
 #[cfg(feature = "cosmic-text")]
-pub use cosmic::CosmicTextShaper;
+pub use cosmic::{CosmicTextShaper, GlyphCacheStats};
 
 /// Stable identifier for a font resolved by a backend or font collection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

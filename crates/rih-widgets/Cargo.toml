@@ -7,9 +7,13 @@ repository.workspace = true
 authors.workspace = true
 description = "Batteries-included standard widget library for RIH"
 
+[features]
+default = ["cosmic-text"]
+cosmic-text = ["rih-text/cosmic-text"]
+
 [dependencies]
 rih-core.workspace = true
 rih-layout.workspace = true
 rih-render.workspace = true
-rih-text.workspace = true
+rih-text = { workspace = true, default-features = false }
 unicode-segmentation = "1.13"

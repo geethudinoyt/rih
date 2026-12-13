@@ -188,6 +188,7 @@ struct DoctorSnapshot {
     rustc_version: Option<String>,
     rustup_targets: Option<Vec<String>>,
     linker: Option<String>,
+    system_font_count: Option<usize>,
 }
 
 fn run_doctor(args: &[OsString]) -> Result<i32, String> {
@@ -223,12 +224,19 @@ fn collect_doctor_snapshot() -> (DoctorSnapshot, bool) {
                 .collect()
         });
     let linker = detect_linker().or_else(verify_by_building);
+    #[cfg(feature = "cosmic-text")]
+    let system_font_count = rih_text::CosmicTextShaper::new()
+        .system_font_count()
+        .ok();
+    #[cfg(not(feature = "cosmic-text"))]
+    let system_font_count = None;
     (
         DoctorSnapshot {
             cargo_version,
             rustc_version,
             rustup_targets,
             linker,
+            system_font_count,
         },
         rustup_available,
     )
@@ -405,6 +413,13 @@ fn format_doctor_report(
         linker_fix(platform),
         &mut ready,
     );
+    match snapshot.system_font_count {
+        Some(count) => report.push_str(&format!(
+            "system fonts: {} ({count} found)\n",
+            if count == 0 { "not found" } else { "found" }
+        )),
+        None => report.push_str("system fonts: unavailable (system shaper disabled)\n"),
+    }
     let wasm_installed = snapshot.rustup_targets.as_ref().is_some_and(|targets| {
         targets
             .iter()
@@ -1078,7 +1093,7 @@ fn toml_string(value: &str) -> String {
         match character {
             '\\' => quoted.push_str("\\\\"),
             '\"' => quoted.push_str("\\\""),
-            '\n' => quoted.push_str("\\n"),
+            '\n' => quoted.push_str("\n"),
             '\r' => quoted.push_str("\\r"),
             '\t' => quoted.push_str("\\t"),
             character if character.is_control() => {
@@ -1426,12 +1441,14 @@ mod tests {
                 "wasm32-unknown-unknown".to_string(),
             ]),
             linker: Some("GNU toolchain (gcc; GNU ld)".to_string()),
+            system_font_count: Some(12),
         };
         let (report, ready) = format_doctor_report(&snapshot, DoctorPlatform::Linux, true);
 
         assert!(ready);
         assert!(report.contains("cargo: cargo 1.80.0"));
         assert!(report.contains("rustc: rustc 1.80.0"));
+        assert!(report.contains("system fonts: found (12 found)"));
         assert!(report.contains("x86_64-unknown-linux-gnu, wasm32-unknown-unknown"));
         assert!(report.contains("linker: GNU toolchain"));
         assert!(report.contains("wasm32-unknown-unknown: installed"));

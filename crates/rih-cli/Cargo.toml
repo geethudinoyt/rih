@@ -7,6 +7,13 @@ repository.workspace = true
 authors.workspace = true
 description = "Developer command-line tools for RIH"
 
+[features]
+default = ["cosmic-text"]
+cosmic-text = ["rih-text/cosmic-text"]
+
+[dependencies]
+rih-text = { workspace = true, default-features = false }
+
 [[bin]]
 name = "rih"
 path = "src/main.rs"

@@ -8,7 +8,7 @@ authors.workspace = true
 description = "Backend-neutral text contracts and optional Cosmic Text shaping for RIH"
 
 [features]
-default = []
+default = ["cosmic-text"]
 cosmic-text = ["dep:cosmic-text"]
 
 [dependencies]

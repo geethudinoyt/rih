@@ -4,6 +4,10 @@ use rih_core::{Color, Event, Point, Rect};
 use rih_layout::LayoutStyle;
 use rih_render::{DisplayList, DrawCommand, SemanticNode, SemanticRole};
 use rih_text::TextLayout;
+#[cfg(feature = "cosmic-text")]
+use rih_text::{CosmicTextShaper, TextConstraints, TextShaper, TextStyle};
+#[cfg(feature = "cosmic-text")]
+use std::sync::OnceLock;
 
 use crate::Widget;
 
@@ -63,7 +67,33 @@ impl Widget for Text {
 
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
         let origin = Point::new(bounds.origin.x, bounds.origin.y);
-        if let Some(layout) = self.layout.as_ref().filter(|layout| {
+        #[cfg(feature = "cosmic-text")]
+        static SYSTEM_SHAPER: OnceLock<CosmicTextShaper> = OnceLock::new();
+        #[cfg(feature = "cosmic-text")]
+        let generated_layout = self.layout.is_none().then(|| {
+            let shaper = SYSTEM_SHAPER.get_or_init(CosmicTextShaper::new);
+            let style = TextStyle {
+                font_size: self.font_size,
+                ..TextStyle::default()
+            };
+            shaper
+                .shape(
+                    &self.content,
+                    &style,
+                    TextConstraints {
+                        max_width: Some(bounds.size.width.max(0.0)),
+                        max_height: Some(bounds.size.height.max(0.0)),
+                    },
+                )
+                .ok()
+        });
+        #[cfg(feature = "cosmic-text")]
+        let layout = self.layout.as_ref().or_else(|| {
+            generated_layout.as_ref().and_then(Option::as_ref)
+        });
+        #[cfg(not(feature = "cosmic-text"))]
+        let layout = self.layout.as_ref();
+        if let Some(layout) = layout.filter(|layout| {
             layout.validate_for(&self.content).is_ok()
                 && (!layout.lines.is_empty() || self.content.is_empty())
         }) {
@@ -128,6 +158,24 @@ mod tests {
         assert!(matches!(
             list.commands().first(),
             Some(DrawCommand::DrawTextLayout { .. })
+        ));
+    }
+
+    #[cfg(feature = "cosmic-text")]
+    #[test]
+    fn text_widget_shapes_by_default_when_system_fonts_exist() {
+        if CosmicTextShaper::new().system_font_count().unwrap_or(0) == 0 {
+            return;
+        }
+        let widget = Text::new("label", "Hello");
+        let mut list = DisplayList::new();
+
+        widget.paint(Rect::new(2.0, 3.0, 120.0, 32.0), &mut list);
+
+        assert!(matches!(
+            list.commands().first(),
+            Some(DrawCommand::DrawTextLayout { layout, .. })
+                if layout.lines.iter().any(|line| !line.runs.is_empty())
         ));
     }
 

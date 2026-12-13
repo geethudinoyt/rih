@@ -8,15 +8,15 @@ authors.workspace = true
 description = "RIH (Rust Interface Harness) — Batteries-included cross-platform Rust GUI framework"
 
 [features]
-default = []
-cosmic-text = ["rih-text/cosmic-text"]
+default = ["cosmic-text"]
+cosmic-text = ["rih-text/cosmic-text", "rih-widgets/cosmic-text"]
 
 [dependencies]
 rih-core.workspace = true
-rih-text.workspace = true
+rih-text = { workspace = true, default-features = false }
 rih-layout.workspace = true
 rih-render.workspace = true
-rih-widgets.workspace = true
+rih-widgets = { workspace = true, default-features = false }
 
 [dev-dependencies]
 png = "0.18"
