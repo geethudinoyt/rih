@@ -192,7 +192,7 @@ fn collect_doctor_snapshot() -> (DoctorSnapshot, bool) {
                 .map(str::to_owned)
                 .collect()
         });
-    let linker = detect_linker();
+    let linker = detect_linker().or_else(verify_by_building);
     (
         DoctorSnapshot {
             cargo_version,
@@ -256,6 +256,40 @@ fn detect_linker() -> Option<String> {
         }
     }
     None
+}
+
+/// Ground truth for "can this machine link a Rust binary?".
+///
+/// Scanning `PATH` for `link.exe` or `ld` gives false negatives: MSVC's linker
+/// lives inside Visual Studio and is found by cargo through vswhere, not through
+/// `PATH`. A one-file, dependency-free `cargo build` answers the real question,
+/// so detection only has to *name* the toolchain, not prove it.
+fn verify_by_building() -> Option<String> {
+    let root = std::env::temp_dir().join("rih-doctor-link-probe");
+    let _ = fs::remove_dir_all(&root);
+    let source = root.join("src");
+    if fs::create_dir_all(&source).is_err() {
+        return None;
+    }
+    let manifest = "[package]\nname = \"rih_doctor_probe\"\nversion = \"0.0.0\"\n\
+                    edition = \"2021\"\n\n[workspace]\n";
+    if fs::write(root.join("Cargo.toml"), manifest).is_err() {
+        return None;
+    }
+    if fs::write(source.join("main.rs"), "fn main() {}\n").is_err() {
+        return None;
+    }
+    let status = std::process::Command::new("cargo")
+        .current_dir(&root)
+        .args(["build", "--quiet"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let _ = fs::remove_dir_all(&root);
+    match status {
+        Ok(status) if status.success() => Some("verified by building a test binary".to_string()),
+        _ => None,
+    }
 }
 
 fn detect_gnu_toolchain() -> Option<String> {
