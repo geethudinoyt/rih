@@ -10,11 +10,17 @@ use rih_render::{
 const BACKGROUND: Color = Color::rgb(0.035, 0.055, 0.09);
 
 fn main() {
-    let frames = std::env::args()
-        .nth(1)
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.len() > 2 {
+        eprintln!("usage: renderer_primitives [frames] [case]");
+        std::process::exit(2);
+    }
+    let frames = args
+        .first()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|frames| *frames > 0)
         .unwrap_or(120);
+    let selected_case = args.get(1).map(String::as_str);
     let cases = [
         ("linear_gradient_tiles", make_gradient_tiles(false)),
         ("radial_gradient_tiles", make_gradient_tiles(true)),
@@ -30,8 +36,18 @@ fn main() {
         ("mixed_dashboard", make_dashboard_scene()),
     ];
 
-    for (label, scene) in &cases {
-        run(label, scene, frames);
+    if let Some(selected_case) = selected_case {
+        match cases.iter().find(|(label, _)| *label == selected_case) {
+            Some((label, scene)) => run(label, scene, frames),
+            None => {
+                eprintln!("unknown benchmark case `{selected_case}`");
+                std::process::exit(2);
+            }
+        }
+    } else {
+        for (label, scene) in &cases {
+            run(label, scene, frames);
+        }
     }
 }
 

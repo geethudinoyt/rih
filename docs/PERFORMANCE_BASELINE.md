@@ -34,6 +34,41 @@ cargo bench -p rih-render --bench renderer_primitives -- 30
 
 Run at least three samples on an otherwise idle, identified machine before comparing a change. Record CPU, OS, Rust version, renderer commit, sample count, and median/spread. A supported-platform performance budget still needs representative hardware, retained-memory measurements, and a stable benchmark runner.
 
+## CI mixed-dashboard regression gate
+
+The `renderer-benchmark` job in `.github/workflows/ci.yml` runs on every push to
+any branch and on pull requests to `main`. It benchmarks only the `mixed_dashboard`
+case on `ubuntu-latest`, publishes its measured milliseconds per frame in the
+GitHub Actions job summary, and fails when the measurement is more than 20% above
+the checked-in numeric baseline in
+[`crates/rih-render/benches/mixed_dashboard_baseline_ms.txt`](../crates/rih-render/benches/mixed_dashboard_baseline_ms.txt).
+The initial value, 8.992 ms/frame, is carried over from the local mixed-dashboard
+median above; it is a CI gate threshold, not a platform-independent performance
+promise. The CI runner is the comparison environment for subsequent runs.
+
+To refresh the gate after an intentional, reviewed performance change, run the
+same optimized benchmark on an otherwise idle `ubuntu-latest` runner at least
+three times and use the median `ms_per_frame` value:
+
+```sh
+cargo bench -p rih-render --bench renderer_primitives -- 120 mixed_dashboard
+```
+
+Update the single numeric line in the baseline file to that median, then rerun
+the benchmark and confirm the checker accepts its output:
+
+```sh
+cargo bench -p rih-render --bench renderer_primitives -- 120 mixed_dashboard \
+  2>&1 | tee /tmp/mixed-dashboard.log
+python3 tools/check_mixed_dashboard.py \
+  --log /tmp/mixed-dashboard.log \
+  --baseline crates/rih-render/benches/mixed_dashboard_baseline_ms.txt
+```
+
+Review a baseline change as a performance change; do not update it solely to
+silence a regression. Keep the CPU, runner image, Rust version, and sample count
+in the change description so later measurements can be compared meaningfully.
+
 ## Allocation-request observations
 
 Three runs of the allocation-instrumented `rasterizer_reuse` benchmark (60 frames per case) produced the same per-frame request counts and bytes each time. The table gives the median timing, but timing from this benchmark is **not directly comparable** to the primitives benchmark because global allocation counting adds overhead.

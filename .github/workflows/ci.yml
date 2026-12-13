@@ -2,7 +2,6 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
   pull_request:
     branches: [ main ]
 
@@ -158,3 +157,21 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}/demo
         run: cargo check
+
+  renderer-benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Run mixed dashboard benchmark
+        run: |
+          cargo bench -p rih-render --bench renderer_primitives -- \
+            120 mixed_dashboard 2>&1 | tee "$RUNNER_TEMP/mixed-dashboard.log"
+      - name: Check baseline and publish frame time
+        run: >-
+          python3 tools/check_mixed_dashboard.py
+          --log "$RUNNER_TEMP/mixed-dashboard.log"
+          --baseline crates/rih-render/benches/mixed_dashboard_baseline_ms.txt
