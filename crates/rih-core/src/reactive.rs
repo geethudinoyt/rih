@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-type Listener = Box<dyn Fn()>;
+type Listener = Rc<dyn Fn()>;
 
 struct SignalInner<T> {
     value: T,
@@ -43,7 +43,7 @@ impl<T> Signal<T> {
 
     /// Registers a callback invoked whenever the signal is updated.
     pub fn subscribe(&self, callback: impl Fn() + 'static) {
-        self.inner.borrow_mut().listeners.push(Box::new(callback));
+        self.inner.borrow_mut().listeners.push(Rc::new(callback));
     }
 
     /// Replaces the value and notifies all subscribers.
@@ -68,12 +68,11 @@ impl<T> Signal<T> {
     }
 
     fn notify(&self) {
-        let count = self.inner.borrow().listeners.len();
-        for idx in 0..count {
-            let inner = self.inner.borrow();
-            if let Some(listener) = inner.listeners.get(idx) {
-                listener();
-            }
+        // Invoke a stable snapshot without holding the RefCell borrow. Listeners may subscribe or
+        // update this signal while handling a notification; those updates start a nested notify.
+        let listeners = self.inner.borrow().listeners.clone();
+        for listener in listeners {
+            listener();
         }
     }
 }
@@ -103,6 +102,28 @@ mod tests {
         count.update(|v| *v += 4);
 
         assert_eq!(count.get(), 5);
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn subscriber_can_subscribe_and_update_during_notification() {
+        let signal = Signal::new(0_i32);
+        let did_reenter = Rc::new(Cell::new(false));
+        let calls = Rc::new(Cell::new(0_u32));
+        let nested_signal = signal.clone();
+        let did_reenter_in_listener = Rc::clone(&did_reenter);
+        let calls_in_listener = Rc::clone(&calls);
+        signal.subscribe(move || {
+            calls_in_listener.set(calls_in_listener.get() + 1);
+            if !did_reenter_in_listener.replace(true) {
+                nested_signal.subscribe(|| {});
+                nested_signal.set(2);
+            }
+        });
+
+        signal.set(1);
+
+        assert_eq!(signal.get(), 2);
         assert_eq!(calls.get(), 2);
     }
 }

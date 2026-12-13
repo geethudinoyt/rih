@@ -33,11 +33,12 @@ impl Color {
     /// Linearly interpolates between `self` and `other` by `t` in `[0.0, 1.0]`.
     pub fn lerp(self, other: Self, t: f32) -> Self {
         let t = t.clamp(0.0, 1.0);
+        let inverse_t = 1.0 - t;
         Self {
-            r: self.r + (other.r - self.r) * t,
-            g: self.g + (other.g - self.g) * t,
-            b: self.b + (other.b - self.b) * t,
-            a: self.a + (other.a - self.a) * t,
+            r: self.r * inverse_t + other.r * t,
+            g: self.g * inverse_t + other.g * t,
+            b: self.b * inverse_t + other.b * t,
+            a: self.a * inverse_t + other.a * t,
         }
     }
 
@@ -60,5 +61,18 @@ mod tests {
     fn hex_and_rgba8_roundtrip() {
         let c = Color::from_hex(0x3366FF);
         assert_eq!(c.to_rgba8(), [0x33, 0x66, 0xFF, 0xFF]);
+    }
+
+    #[test]
+    fn lerp_between_finite_extremes_does_not_overflow_the_difference() {
+        let max = f32::MAX;
+        let start = Color::rgba(-max, max, -max, max);
+        let end = Color::rgba(max, -max, max, -max);
+
+        assert_eq!(start.lerp(end, 0.5), Color::rgba(0.0, 0.0, 0.0, 0.0));
+        assert_eq!(start.lerp(end, 0.0), start);
+        assert_eq!(start.lerp(end, 1.0), end);
+        assert_eq!(start.lerp(end, -1.0), start);
+        assert_eq!(start.lerp(end, 2.0), end);
     }
 }
