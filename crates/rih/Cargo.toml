@@ -20,4 +20,5 @@ rih-widgets = { workspace = true, default-features = false }
 
 [dev-dependencies]
 rih-desktop = { path = "../rih-desktop" }
+rodio = { version = "0.19", features = ["symphonia-aac", "symphonia-isomp4"] }
 png = "0.18"

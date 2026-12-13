@@ -1,32 +1,78 @@
-//! A working RIH app: search YouTube through `yt-dlp`.
+//! RIH music player: search YouTube with `yt-dlp`, play the audio, watch it move.
 //!
-//! Three modes, one code path for drawing:
-//!
-//!     cargo run -p rih --example ytdlp_app                  # the window
-//!     cargo run -p rih --example ytdlp_app -- --search "lofi hip hop"
+//!     cargo run -p rih --example ytdlp_app                     # window
+//!     cargo run -p rih --example ytdlp_app -- --search "lofi"  # print results
+//!     cargo run -p rih --example ytdlp_app -- --play "lofi" 6  # 6 s of audio
 //!     cargo run -p rih --example ytdlp_app -- --headless out.png
 //!
-//! The Python tool runs in its own process. Results cross back through
-//! `WakeHandle`, so the frame loop never blocks on it.
+//! Python never enters this process: yt-dlp runs as a subprocess, results cross
+//! back through `WakeHandle`, and audio is decoded by rodio on its own thread.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io::BufReader;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use rih::prelude::*;
 use rih_desktop::{run_with_wake, DesktopOptions, WakeHandle};
 
 type Shared = Rc<RefCell<Model>>;
 
+#[derive(Clone)]
+struct Row {
+    title: String,
+    url: String,
+}
+
 #[derive(Default)]
 struct Model {
     query: String,
     status: String,
-    rows: Vec<String>,
+    rows: Vec<Row>,
+    playback: Option<Arc<Playback>>,
+}
+
+struct Playback {
+    title: String,
+    position_ms: AtomicU64,
+    duration_ms: AtomicU64,
+    paused: AtomicBool,
+    stop: AtomicBool,
+}
+
+impl Playback {
+    fn new(title: String) -> Arc<Self> {
+        Arc::new(Self {
+            title,
+            position_ms: AtomicU64::new(0),
+            duration_ms: AtomicU64::new(0),
+            paused: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+        })
+    }
+
+    fn position(&self) -> f32 {
+        self.position_ms.load(Ordering::Relaxed) as f32 / 1000.0
+    }
+
+    fn duration(&self) -> f32 {
+        self.duration_ms.load(Ordering::Relaxed) as f32 / 1000.0
+    }
+
+    fn progress(&self) -> f32 {
+        let total = self.duration();
+        if total <= 0.0 {
+            return 0.0;
+        }
+        (self.position() / total).clamp(0.0, 1.0)
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -38,11 +84,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(rows) => {
                 println!("{} results for {query:?}", rows.len());
                 for row in rows {
-                    println!("  {row}");
+                    println!("  {}", row.title);
                 }
             }
             Err(error) => eprintln!("search failed: {error}"),
         }
+        return Ok(());
+    }
+
+    if let Some(index) = args.iter().position(|arg| arg == "--play") {
+        let query = args.get(index + 1).cloned().unwrap_or_else(|| "lofi".into());
+        let seconds: u64 = args
+            .get(index + 2)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(6);
+        let rows = search(&query)?;
+        let first = rows.into_iter().next().ok_or("no results")?;
+        println!("downloading: {}", first.title);
+        let path = download(&first)?;
+        println!("playing {} for {seconds}s", path.display());
+        let playback = Playback::new(first.title.clone());
+        let handle = {
+            let playback = Arc::clone(&playback);
+            thread::spawn(move || play_file(path, playback, None))
+        };
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(seconds) {
+            thread::sleep(Duration::from_millis(500));
+            println!(
+                "  position {:.1}s / {:.1}s  progress {:.0}%",
+                playback.position(),
+                playback.duration(),
+                playback.progress() * 100.0
+            );
+        }
+        playback.stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+        println!("stopped cleanly");
         return Ok(());
     }
 
@@ -66,8 +144,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Err(error) => model.borrow_mut().status = format!("failed: {error}"),
         }
-        let mut app = UiApp::new(build(Rc::clone(&model), || {}));
-        let size = Size::new(760.0, 560.0);
+        let mut app = UiApp::new(build(Rc::clone(&model), || {}, |_, _| {}));
+        let size = Size::new(760.0, 580.0);
         let frame = app.render_frame(size);
         let mut framebuffer = Framebuffer::new(size.width as u32, size.height as u32);
         framebuffer.clear(Color::from_hex(0x0B0F19));
@@ -84,7 +162,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn run_window() -> Result<(), Box<dyn std::error::Error>> {
     let model: Shared = Rc::new(RefCell::new(Model {
-        status: "type a query, press Search".into(),
+        status: "loading lofi hip hop ...".into(),
         ..Model::default()
     }));
     let (sender, receiver) = mpsc::channel();
@@ -103,44 +181,82 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
         spawn_search(query, search_sender.clone(), Arc::clone(&search_wake));
     };
 
-    let root = build(Rc::clone(&model), on_search);
+    let play_model = Rc::clone(&model);
+    let play_wake = Arc::clone(&wake);
+    let play_sender = sender.clone();
+    let play_row = move |title: String, url: String| {
+        play_model.borrow_mut().status = format!("downloading {title}");
+        let playback = Playback::new(title);
+        play_model.borrow_mut().playback = Some(Arc::clone(&playback));
+        let sender = play_sender.clone();
+        let wake = Arc::clone(&play_wake);
+        thread::spawn(move || {
+            let result = download_url(&url);
+            match result {
+                Ok(path) => {
+                    let _ = sender.send(Ok(Vec::new()));
+                    if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
+                        let _ = handle.wake();
+                        let _ = play_file(path, playback, Some(handle));
+                    }
+                }
+                Err(error) => {
+                    let _ = sender.send(Err(error));
+                }
+            }
+        });
+    };
+
+    let root = build(Rc::clone(&model), on_search, play_row);
 
     let wake_slot = Arc::clone(&wake);
     let wake_model = Rc::clone(&model);
-    let boot_sender = sender;
-    let boot_model = Rc::clone(&model);
+    let boot_sender = sender.clone();
+    let boot_wake = Arc::clone(&wake);
 
     run_with_wake(
         UiApp::new(root),
         DesktopOptions {
-            title: "RIH + yt-dlp".to_string(),
+            title: "RIH Music".to_string(),
             width: 760,
-            height: 560,
+            height: 580,
         },
         move |handle| {
             if let Ok(mut slot) = wake_slot.lock() {
                 *slot = Some(handle.clone());
             }
-            boot_model.borrow_mut().status = "loading lofi hip hop ...".into();
             let sender = boot_sender.clone();
+            let wake = Arc::clone(&boot_wake);
             thread::spawn(move || {
                 let _ = sender.send(search("lofi hip hop"));
-                let _ = handle.wake();
+                if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
+                    let _ = handle.wake();
+                }
             });
         },
         move |_app| {
+            // Progress repaints arrive here; the audio thread wakes us every 100 ms.
+            let mut model = wake_model.borrow_mut();
             while let Ok(result) = receiver.try_recv() {
-                let mut model = wake_model.borrow_mut();
                 match result {
                     Ok(rows) => {
-                        model.status = format!("{} results", rows.len());
-                        model.rows = rows;
+                        if !rows.is_empty() {
+                            model.status = format!("{} results", rows.len());
+                            model.rows = rows;
+                        }
                     }
-                    Err(error) => {
-                        model.status = format!("failed: {error}");
-                        model.rows.clear();
-                    }
+                    Err(error) => model.status = format!("failed: {error}"),
                 }
+            }
+            if let Some(playback) = &model.playback {
+                let paused = playback.paused.load(Ordering::Relaxed);
+                model.status = format!(
+                    "{}  {:.1}s / {:.1}s  {}",
+                    playback.title,
+                    playback.position(),
+                    playback.duration(),
+                    if paused { "paused" } else { "playing" }
+                );
             }
         },
     )?;
@@ -149,7 +265,7 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
 
 fn spawn_search(
     query: String,
-    sender: Sender<Result<Vec<String>, String>>,
+    sender: Sender<Result<Vec<Row>, String>>,
     wake: Arc<Mutex<Option<WakeHandle>>>,
 ) {
     thread::spawn(move || {
@@ -160,8 +276,13 @@ fn spawn_search(
     });
 }
 
-fn build(model: Shared, on_search: impl FnMut() + 'static) -> Container {
+fn build(
+    model: Shared,
+    on_search: impl FnMut() + 'static,
+    on_play: impl FnMut(String, String) + 'static,
+) -> Container {
     let change_model = Rc::clone(&model);
+    let pause_model = Rc::clone(&model);
     Container::new("root")
         .with_background(Color::from_hex(0x0B0F19))
         .with_style(LayoutStyle {
@@ -170,7 +291,7 @@ fn build(model: Shared, on_search: impl FnMut() + 'static) -> Container {
             gap: 10.0,
             ..LayoutStyle::default()
         })
-        .with_child(Text::new("title", "Search YouTube via yt-dlp").with_size(20.0))
+        .with_child(Text::new("title", "RIH Music").with_size(22.0))
         .with_child(
             TextField::new("query", "")
                 .with_placeholder("search a song, artist or album")
@@ -183,19 +304,30 @@ fn build(model: Shared, on_search: impl FnMut() + 'static) -> Container {
         .with_child(Status {
             model: Rc::clone(&model),
         })
-        .with_child(Rows::new(model))
+        .with_child(Rows::new(model.clone(), on_play))
+        .with_child(Player {
+            model: Rc::clone(&model),
+        })
+        .with_child(Button::new("pause", "Play / Pause").on_click(move || {
+            if let Some(playback) = pause_model.borrow().playback.clone() {
+                let paused = playback.paused.load(Ordering::Relaxed);
+                playback.paused.store(!paused, Ordering::Relaxed);
+            }
+        }))
 }
 
 struct Rows {
     model: Shared,
+    on_play: RefCell<Box<dyn FnMut(String, String)>>,
     shaper: RefCell<Option<CosmicTextShaper>>,
     cache: RefCell<HashMap<String, TextLayout>>,
 }
 
 impl Rows {
-    fn new(model: Shared) -> Self {
+    fn new(model: Shared, on_play: impl FnMut(String, String) + 'static) -> Self {
         Self {
             model,
+            on_play: RefCell::new(Box::new(on_play)),
             shaper: RefCell::new(Some(CosmicTextShaper::new())),
             cache: RefCell::new(HashMap::new()),
         }
@@ -218,6 +350,18 @@ impl Rows {
         self.cache.borrow_mut().insert(key, layout.clone());
         Some(layout)
     }
+
+    fn row_at(&self, bounds: Rect, point: Point) -> Option<usize> {
+        if !bounds.contains(point) {
+            return None;
+        }
+        let index = ((point.y - bounds.origin.y - 6.0) / 30.0).floor();
+        if index < 0.0 {
+            return None;
+        }
+        let index = index as usize;
+        (index < self.model.borrow().rows.len()).then_some(index)
+    }
 }
 
 impl Widget for Rows {
@@ -236,36 +380,55 @@ impl Widget for Rows {
         let model = self.model.borrow();
         let mut y = bounds.origin.y + 6.0;
         for (index, row) in model.rows.iter().take(9).enumerate() {
-            if index % 2 == 0 {
-                list.push(DrawCommand::FillRect {
-                    rect: Rect::new(bounds.origin.x, y - 4.0, bounds.size.width, 30.0),
-                    brush: Brush::Solid(Color::from_hex(0x121724)),
-                    radius: BorderRadius::all(6.0),
-                    border: None,
-                    shadows: Vec::new(),
-                    backdrop: None,
-                });
-            }
-            match self.layout_for(row, 15.0) {
+            list.push(DrawCommand::FillRect {
+                rect: Rect::new(bounds.origin.x, y - 4.0, bounds.size.width, 30.0),
+                brush: Brush::Solid(Color::from_hex(if index % 2 == 0 {
+                    0x141A28
+                } else {
+                    0x101523
+                })),
+                radius: BorderRadius::all(6.0),
+                border: None,
+                shadows: Vec::new(),
+                backdrop: None,
+            });
+            match self.layout_for(&row.title, 15.0) {
                 Some(layout) => list.push(DrawCommand::DrawTextLayout {
                     origin: Point::new(bounds.origin.x + 10.0, y),
-                    text: row.clone(),
+                    text: row.title.clone(),
                     layout,
                     color: Color::from_hex(0xDCE3F0),
                     fallback_font_size: 15.0,
                 }),
                 None => list.push(DrawCommand::DrawText {
                     origin: Point::new(bounds.origin.x + 10.0, y),
-                    text: row.clone(),
+                    text: row.title.clone(),
                     color: Color::from_hex(0xDCE3F0),
                     font_size: 15.0,
                 }),
             }
             y += 30.0;
         }
+        if model.rows.is_empty() {
+            list.push(DrawCommand::DrawText {
+                origin: Point::new(bounds.origin.x + 10.0, y + 4.0),
+                text: model.status.clone(),
+                color: Color::from_hex(0x6B7488),
+                font_size: 14.0,
+            });
+        }
     }
 
-    fn on_event(&mut self, _event: &Event, _bounds: Rect) -> bool {
+    fn on_event(&mut self, event: &Event, bounds: Rect) -> bool {
+        if let Event::PointerDown(pointer) = event {
+            if pointer.button == Some(rih_core::PointerButton::Primary) {
+                if let Some(index) = self.row_at(bounds, pointer.position) {
+                    let row = self.model.borrow().rows[index].clone();
+                    (self.on_play.borrow_mut())(row.title, row.url);
+                    return true;
+                }
+            }
+        }
         false
     }
 
@@ -287,15 +450,15 @@ impl Widget for Status {
 
     fn layout_style(&self) -> LayoutStyle {
         LayoutStyle {
-            height: Some(22.0),
-            width: Some(600.0),
+            height: Some(20.0),
+            width: Some(680.0),
             ..LayoutStyle::default()
         }
     }
 
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
         list.push(DrawCommand::DrawText {
-            origin: Point::new(bounds.origin.x, bounds.origin.y + 3.0),
+            origin: Point::new(bounds.origin.x, bounds.origin.y + 2.0),
             text: self.model.borrow().status.clone(),
             color: Color::from_hex(0x7C869B),
             font_size: 12.0,
@@ -311,7 +474,204 @@ impl Widget for Status {
     }
 }
 
-fn search(query: &str) -> Result<Vec<String>, String> {
+struct Player {
+    model: Shared,
+}
+
+impl Widget for Player {
+    fn id(&self) -> &str {
+        "player"
+    }
+
+    fn layout_style(&self) -> LayoutStyle {
+        LayoutStyle {
+            height: Some(34.0),
+            width: Some(680.0),
+            ..LayoutStyle::default()
+        }
+    }
+
+    fn paint(&self, bounds: Rect, list: &mut DisplayList) {
+        let model = self.model.borrow();
+        let track = Rect::new(bounds.origin.x, bounds.origin.y + 12.0, bounds.size.width, 6.0);
+        list.push(DrawCommand::FillRect {
+            rect: track,
+            brush: Brush::Solid(Color::from_hex(0x232838)),
+            radius: BorderRadius::all(3.0),
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        let Some(playback) = &model.playback else {
+            return;
+        };
+        let progress = playback.progress();
+        if progress > 0.0 {
+            list.push(DrawCommand::FillRect {
+                rect: Rect::new(
+                    track.origin.x,
+                    track.origin.y,
+                    track.size.width * progress,
+                    track.size.height,
+                ),
+                brush: Brush::LinearGradient(LinearGradient {
+                    start: Point::new(0.0, 0.0),
+                    end: Point::new(1.0, 0.0),
+                    stops: vec![
+                        GradientStop::new(0.0, Color::from_hex(0x7C5CFF)),
+                        GradientStop::new(1.0, Color::from_hex(0x22D3EE)),
+                    ],
+                }),
+                radius: BorderRadius::all(3.0),
+                border: None,
+                shadows: Vec::new(),
+                backdrop: None,
+            });
+        }
+        let mut knob = Color::from_hex(0xF2F4F8);
+        knob.a = 1.0;
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(
+                track.origin.x + track.size.width * progress - 6.0,
+                track.origin.y - 3.0,
+                12.0,
+                12.0,
+            ),
+            brush: Brush::Solid(knob),
+            radius: BorderRadius::all(6.0),
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+    }
+
+    fn on_event(&mut self, _event: &Event, _bounds: Rect) -> bool {
+        false
+    }
+
+    fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
+        SemanticNode::new("player", SemanticRole::Container, bounds)
+    }
+}
+
+fn play_file(path: PathBuf, playback: Arc<Playback>, wake: Option<WakeHandle>) {
+    let (_stream, handle) = match rodio::OutputStream::try_default() {
+        Ok(pair) => pair,
+        Err(error) => {
+            eprintln!("audio output unavailable: {error}");
+            return;
+        }
+    };
+    let sink = match rodio::Sink::try_new(&handle) {
+        Ok(sink) => sink,
+        Err(error) => {
+            eprintln!("audio sink unavailable: {error}");
+            return;
+        }
+    };
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(error) => {
+            eprintln!("cannot open audio file: {error}");
+            return;
+        }
+    };
+    let source = match rodio::Decoder::new(BufReader::new(file)) {
+        Ok(source) => source,
+        Err(error) => {
+            eprintln!("cannot decode audio: {error}");
+            return;
+        }
+    };
+    if let Some(total) = rodio::Source::total_duration(&source) {
+        playback
+            .duration_ms
+            .store(total.as_millis() as u64, Ordering::Relaxed);
+    }
+    sink.append(source);
+    loop {
+        if playback.stop.load(Ordering::Relaxed) {
+            sink.stop();
+            break;
+        }
+        let paused = playback.paused.load(Ordering::Relaxed);
+        if paused {
+            sink.pause();
+        } else {
+            sink.play();
+        }
+        playback
+            .position_ms
+            .store(sink.get_pos().as_millis() as u64, Ordering::Relaxed);
+        if sink.empty() && !paused {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+        if let Some(handle) = &wake {
+            let _ = handle.wake();
+        }
+    }
+}
+
+fn download(row: &Row) -> Result<PathBuf, String> {
+    download_url(&row.url)
+}
+
+fn download_url(url: &str) -> Result<PathBuf, String> {
+    let program = yt_dlp_path()?;
+    let cache = std::env::temp_dir().join("rih-music-cache");
+    std::fs::create_dir_all(&cache).map_err(|error| format!("cache dir: {error}"))?;
+    let output = cache.join("%(id)s.%(ext)s");
+    // A previous interrupted download leaves a partial file that makes the next
+    // attempt fail with HTTP 416, so clear anything for this video first.
+    let id = url.rsplit('=').next().unwrap_or_default();
+    if let Ok(entries) = std::fs::read_dir(&cache) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with(id) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    let status = std::process::Command::new(program)
+        .arg("-f")
+        .arg("bestaudio[ext=m4a]/bestaudio")
+        .arg("--no-playlist")
+        .arg("--no-part")
+        .arg("--no-mtime")
+        .arg("--match-filter")
+        .arg("duration < 900 & !is_live")
+        .arg("--max-filesize")
+        .arg("60M")
+        .arg("--no-warnings")
+        .arg("-o")
+        .arg(output)
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("cannot run yt-dlp: {error}"))?;
+    if !status.status.success() {
+        let text = String::from_utf8_lossy(&status.stderr);
+        return Err(text.lines().last().unwrap_or("download failed").to_string());
+    }
+    let mut found: Option<(std::time::SystemTime, PathBuf)> = None;
+    if let Ok(entries) = std::fs::read_dir(&cache) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(metadata) = entry.metadata() {
+                if let Ok(modified) = metadata.modified() {
+                    if found.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
+                        found = Some((modified, path));
+                    }
+                }
+            }
+        }
+    }
+    found.map(|(_, path)| path).ok_or_else(|| "no audio file produced".into())
+}
+
+fn search(query: &str) -> Result<Vec<Row>, String> {
     let program = yt_dlp_path()?;
     let output = std::process::Command::new(program)
         .arg(format!("ytsearch8:{query}"))
@@ -322,25 +682,26 @@ fn search(query: &str) -> Result<Vec<String>, String> {
         .stderr(Stdio::piped())
         .output()
         .map_err(|error| format!("cannot run yt-dlp: {error}"))?;
-
     if !output.status.success() {
         let text = String::from_utf8_lossy(&output.stderr);
         return Err(text.lines().last().unwrap_or("yt-dlp failed").to_string());
     }
-
     let text = String::from_utf8_lossy(&output.stdout);
     let mut rows = Vec::new();
     for line in text.lines() {
-        if let Some(title) = field(line, "title") {
-            let seconds = field(line, "duration")
-                .and_then(|value| value.parse::<f64>().ok())
-                .unwrap_or(0.0) as u64;
-            if seconds > 0 {
-                rows.push(format!("{title}   {}:{:02}", seconds / 60, seconds % 60));
-            } else {
-                rows.push(title);
-            }
+        let Some(title) = field(line, "title") else {
+            continue;
+        };
+        let Some(id) = field(line, "id") else {
+            continue;
+        };
+        if line.contains("\"is_live\": true") {
+            continue;
         }
+        rows.push(Row {
+            title,
+            url: format!("https://www.youtube.com/watch?v={id}"),
+        });
     }
     Ok(rows)
 }
@@ -367,8 +728,7 @@ fn yt_dlp_path() -> Result<String, String> {
     Err("yt-dlp not found; install it with: winget install yt-dlp.yt-dlp".into())
 }
 
-/// Extract one JSON string field. yt-dlp prints `"title": "value"`, so the
-/// colon may be followed by spaces.
+/// yt-dlp prints `"title": "value"`, so the colon may be followed by spaces.
 fn field(line: &str, name: &str) -> Option<String> {
     let key = format!("\"{name}\":");
     let mut start = line.find(&key)? + key.len();
@@ -451,7 +811,6 @@ fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
         zlib.extend_from_slice(block);
     }
     zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
-
     let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     let mut header = Vec::with_capacity(13);
     header.extend_from_slice(&width.to_be_bytes());
