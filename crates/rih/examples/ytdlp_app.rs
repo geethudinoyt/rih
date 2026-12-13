@@ -207,7 +207,7 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = sender.send(Ok(Vec::new()));
                     if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
                         let _ = handle.wake();
-                        let _ = play_file(path, playback, Some(handle));
+                        play_file(path, playback, Some(handle));
                     }
                 }
                 Err(error) => {
