@@ -13,6 +13,7 @@ pub struct NodeId(pub usize);
 pub enum LayoutError {
     InvalidNodeId(NodeId),
     Cycle { parent: NodeId, child: NodeId },
+    MultipleParents(NodeId),
 }
 
 impl std::fmt::Display for LayoutError {
@@ -23,6 +24,11 @@ impl std::fmt::Display for LayoutError {
                 formatter,
                 "adding layout edge {} -> {} would create a cycle",
                 parent.0, child.0
+            ),
+            Self::MultipleParents(child) => write!(
+                formatter,
+                "layout node {} already has a parent",
+                child.0
             ),
         }
     }
@@ -218,6 +224,7 @@ impl LayoutStyle {
 #[derive(Debug, Clone)]
 struct LayoutNode {
     style: LayoutStyle,
+    parent: Option<NodeId>,
     children: Vec<NodeId>,
     computed: Rect,
 }
@@ -423,6 +430,7 @@ impl LayoutTree {
         let id = NodeId(self.nodes.len());
         self.nodes.push(LayoutNode {
             style: style.sanitized(),
+            parent: None,
             children: Vec::new(),
             computed: Rect::ZERO,
         });
@@ -431,8 +439,8 @@ impl LayoutTree {
 
     /// Creates a new container node with `style` and `children`.
     ///
-    /// Panics if any child ID is invalid or adding the edges would create a cycle. Use
-    /// [`Self::try_new_with_children`] when constructing from fallible or externally provided IDs.
+    /// Panics if a child ID is invalid, an edge would create a cycle, or a child already has a
+    /// parent. Use [`Self::try_new_with_children`] for fallible graph construction.
     pub fn new_with_children(&mut self, style: LayoutStyle, children: Vec<NodeId>) -> NodeId {
         self.try_new_with_children(style, children)
             .expect("invalid children for layout container")
@@ -447,11 +455,16 @@ impl LayoutTree {
         let id = NodeId(self.nodes.len());
         self.nodes.push(LayoutNode {
             style: style.sanitized(),
+            parent: None,
             children: Vec::new(),
             computed: Rect::ZERO,
         });
         for child in children {
             if let Err(error) = self.try_add_child(id, child) {
+                let attached = self.nodes[id.0].children.clone();
+                for child in attached {
+                    self.nodes[child.0].parent = None;
+                }
                 self.nodes.pop();
                 return Err(error);
             }
@@ -461,21 +474,25 @@ impl LayoutTree {
 
     /// Appends `child` to `parent`.
     ///
-    /// Panics if either node ID is invalid or the edge would create a cycle. Use
-    /// [`Self::try_add_child`] for fallible graph construction.
+    /// Panics if either node ID is invalid, the edge creates a cycle, or `child` already has a
+    /// parent. Use [`Self::try_add_child`] for fallible graph construction.
     pub fn add_child(&mut self, parent: NodeId, child: NodeId) {
         self.try_add_child(parent, child)
             .expect("invalid child edge in layout tree");
     }
 
-    /// Adds an edge after checking IDs and rejecting cycles.
+    /// Adds an edge after checking IDs, cycles, and the single-parent tree invariant.
     pub fn try_add_child(&mut self, parent: NodeId, child: NodeId) -> Result<(), LayoutError> {
         self.validate_node_id(parent)?;
         self.validate_node_id(child)?;
+        if self.nodes[child.0].parent.is_some() {
+            return Err(LayoutError::MultipleParents(child));
+        }
         if self.reaches(child, parent)? {
             return Err(LayoutError::Cycle { parent, child });
         }
         self.nodes[parent.0].children.push(child);
+        self.nodes[child.0].parent = Some(parent);
         Ok(())
     }
 
@@ -644,11 +661,15 @@ impl LayoutTree {
                     };
                     let y_offset = match style.align_items {
                         AlignItems::Start | AlignItems::Stretch => cs.margin.top,
-                        AlignItems::Center => {
-                            layout_mul(layout_sub(cross_available, h), 0.5).max(cs.margin.top)
-                        }
+                        AlignItems::Center => layout_mul(
+                            layout_add(
+                                layout_sub(cross_available, h),
+                                layout_sub(cs.margin.top, cs.margin.bottom),
+                            ),
+                            0.5,
+                        ),
                         AlignItems::End => {
-                            layout_sub(layout_sub(cross_available, h), cs.margin.bottom).max(0.0)
+                            layout_sub(layout_sub(cross_available, h), cs.margin.bottom)
                         }
                     };
                     let x = layout_add(layout_add(inner_x, cursor_main), cs.margin.left);
@@ -667,11 +688,15 @@ impl LayoutTree {
                     };
                     let x_offset = match style.align_items {
                         AlignItems::Start | AlignItems::Stretch => cs.margin.left,
-                        AlignItems::Center => {
-                            layout_mul(layout_sub(cross_available, w), 0.5).max(cs.margin.left)
-                        }
+                        AlignItems::Center => layout_mul(
+                            layout_add(
+                                layout_sub(cross_available, w),
+                                layout_sub(cs.margin.left, cs.margin.right),
+                            ),
+                            0.5,
+                        ),
                         AlignItems::End => {
-                            layout_sub(layout_sub(cross_available, w), cs.margin.right).max(0.0)
+                            layout_sub(layout_sub(cross_available, w), cs.margin.right)
                         }
                     };
                     let x = layout_add(inner_x, x_offset);
@@ -734,6 +759,44 @@ mod tests {
             Err(LayoutError::InvalidNodeId(invalid))
         );
         assert_eq!(tree.new_leaf(LayoutStyle::default()), NodeId(1));
+        assert_eq!(
+            tree.try_new_with_children(LayoutStyle::default(), vec![first]),
+            Ok(NodeId(2))
+        );
+    }
+
+    #[test]
+    fn a_layout_node_can_have_only_one_parent() {
+        let mut tree = LayoutTree::new();
+        let child = tree.new_leaf(LayoutStyle::default());
+        let first_parent = tree.new_with_children(
+            LayoutStyle {
+                padding: Edges {
+                    left: 4.0,
+                    ..Edges::ZERO
+                },
+                ..Default::default()
+            },
+            vec![child],
+        );
+        let second_parent = tree.new_leaf(LayoutStyle {
+            padding: Edges {
+                left: 40.0,
+                ..Edges::ZERO
+            },
+            ..Default::default()
+        });
+
+        assert_eq!(
+            tree.try_add_child(second_parent, child),
+            Err(LayoutError::MultipleParents(child))
+        );
+        assert_eq!(
+            tree.try_add_child(first_parent, child),
+            Err(LayoutError::MultipleParents(child))
+        );
+        tree.try_compute(first_parent, Size::new(100.0, 80.0)).unwrap();
+        assert_eq!(tree.try_layout(child).unwrap().origin.x, 4.0);
     }
 
     #[test]
@@ -1074,6 +1137,101 @@ mod tests {
     }
 
     #[test]
+    fn deterministic_flex_layout_properties_hold_across_modes_and_child_counts() {
+        let directions = [FlexDirection::Row, FlexDirection::Column];
+        let justifications = [
+            JustifyContent::Start,
+            JustifyContent::Center,
+            JustifyContent::End,
+            JustifyContent::SpaceBetween,
+            JustifyContent::SpaceAround,
+            JustifyContent::SpaceEvenly,
+        ];
+        let alignments = [
+            AlignItems::Start,
+            AlignItems::Center,
+            AlignItems::End,
+            AlignItems::Stretch,
+        ];
+        let epsilon = 1e-3;
+
+        for direction in directions {
+            for justify_content in justifications {
+                for align_items in alignments {
+                    for count in 0_usize..=5 {
+                        let is_row = direction == FlexDirection::Row;
+                        let mut tree = LayoutTree::new();
+                        let children: Vec<_> = (0..count)
+                            .map(|index| {
+                                let main_size = 8.0 + index as f32 * 3.0;
+                                tree.new_leaf(LayoutStyle {
+                                    width: if is_row {
+                                        Some(main_size)
+                                    } else if align_items == AlignItems::Stretch {
+                                        None
+                                    } else {
+                                        Some(12.0)
+                                    },
+                                    height: if is_row {
+                                        if align_items == AlignItems::Stretch {
+                                            None
+                                        } else {
+                                            Some(12.0)
+                                        }
+                                    } else {
+                                        Some(main_size)
+                                    },
+                                    flex_grow: if index % 2 == 0 { 0.5 } else { 0.0 },
+                                    ..Default::default()
+                                })
+                            })
+                            .collect();
+                        let root = tree.new_with_children(
+                            LayoutStyle {
+                                direction,
+                                justify_content,
+                                align_items,
+                                padding: Edges::all(5.0),
+                                gap: 3.0,
+                                ..Default::default()
+                            },
+                            children.clone(),
+                        );
+                        tree.compute(root, Size::new(240.0, 160.0));
+
+                        let root_rect = tree.layout(root);
+                        let inner_x = root_rect.origin.x + 5.0;
+                        let inner_y = root_rect.origin.y + 5.0;
+                        let inner_right = root_rect.origin.x + root_rect.size.width - 5.0;
+                        let inner_bottom = root_rect.origin.y + root_rect.size.height - 5.0;
+                        let mut previous_main_end: Option<f32> = None;
+                        for child in children {
+                            let rect = tree.layout(child);
+                            assert!(rect.origin.x.is_finite() && rect.origin.y.is_finite());
+                            assert!(rect.size.width.is_finite() && rect.size.width >= 0.0);
+                            assert!(rect.size.height.is_finite() && rect.size.height >= 0.0);
+                            assert!(rect.origin.x >= inner_x - epsilon);
+                            assert!(rect.origin.y >= inner_y - epsilon);
+                            assert!(rect.origin.x + rect.size.width <= inner_right + epsilon);
+                            assert!(rect.origin.y + rect.size.height <= inner_bottom + epsilon);
+
+                            let (main_start, main_end) = if is_row {
+                                (rect.origin.x, rect.origin.x + rect.size.width)
+                            } else {
+                                (rect.origin.y, rect.origin.y + rect.size.height)
+                            };
+                            if let Some(previous_end) = previous_main_end {
+                                assert!(main_start + epsilon >= previous_end);
+                            }
+                            previous_main_end = Some(main_end);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn min_constraints_take_precedence_over_smaller_max_constraints() {
         let mut tree = LayoutTree::new();
         let child = tree.new_leaf(LayoutStyle {
@@ -1164,6 +1322,68 @@ mod tests {
                 "{align_items:?}"
             );
         }
+    }
+
+    #[test]
+    fn cross_axis_center_accounts_for_margins_and_end_can_overflow() {
+        let mut tree = LayoutTree::new();
+        let centered_row_child = tree.new_leaf(LayoutStyle {
+            width: Some(20.0),
+            height: Some(20.0),
+            margin: Edges {
+                top: 10.0,
+                bottom: 30.0,
+                ..Edges::ZERO
+            },
+            ..Default::default()
+        });
+        let centered_row = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                ..Default::default()
+            },
+            vec![centered_row_child],
+        );
+        tree.compute(centered_row, Size::new(100.0, 100.0));
+        assert_eq!(tree.layout(centered_row_child).origin.y, 30.0);
+
+        let centered_column_child = tree.new_leaf(LayoutStyle {
+            width: Some(20.0),
+            height: Some(20.0),
+            margin: Edges {
+                left: 30.0,
+                right: 10.0,
+                ..Edges::ZERO
+            },
+            ..Default::default()
+        });
+        let centered_column = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                ..Default::default()
+            },
+            vec![centered_column_child],
+        );
+        tree.compute(centered_column, Size::new(100.0, 100.0));
+        assert_eq!(tree.layout(centered_column_child).origin.x, 50.0);
+
+        let end_aligned_child = tree.new_leaf(LayoutStyle {
+            width: Some(20.0),
+            height: Some(120.0),
+            ..Default::default()
+        });
+        let end_aligned = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                align_items: AlignItems::End,
+                ..Default::default()
+            },
+            vec![end_aligned_child],
+        );
+        tree.compute(end_aligned, Size::new(100.0, 100.0));
+        assert_eq!(tree.layout(end_aligned_child).origin.y, -20.0);
     }
 
     #[test]
