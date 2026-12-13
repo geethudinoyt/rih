@@ -257,17 +257,16 @@ impl ChildGuard {
     }
 
     fn is_gone(&self) -> bool {
-        self.child.is_none()
-            && {
-                #[cfg(windows)]
-                {
-                    self.job.is_none()
-                }
-                #[cfg(not(windows))]
-                {
-                    true
-                }
+        self.child.is_none() && {
+            #[cfg(windows)]
+            {
+                self.job.is_none()
             }
+            #[cfg(not(windows))]
+            {
+                true
+            }
+        }
     }
 }
 
@@ -1050,5 +1049,4 @@ mod tests {
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         );
     }
-
 }
