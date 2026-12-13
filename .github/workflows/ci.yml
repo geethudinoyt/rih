@@ -139,3 +139,22 @@ jobs:
         env:
           WINIT_X11_SCALE_FACTOR: "1.5"
         run: xvfb-run -a cargo test -p rih-desktop native_window_smoke_exercises_keyboard_pointer_focus_resize_and_presents -- --ignored --nocapture
+
+  cli-new-e2e:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Generate starter project
+        shell: bash
+        run: cargo run -p rih-cli -- new demo --dir "$RUNNER_TEMP"
+      - name: Check generated project
+        shell: bash
+        working-directory: ${{ runner.temp }}/demo
+        run: cargo check
