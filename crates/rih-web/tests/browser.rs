@@ -871,7 +871,11 @@ fn canvas_pointer_wheel_keyboard_and_listener_drop_reach_rih_events() {
     let recorded = events.borrow();
     assert!(matches!(recorded.first(), Some(Event::PointerDown(pointer)) if pointer.id == 42));
     assert!(
-        matches!(recorded.get(1), Some(Event::Scroll { delta_x, delta_y }) if *delta_x == 2.0 && *delta_y == -3.0)
+        matches!(
+            recorded.get(1),
+            Some(Event::Scroll { delta_x, delta_y })
+                if *delta_x == 2.0 && *delta_y == -3.0
+        )
     );
     assert!(
         matches!(recorded.get(2), Some(Event::Key(key)) if key.key == "ArrowLeft" && key.repeat)

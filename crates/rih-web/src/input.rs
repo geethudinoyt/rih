@@ -1,4 +1,4 @@
-//! Browser event conversion helpers. The pure mapping layer is host-testable; DOM adapters are wasm-only.
+//! Browser event conversion helpers. Pure mapping is host-testable; DOM adapters are wasm-only.
 
 use rih_core::{Event, KeyEvent, Modifiers, Point, PointerButton, PointerEvent, PointerKind};
 
@@ -292,7 +292,8 @@ pub fn map_wheel_deltas(
 }
 
 /// Converts a browser pointer event to logical coordinates, independent of the DPR backing size.
-/// Pass the same logical size used to lay out the RIH frame (for example, [`crate::WebSurface::logical_size`]).
+/// Pass the logical size used to lay out the RIH frame, such as
+/// [`crate::WebSurface::logical_size`].
 #[cfg(target_arch = "wasm32")]
 pub fn pointer_event_to_rih(
     event: &web_sys::PointerEvent,
@@ -513,7 +514,8 @@ pub struct CanvasInputOptions {
 ///
 /// The canvas must be focusable (normally with `tabindex="0"`) to receive keyboard events. Pointer
 /// capture is acquired on down and released on up/cancel; page-level focus management remains the
-/// embedding application's responsibility. Wheel defaults are preserved unless configured otherwise.
+/// embedding application's responsibility. Wheel defaults are preserved unless configured
+/// otherwise.
 #[cfg(target_arch = "wasm32")]
 pub struct CanvasInputListeners {
     target: web_sys::EventTarget,
@@ -671,7 +673,8 @@ impl Drop for CanvasInputListeners {
 /// Owns resize and window-resize observers for a canvas.
 ///
 /// The callback receives CSS width, CSS height, and current device-pixel ratio. A `ResizeObserver`
-/// tracks layout changes; the window `resize` event catches common DPR changes. Call [`Self::refresh`]
+/// tracks layout changes; the window `resize` event catches common DPR changes. Call
+/// [`Self::refresh`]
 /// after a `matchMedia` resolution change for browsers that do not emit a window resize on DPR
 /// changes. Repeated identical measurements are coalesced. Dropping this value disconnects both
 /// observers.
@@ -795,7 +798,8 @@ impl TextInputListeners {
     /// Installs committed-input and composition listeners on the supplied textarea.
     ///
     /// This compatibility adapter emits text only when the browser provides non-empty insertion
-    /// data. Use [`Self::attach_detailed`] to observe deletions, full-value snapshots, and selection.
+    /// data. Use [`Self::attach_detailed`] to observe deletions, full-value snapshots, and
+    /// selection.
     pub fn attach<F>(
         textarea: &web_sys::HtmlTextAreaElement,
         mut on_event: F,

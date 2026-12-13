@@ -327,7 +327,10 @@ impl TextLayout {
                             || raster.coverage.len() != expected_pixels
                         {
                             return Err(TextError::InvalidLayout(
-                                "glyph raster must have finite offsets and one coverage value per pixel",
+                                concat!(
+                                    "glyph raster must have finite offsets and one coverage ",
+                                    "value per pixel"
+                                ),
                             ));
                         }
                     }

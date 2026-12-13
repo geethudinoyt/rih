@@ -1,4 +1,5 @@
-//! Web-grade visual styling primitives: per-corner radii, gradients, shadows, borders, blur, transforms.
+//! Web-grade visual styling primitives: per-corner radii, gradients, shadows,
+//! borders, blur, transforms.
 
 use rih_core::{Color, Point};
 

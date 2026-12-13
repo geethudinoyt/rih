@@ -295,7 +295,18 @@ pub fn rasterize(list: &DisplayList, fb: &mut Framebuffer) {
 }
 
 fn rasterize_with_scratch(list: &DisplayList, fb: &mut Framebuffer, scratch: &mut RasterScratch) {
-    if fb.width == 0 || fb.height == 0 {
+    let Some(expected_len) = usize::try_from(fb.width)
+        .ok()
+        .and_then(|width| {
+            usize::try_from(fb.height)
+                .ok()
+                .and_then(|height| width.checked_mul(height))
+        })
+        .and_then(|pixels| pixels.checked_mul(4))
+    else {
+        return;
+    };
+    if fb.pixels.len() != expected_len || fb.width == 0 || fb.height == 0 {
         return;
     }
     let layer_regions = analyze_layer_regions(list, fb.width, fb.height);
@@ -2827,6 +2838,29 @@ mod tests {
         malformed.blend_pixel(0, 0, Color::WHITE);
         malformed.clear(Color::from_hex(0x123456));
         assert_eq!(malformed.pixels, [0x12, 0x34]);
+    }
+
+    #[test]
+    fn rasterizer_ignores_malformed_public_framebuffer_storage() {
+        let mut framebuffer = Framebuffer {
+            width: 4,
+            height: 4,
+            pixels: vec![17, 29],
+        };
+        let before = framebuffer.pixels.clone();
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(0.0, 0.0, 4.0, 4.0),
+            brush: Brush::Solid(Color::WHITE),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: Some(BackdropFilter { blur_radius: 2.0 }),
+        });
+
+        rasterize(&list, &mut framebuffer);
+
+        assert_eq!(framebuffer.pixels, before);
     }
 
     #[test]

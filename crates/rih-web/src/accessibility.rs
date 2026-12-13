@@ -49,10 +49,10 @@ type ActionCallback = Rc<RefCell<ActionCallbackState>>;
 /// An owned DOM representation of a RIH semantic tree.
 ///
 /// Supply a dedicated mount element whose children are owned by this bridge. The bridge creates
-/// native buttons and text inputs, plus structural container/text/image elements, in semantic tree order. It
-/// preserves elements across [`Self::sync`] calls when IDs and roles remain stable. It does not
-/// style or position the mount; applications should place/style the DOM representation alongside
-/// their canvas and keep the visual and semantic layouts in sync.
+/// native buttons and text inputs, plus structural container/text/image elements, in semantic
+/// tree order. Stable IDs and roles preserve elements across [`Self::sync`] calls.
+/// The bridge does not style or position the mount; applications should place and style the DOM
+/// representation alongside their canvas and keep the visual and semantic layouts in sync.
 #[cfg(target_arch = "wasm32")]
 pub struct AccessibilityDomBridge {
     host: Element,
@@ -101,8 +101,9 @@ impl AccessibilityDomBridge {
     /// Reconciles the DOM with a new semantic tree.
     ///
     /// Validation happens before DOM mutation. Controls and images require a non-empty semantic
-    /// label. Existing elements with unchanged IDs, roles, and action capabilities are reused; updates to an already-focused
-    /// input preserve its UTF-16 selection when the text value changes. Focus is moved to nodes
+    /// label. Existing elements with unchanged IDs, roles, and action capabilities are reused;
+    /// updates to an already-focused input preserve its UTF-16 selection when the text value
+    /// changes. Focus is moved to nodes
     /// marked focused by RIH, but is not forcibly blurred by a later unfocused snapshot.
     pub fn sync(&mut self, root: &SemanticNode) -> Result<(), wasm_bindgen::JsValue> {
         root.validate_accessible_tree()

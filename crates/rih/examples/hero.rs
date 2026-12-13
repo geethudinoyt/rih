@@ -1031,7 +1031,10 @@ mod tests {
         assert_eq!(
             &decoded[..info.buffer_size()],
             rendered_rgb,
-            "docs/hero.png is stale; regenerate it with `cargo run -p rih --example hero -- docs/hero.png`"
+            concat!(
+                "docs/hero.png is stale; regenerate with ",
+                "`cargo run -p rih --example hero -- docs/hero.png`"
+            )
         );
     }
 }
