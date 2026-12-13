@@ -49,15 +49,11 @@ fn execute(args: Vec<OsString>) -> Result<i32, String> {
         println!("{TOP_USAGE}");
         return Ok(0);
     };
-    if command.as_os_str() == OsStr::new("--help")
-        || command.as_os_str() == OsStr::new("-h")
-    {
+    if command.as_os_str() == OsStr::new("--help") || command.as_os_str() == OsStr::new("-h") {
         println!("{TOP_USAGE}");
         return Ok(0);
     }
-    if command.as_os_str() == OsStr::new("--version")
-        || command.as_os_str() == OsStr::new("-V")
-    {
+    if command.as_os_str() == OsStr::new("--version") || command.as_os_str() == OsStr::new("-V") {
         println!("rih {}", env!("CARGO_PKG_VERSION"));
         return Ok(0);
     }
@@ -136,11 +132,17 @@ fn resolve_project_root(path: Option<&Path>, cwd: &Path) -> Result<PathBuf, Stri
     } else {
         cwd.join(requested)
     };
-    let root = root
-        .canonicalize()
-        .map_err(|error| format!("cannot resolve project directory {}: {error}", root.display()))?;
+    let root = root.canonicalize().map_err(|error| {
+        format!(
+            "cannot resolve project directory {}: {error}",
+            root.display()
+        )
+    })?;
     if !root.is_dir() {
-        return Err(format!("project path is not a directory: {}", root.display()));
+        return Err(format!(
+            "project path is not a directory: {}",
+            root.display()
+        ));
     }
     if !root.join("Cargo.toml").is_file() {
         return Err(format!("no Cargo.toml found in {}", root.display()));
@@ -151,8 +153,8 @@ fn resolve_project_root(path: Option<&Path>, cwd: &Path) -> Result<PathBuf, Stri
 fn run_project(options: &RunOptions, cargo: &OsStr) -> Result<i32, String> {
     INTERRUPTED.store(false, Ordering::SeqCst);
     install_interrupt_handler()?;
-    let cwd = env::current_dir()
-        .map_err(|error| format!("cannot read current directory: {error}"))?;
+    let cwd =
+        env::current_dir().map_err(|error| format!("cannot read current directory: {error}"))?;
     let project = resolve_project_root(options.path.as_deref(), &cwd)?;
     if options.watch {
         run_watch(&project, options.release, cargo)
@@ -174,7 +176,9 @@ fn spawn_cargo(project: &Path, release: bool, cargo: &OsStr) -> Result<ChildGuar
     if release {
         command.arg("--release");
     }
-    let child = command.spawn().map_err(|error| format!("cannot start cargo: {error}"))?;
+    let child = command
+        .spawn()
+        .map_err(|error| format!("cannot start cargo: {error}"))?;
     Ok(ChildGuard { child: Some(child) })
 }
 
@@ -270,14 +274,14 @@ fn add_fingerprint(
 ) -> Result<(), String> {
     let metadata = fs::metadata(path)
         .map_err(|error| format!("cannot inspect watched file {}: {error}", path.display()))?;
-    let modified = metadata
-        .modified()
-        .map_err(|error| format!("cannot read modification time for {}: {error}", path.display()))?;
+    let modified = metadata.modified().map_err(|error| {
+        format!(
+            "cannot read modification time for {}: {error}",
+            path.display()
+        )
+    })?;
     files.push(FileFingerprint {
-        path: path
-            .strip_prefix(project)
-            .unwrap_or(path)
-            .to_path_buf(),
+        path: path.strip_prefix(project).unwrap_or(path).to_path_buf(),
         len: metadata.len(),
         modified,
     });
@@ -790,8 +794,11 @@ mod tests {
         fs::write(temp.join("src/nested/main.rs"), "fn main() {}\n").unwrap();
         let added = project_fingerprint(&temp).unwrap();
         assert_ne!(initial, added);
-        fs::write(temp.join("src/nested/main.rs"), "fn main() { println!(\"changed\"); }\n")
-            .unwrap();
+        fs::write(
+            temp.join("src/nested/main.rs"),
+            "fn main() { println!(\"changed\"); }\n",
+        )
+        .unwrap();
         let changed = project_fingerprint(&temp).unwrap();
         assert_ne!(added, changed);
         fs::remove_dir_all(temp).unwrap();
@@ -826,5 +833,4 @@ mod tests {
         assert_eq!(fs::read_to_string(args_file).unwrap(), "run\n--release\n");
         fs::remove_dir_all(temp).unwrap();
     }
-
 }
