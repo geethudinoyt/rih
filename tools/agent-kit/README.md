@@ -52,3 +52,5 @@ du -sh .                                                # keep < 60 MB
 
 Hard limits on the chat workspace: **128 MB / 10,000 files**. Over that, files
 are dropped without error. `target/` alone is 3-8 GB.
+
+| `bridge.rs` | Local HTTP bridge on 127.0.0.1:7878: /health /status /sync /prompt. Build: `rustc -O tools/agent-kit/bridge.rs -o tools/agent-kit/bridge.exe` |
