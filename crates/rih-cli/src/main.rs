@@ -2,7 +2,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime};
@@ -22,7 +22,8 @@ use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
 
 const TOP_USAGE: &str = concat!(
     "Usage:\n  rih new <name> [--dir <parent>]\n  rih run [--release] [--path <dir>]\n",
-    "  rih run --watch [--release] [--path <dir>]\n  rih --help\n  rih --version"
+    "  rih run --watch [--release] [--path <dir>]\n  rih doctor\n",
+    "  rih --help\n  rih --version"
 );
 const NEW_USAGE: &str = concat!(
     "Usage: rih new <name> [--dir <parent>]\n\n",
@@ -34,6 +35,7 @@ const RUN_USAGE: &str = concat!(
     "Usage: rih run [--release] [--path <dir>] [--watch]\n\n",
     "Runs the project's binary with cargo. Watch mode restarts on source or manifest changes."
 );
+const DOCTOR_USAGE: &str = "Usage: rih doctor";
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 const CARGO_TEMPLATE: &str = include_str!("../templates/Cargo.toml");
 const MAIN_TEMPLATE: &str = include_str!("../templates/main.rs");
@@ -81,6 +83,9 @@ fn execute(args: Vec<OsString>) -> Result<i32, String> {
             return Ok(0);
         }
         return run_project(&options, OsStr::new("cargo"));
+    }
+    if command.as_os_str() == OsStr::new("doctor") {
+        return run_doctor(&args[1..]);
     }
     Err(format!(
         "unknown command `{}`\n{TOP_USAGE}",
@@ -136,6 +141,286 @@ fn parse_run_args(args: &[OsString]) -> Result<RunOptions, String> {
         return Err("`--help` must be used by itself".to_string());
     }
     Ok(options)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DoctorPlatform {
+    Windows,
+    Linux,
+    MacOs,
+    Other,
+}
+
+#[derive(Debug, Default)]
+struct DoctorSnapshot {
+    cargo_version: Option<String>,
+    rustc_version: Option<String>,
+    rustup_targets: Option<Vec<String>>,
+    linker: Option<String>,
+}
+
+fn run_doctor(args: &[OsString]) -> Result<i32, String> {
+    if args.len() == 1
+        && (args[0].as_os_str() == OsStr::new("--help")
+            || args[0].as_os_str() == OsStr::new("-h"))
+    {
+        println!("{DOCTOR_USAGE}");
+        return Ok(0);
+    }
+    if !args.is_empty() {
+        return Err(format!("unexpected doctor argument\n{DOCTOR_USAGE}"));
+    }
+    let (snapshot, rustup_available) = collect_doctor_snapshot();
+    let (report, ready) = format_doctor_report(
+        &snapshot,
+        current_doctor_platform(),
+        rustup_available,
+    );
+    print!("{report}");
+    Ok(if ready { 0 } else { 1 })
+}
+
+fn collect_doctor_snapshot() -> (DoctorSnapshot, bool) {
+    let cargo_version = command_version(OsStr::new("cargo"));
+    let rustc_version = command_version(OsStr::new("rustc"));
+    let rustup_available = command_version(OsStr::new("rustup")).is_some();
+    let rustup_output = capture(OsStr::new("rustup"), &["target", "list", "--installed"]);
+    let rustup_targets = rustup_output
+        .filter(|output| output.status.success())
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|target| !target.is_empty())
+                .map(str::to_owned)
+                .collect()
+        });
+    let linker = detect_linker();
+    (
+        DoctorSnapshot {
+            cargo_version,
+            rustc_version,
+            rustup_targets,
+            linker,
+        },
+        rustup_available,
+    )
+}
+
+fn command_version(program: &OsStr) -> Option<String> {
+    let output = capture(program, &["--version"])?;
+    if !output.status.success() {
+        return None;
+    }
+    first_line(&output_text(&output))
+}
+
+fn capture(program: &OsStr, args: &[&str]) -> Option<Output> {
+    Command::new(program).args(args).output().ok()
+}
+
+fn output_text(output: &Output) -> String {
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    text
+}
+
+fn first_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
+fn detect_linker() -> Option<String> {
+    #[cfg(windows)]
+    if let Some(output) = capture(OsStr::new("link.exe"), &["/?"]) {
+        let text = output_text(&output);
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("microsoft") && lower.contains("linker") {
+            return Some(format!(
+                "MSVC link.exe ({})",
+                first_line(&text).unwrap_or_else(|| "version unavailable".to_string())
+            ));
+        }
+    }
+    if let Some(toolchain) = detect_gnu_toolchain() {
+        return Some(toolchain);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(output) = capture(OsStr::new("ld"), &["-v"]) {
+        let text = output_text(&output);
+        let lower = text.to_ascii_lowercase();
+        if output.status.success() && (lower.contains("apple") || lower.contains("ld64")) {
+            return Some(format!(
+                "Apple linker ({})",
+                first_line(&text).unwrap_or_else(|| "version unavailable".to_string())
+            ));
+        }
+    }
+    None
+}
+
+fn detect_gnu_toolchain() -> Option<String> {
+    let linker_text = ["ld", "ld.exe", "gld", "gld.exe", "x86_64-w64-mingw32-ld.exe"]
+        .iter()
+        .find_map(|name| {
+            let output = capture(OsStr::new(name), &["--version"])?;
+            if !output.status.success() {
+                return None;
+            }
+            let text = output_text(&output);
+            text.to_ascii_lowercase()
+                .contains("gnu ld")
+                .then_some(text)
+        })?;
+    let compiler = [
+        "gcc",
+        "gcc.exe",
+        "gcc-15",
+        "gcc-14",
+        "gcc-13",
+        "x86_64-w64-mingw32-gcc",
+        "x86_64-w64-mingw32-gcc.exe",
+    ]
+    .iter()
+    .find_map(|name| command_version(OsStr::new(name)))?;
+    Some(format!(
+        "GNU toolchain ({}; {})",
+        compiler,
+        first_line(&linker_text).unwrap_or_else(|| "GNU ld".to_string())
+    ))
+}
+
+fn format_doctor_report(
+    snapshot: &DoctorSnapshot,
+    platform: DoctorPlatform,
+    rustup_available: bool,
+) -> (String, bool) {
+    let mut report = String::new();
+    let mut ready = true;
+    append_probe(
+        &mut report,
+        "cargo",
+        snapshot.cargo_version.as_deref(),
+        component_fix("cargo", platform, rustup_available),
+        &mut ready,
+    );
+    append_probe(
+        &mut report,
+        "rustc",
+        snapshot.rustc_version.as_deref(),
+        component_fix("rustc", platform, rustup_available),
+        &mut ready,
+    );
+    match &snapshot.rustup_targets {
+        Some(targets) => {
+            let installed = if targets.is_empty() {
+                "(none installed)".to_string()
+            } else {
+                targets.join(", ")
+            };
+            report.push_str(&format!("rustup targets: {installed}\n"));
+        }
+        None => {
+            ready = false;
+            report.push_str("rustup targets: unavailable\n");
+            let fix = if rustup_available {
+                "rustup default stable"
+            } else {
+                rustup_install_fix(platform)
+            };
+            report.push_str(&format!("  Fix: {fix}\n"));
+        }
+    }
+    append_probe(
+        &mut report,
+        "linker",
+        snapshot.linker.as_deref(),
+        linker_fix(platform),
+        &mut ready,
+    );
+    let wasm_installed = snapshot
+        .rustup_targets
+        .as_ref()
+        .is_some_and(|targets| targets.iter().any(|target| target == "wasm32-unknown-unknown"));
+    if wasm_installed {
+        report.push_str("wasm32-unknown-unknown: installed\n");
+    } else {
+        ready = false;
+        report.push_str("wasm32-unknown-unknown: missing\n");
+        report.push_str("  Fix: rustup target add wasm32-unknown-unknown\n");
+    }
+    report.push_str(if ready {
+        "Doctor: ready\n"
+    } else {
+        "Doctor: missing requirements\n"
+    });
+    (report, ready)
+}
+
+fn append_probe(
+    report: &mut String,
+    name: &str,
+    value: Option<&str>,
+    fix: String,
+    ready: &mut bool,
+) {
+    if let Some(value) = value {
+        report.push_str(&format!("{name}: {value}\n"));
+    } else {
+        *ready = false;
+        report.push_str(&format!("{name}: missing\n  Fix: {fix}\n"));
+    }
+}
+
+fn component_fix(component: &str, platform: DoctorPlatform, rustup_available: bool) -> String {
+    if rustup_available {
+        format!("rustup toolchain install stable --component {component}")
+    } else {
+        rustup_install_fix(platform).to_string()
+    }
+}
+
+fn rustup_install_fix(platform: DoctorPlatform) -> &'static str {
+    match platform {
+        DoctorPlatform::Windows => "winget install --id Rustlang.Rustup --exact",
+        _ => "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh",
+    }
+}
+
+fn linker_fix(platform: DoctorPlatform) -> String {
+    match platform {
+        DoctorPlatform::Windows => concat!(
+            "winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --override ",
+            "\"--wait --passive --add Microsoft.VisualStudio.Workload.VCTools ",
+            "--includeRecommended\""
+        )
+        .to_string(),
+        DoctorPlatform::MacOs => "brew install gcc binutils".to_string(),
+        DoctorPlatform::Linux | DoctorPlatform::Other => {
+            "sudo apt-get update && sudo apt-get install --yes build-essential".to_string()
+        }
+    }
+}
+
+fn current_doctor_platform() -> DoctorPlatform {
+    #[cfg(windows)]
+    {
+        DoctorPlatform::Windows
+    }
+    #[cfg(target_os = "linux")]
+    {
+        DoctorPlatform::Linux
+    }
+    #[cfg(target_os = "macos")]
+    {
+        DoctorPlatform::MacOs
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        DoctorPlatform::Other
+    }
 }
 
 fn resolve_project_root(path: Option<&Path>, cwd: &Path) -> Result<PathBuf, String> {
@@ -1049,4 +1334,59 @@ mod tests {
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         );
     }
+
+    #[test]
+    fn doctor_help_and_unknown_arguments_are_handled() {
+        assert_eq!(run_doctor(&args(&["--help"])).unwrap(), 0);
+        assert!(run_doctor(&args(&["--unknown"])).is_err());
+    }
+
+    #[test]
+    fn doctor_report_prints_fix_commands_for_missing_requirements() {
+        let snapshot = DoctorSnapshot::default();
+        let (report, ready) = format_doctor_report(&snapshot, DoctorPlatform::Linux, false);
+
+        assert!(!ready);
+        assert!(report.contains("cargo: missing\n  Fix: curl --proto"));
+        assert!(report.contains("rustc: missing\n  Fix: curl --proto"));
+        assert!(report.contains("rustup targets: unavailable\n  Fix: curl --proto"));
+        assert!(report.contains("linker: missing\n  Fix: sudo apt-get update"));
+        assert!(report.contains("Fix: rustup target add wasm32-unknown-unknown"));
+    }
+
+    #[test]
+    fn doctor_report_lists_versions_targets_and_linker_when_present() {
+        let snapshot = DoctorSnapshot {
+            cargo_version: Some("cargo 1.80.0".to_string()),
+            rustc_version: Some("rustc 1.80.0".to_string()),
+            rustup_targets: Some(vec![
+                "x86_64-unknown-linux-gnu".to_string(),
+                "wasm32-unknown-unknown".to_string(),
+            ]),
+            linker: Some("GNU toolchain (gcc; GNU ld)".to_string()),
+        };
+        let (report, ready) = format_doctor_report(&snapshot, DoctorPlatform::Linux, true);
+
+        assert!(ready);
+        assert!(report.contains("cargo: cargo 1.80.0"));
+        assert!(report.contains("rustc: rustc 1.80.0"));
+        assert!(report.contains("x86_64-unknown-linux-gnu, wasm32-unknown-unknown"));
+        assert!(report.contains("linker: GNU toolchain"));
+        assert!(report.contains("wasm32-unknown-unknown: installed"));
+        assert!(!report.contains("Fix:"));
+    }
+
+    #[test]
+    fn doctor_fix_commands_match_host_toolchain_choices() {
+        assert_eq!(
+            component_fix("rustc", DoctorPlatform::Windows, true),
+            "rustup toolchain install stable --component rustc"
+        );
+        assert!(linker_fix(DoctorPlatform::Windows).contains("Microsoft.VisualStudio"));
+        assert_eq!(
+            linker_fix(DoctorPlatform::MacOs),
+            "brew install gcc binutils"
+        );
+    }
+
 }
