@@ -178,6 +178,8 @@ struct Model {
     group_results: bool,
     /// Whether search results are limited to tracks of ten minutes or less.
     filter_short: bool,
+    /// Ordering applied to results before grouping.
+    sort_mode: SortMode,
     /// Playlist that "+" on a search row adds to.
     save_target: Option<usize>,
     /// Favorited tracks, persisted next to the library.
@@ -216,6 +218,7 @@ impl Default for Model {
             playlists: Vec::new(),
             group_results: false,
             filter_short: false,
+            sort_mode: SortMode::default(),
             save_target: None,
             likes: Vec::new(),
             open_playlist: None,
@@ -247,6 +250,7 @@ impl Model {
             })
             .cloned()
             .collect();
+        let rows = sorted_rows(&rows, self.sort_mode);
         if self.group_results {
             grouped_rows(&rows)
         } else {
@@ -1099,6 +1103,51 @@ fn related_tracks(queue: &[Row], current: usize) -> Vec<(usize, Row)> {
         .collect()
 }
 
+/// Ordering applied to search results before grouping.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum SortMode {
+    #[default]
+    Relevance,
+    Artist,
+    Duration,
+}
+
+impl SortMode {
+    fn next(self) -> Self {
+        match self {
+            Self::Relevance => Self::Artist,
+            Self::Artist => Self::Duration,
+            Self::Duration => Self::Relevance,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Relevance => "sort: relevance",
+            Self::Artist => "sort: artist",
+            Self::Duration => "sort: duration",
+        }
+    }
+}
+
+/// Stable-sorts rows for the chosen mode; unknown durations go last.
+fn sorted_rows(rows: &[Row], mode: SortMode) -> Vec<Row> {
+    let mut rows = rows.to_vec();
+    match mode {
+        SortMode::Relevance => {}
+        SortMode::Artist => rows.sort_by(|left, right| {
+            left.artist
+                .to_lowercase()
+                .cmp(&right.artist.to_lowercase())
+                .then_with(|| left.title.cmp(&right.title))
+        }),
+        SortMode::Duration => {
+            rows.sort_by_key(|row| duration_seconds(&row.duration).unwrap_or(u64::MAX))
+        }
+    }
+    rows
+}
+
 fn clock(seconds: f32) -> String {
     let total = seconds.max(0.0) as u64;
     format!("{}:{:02}", total / 60, total % 60)
@@ -1748,6 +1797,15 @@ fn search_screen(model: Shared, runtime: Option<Runtime>) -> Container {
             model.filter_short = !model.filter_short;
         });
 
+    let sort_model = Rc::clone(&model);
+    let sort = Button::new("sort", "Sort")
+        .with_tokens(tokens)
+        .on_click(move || {
+            let mut model = sort_model.borrow_mut();
+            model.sort_mode = model.sort_mode.next();
+            model.status = model.sort_mode.label().to_string();
+        });
+
     let rows_model = Rc::clone(&model);
     let click_model = Rc::clone(&model);
     let rows_runtime = runtime.clone();
@@ -1777,7 +1835,8 @@ fn search_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 .with_child(field)
                 .with_child(search)
                 .with_child(group)
-                .with_child(filter),
+                .with_child(filter)
+                .with_child(sort),
         )
         .with_child(playlist_target_row(Rc::clone(&model), "search-targets"))
         .with_child(results)
@@ -1918,30 +1977,9 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
             .collect()
     });
 
-    let item_model = Rc::clone(&model);
-    let item_runtime = runtime.clone();
-    let tracks = revision_list(Rc::clone(&model), "library-list", move |model_ref| {
-        model_ref
-            .queue
-            .iter()
-            .enumerate()
-            .map(|(index, row)| {
-                let click_model = Rc::clone(&item_model);
-                let click_runtime = item_runtime.clone();
-                Box::new(
-                    ListItem::new(format!("library-{index}"), row.title.clone())
-                        .with_subtitle(if row.artist.is_empty() {
-                            "Saved track".to_string()
-                        } else {
-                            row.artist.clone()
-                        })
-                        .with_trailing(format!("{}", index + 1))
-                        .with_tokens(Tokens::dark())
-                        .on_click(move || start_play(&click_model, index, &click_runtime)),
-                ) as Box<dyn Widget>
-            })
-            .collect()
-    });
+    // The saved tracks are the queue: reuse the draggable list from the Queue
+    // screen so reordering works here too.
+    let tracks = TrackList::queue(Rc::clone(&model), runtime.clone());
 
     screen_column("library")
         .with_child(
@@ -2046,6 +2084,7 @@ enum TrackSource {
 /// A vertical track list: click plays, dragging reorders, Ctrl+arrows reorder the
 /// selected row. Playlist lists also show a remove zone on the right of each row.
 struct TrackList {
+    widget_id: String,
     source: TrackSource,
     model: Shared,
     runtime: Option<Runtime>,
@@ -2057,6 +2096,7 @@ struct TrackList {
 impl TrackList {
     fn queue(model: Shared, runtime: Option<Runtime>) -> Self {
         Self {
+            widget_id: "queue-track-list".to_string(),
             source: TrackSource::Queue,
             model,
             runtime,
@@ -2068,6 +2108,7 @@ impl TrackList {
 
     fn playlist(model: Shared, runtime: Option<Runtime>, index: usize) -> Self {
         Self {
+            widget_id: format!("playlist-track-list-{index}"),
             source: TrackSource::Playlist(index),
             model,
             runtime,
@@ -2417,7 +2458,7 @@ impl Widget for TrackList {
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
         let rows = self.rows().len();
-        let mut node = SemanticNode::new("track-list", SemanticRole::Container, bounds);
+        let mut node = SemanticNode::new(&self.widget_id, SemanticRole::Container, bounds);
         node.label = Some(match self.source {
             TrackSource::Queue => "Queue".to_string(),
             TrackSource::Playlist(_) => "Playlist tracks".to_string(),
@@ -4831,6 +4872,42 @@ mod tests {
             vec![0, 3]
         );
         assert!(related_tracks(&rows, 99).is_empty());
+    }
+
+    #[test]
+    fn rows_sort_by_artist_then_title_or_by_duration() {
+        let rows = vec![
+            Row {
+                title: "b".into(),
+                artist: "Zed".into(),
+                duration: "5:00".into(),
+                ..Row::default()
+            },
+            Row {
+                title: "a".into(),
+                artist: "zeta".into(),
+                duration: "1:00".into(),
+                ..Row::default()
+            },
+            Row {
+                title: "c".into(),
+                artist: "Alpha".into(),
+                duration: String::new(),
+                ..Row::default()
+            },
+        ];
+
+        let by_artist = sorted_rows(&rows, SortMode::Artist);
+        let titles: Vec<&str> = by_artist.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(titles, ["c", "b", "a"], "case-insensitive artist order");
+
+        let by_duration = sorted_rows(&rows, SortMode::Duration);
+        let titles: Vec<&str> = by_duration.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(titles, ["a", "b", "c"], "unknown duration last");
+
+        assert_eq!(sorted_rows(&rows, SortMode::Relevance), rows);
+        assert_eq!(SortMode::Relevance.next(), SortMode::Artist);
+        assert_eq!(SortMode::Duration.next(), SortMode::Relevance);
     }
 
     #[test]
