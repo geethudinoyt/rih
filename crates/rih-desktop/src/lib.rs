@@ -161,14 +161,17 @@ pub fn run_with_wake(
 
 /// Runs `app` with a periodic UI-thread callback before every rendered frame.
 ///
-/// The event loop sleeps with Winit's `ControlFlow::WaitUntil` between frame deadlines. Input- or
-/// OS-requested redraws also call `on_tick` immediately before rendering. `period_ms` must be
-/// non-zero; the existing [`run`] and [`run_with_wake`] entry points are unchanged.
+/// The event loop sleeps with Winit's `ControlFlow::WaitUntil` between frame deadlines.
+/// Input- or OS-requested redraws also call `on_tick` immediately before rendering.
+/// `on_tick` returns whether anything is still animating: returning `false` stops the
+/// periodic ticking until the next input or wake event, so an idle window costs nothing.
+/// `period_ms` must be non-zero; the existing [`run`] and [`run_with_wake`] entry points
+/// are unchanged.
 pub fn run_with_tick(
     app: UiApp,
     options: DesktopOptions,
     period_ms: u64,
-    on_tick: impl FnMut(&mut UiApp) + 'static,
+    on_tick: impl FnMut(&mut UiApp) -> bool + 'static,
 ) -> Result<(), DesktopError> {
     if options.width == 0 || options.height == 0 {
         return Err(DesktopError(
@@ -357,7 +360,8 @@ type StartCallback = Box<dyn FnOnce(WakeHandle)>;
 type WakeCallback = Box<dyn FnMut(&mut UiApp)>;
 
 /// Called on the UI thread immediately before a requested frame is rendered.
-type TickCallback = Box<dyn FnMut(&mut UiApp)>;
+/// Returning `false` stops periodic ticking until the next input or wake event.
+type TickCallback = Box<dyn FnMut(&mut UiApp) -> bool>;
 
 struct DesktopRunner {
     app: UiApp,
@@ -460,9 +464,19 @@ impl DesktopRunner {
     }
 
     fn handle_input(&mut self, event: Event) {
+        self.rearm_tick();
         self.app.dispatch_event(&event);
         if let Some(window) = &self.window {
             window.request_redraw();
+        }
+    }
+
+    /// Restarts periodic ticking after it stopped, so input can begin a new animation.
+    fn rearm_tick(&mut self) {
+        if self.next_tick.is_none() {
+            if let Some(period) = self.tick_period {
+                self.next_tick = Instant::now().checked_add(period);
+            }
         }
     }
 
@@ -689,6 +703,7 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
             if let Some(state) = &self.wake_state {
                 state.mark_handled();
             }
+            self.rearm_tick();
             if let Some(on_wake) = &mut self.on_wake {
                 on_wake(&mut self.app);
             }
@@ -878,8 +893,12 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
                 self.handle_input(Event::FocusChanged(focused));
             }
             WindowEvent::RedrawRequested => {
+                let mut keep_ticking = true;
                 if let Some(on_tick) = &mut self.on_tick {
-                    on_tick(&mut self.app);
+                    keep_ticking = on_tick(&mut self.app);
+                }
+                if !keep_ticking {
+                    self.next_tick = None;
                 }
                 self.present_frame(event_loop);
             }

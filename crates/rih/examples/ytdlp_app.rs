@@ -402,6 +402,7 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
     let wake_model = Rc::clone(&model);
     let boot_sender = sender.clone();
     let boot_wake = Arc::clone(&wake);
+    let mut last_tick = Instant::now();
 
     run_with_wake(
         UiApp::new(root),
@@ -430,8 +431,12 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
                 }
             });
         },
-        move |_app| {
+        move |app: &mut UiApp| {
             // Progress repaints arrive here; the audio thread wakes us every 100 ms.
+            // Feeding the elapsed time in lets hover/press transitions animate too.
+            let now = Instant::now();
+            app.tick(now.saturating_duration_since(last_tick));
+            last_tick = now;
             let mut model = wake_model.borrow_mut();
             while let Ok(message) = receiver.try_recv() {
                 match message {

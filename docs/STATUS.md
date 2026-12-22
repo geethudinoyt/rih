@@ -36,11 +36,10 @@
 
 ## Next four turns (order matters)
 
-- A11 Tokens + motion: spacing/type/colour/radius/elevation; hover/press; springs
-  and easings; 150–250 ms transitions.
 - A12 20 primitives on top of tokens; each < 200 lines, public API only.
 - A13 Template upgrade: two screens, a form, a list, real type.
-- Music app: prefetch the next track, cancel button that reaps yt-dlp.
+- Music app: prefetch the next track, keyboard row selection.
+- Verify seek and album art on real audio and a real thumbnail.
 
 ## Budget
 

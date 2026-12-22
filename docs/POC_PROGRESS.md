@@ -23,7 +23,7 @@ A checkbox is ticked only when the app does it, not when the engine compiles.
 | Requirement | State | Proof |
 |---|---|---|
 | Real typography (A10a) | **done** | 53c3586 system shaper default; 39 runs shaped; cache 187 hits / 193 misses |
-| Design tokens + motion (A11) | not started | - |
+| Design tokens + motion (A11) | **done** | `Tokens` theme; `Easing`/`Spring`; `Widget::on_tick` + `UiApp::tick`; tick loop idles when settled |
 | `DrawImage` display-list command | **done** | 8e455d0 `Arc<Image>` blit, bilinear, rounded clip, layers, 9 tests |
 | `rih::process` (spawn/stream/cancel) | not started | app drives `yt-dlp` itself |
 | Frame tick / animation clock | **done** | abd5533 periodic frame tick runner |
