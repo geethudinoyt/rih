@@ -69,6 +69,13 @@ fn main() {
             1920,
             1080,
         ),
+        ("solid_1080p", make_solid_fullscreen(), 1920, 1080),
+        (
+            "mixed_dashboard_unscaled_1080p",
+            make_dashboard_scene(),
+            1920,
+            1080,
+        ),
     ];
 
     if let Some(selected_case) = selected_case {
@@ -340,6 +347,20 @@ fn run(label: &str, list: &DisplayList, frames: usize, width: u32, height: u32) 
         "{label}: frames={frames} total_ms={elapsed_ms:.3} ms_per_frame={:.3}",
         elapsed_ms / frames as f64
     );
+}
+
+/// One opaque full-screen solid rectangle: the floor cost of any frame at this size.
+fn make_solid_fullscreen() -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push(DrawCommand::FillRect {
+        rect: Rect::new(0.0, 0.0, 320.0, 240.0),
+        brush: Brush::Solid(Color::rgb(0.2, 0.4, 0.6)),
+        radius: BorderRadius::ZERO,
+        border: None,
+        shadows: Vec::new(),
+        backdrop: None,
+    });
+    list
 }
 
 /// Wraps `scene` in a layer that scales its 320x240 design onto another surface size,

@@ -22,17 +22,28 @@ The software rasterizer is single-threaded CPU work; the GPU is irrelevant here.
 
 ## Mixed dashboard at 1080p (informational, not gated)
 
-- **Measured:** 144.337 ms/frame over 30 frames (2026-12-22), same machine.
+- **Measured:** 141.6-144.3 ms/frame over 20-30 frames (2026-12-22), same machine.
 - **Command:** `cargo bench -p rih-render --bench renderer_primitives -- 30 mixed_dashboard_1080p`
 - **Meaning:** the same dashboard content scaled onto a 1920x1080 surface runs at
   roughly 7 fps. The software rasterizer is not a 60 fps 1080p renderer; the wgpu
   backend (plan D6) is the path to that, and this number is the bar it must beat.
-- The 320x240 gate number above must not be read as a 1080p claim: filling
-  13.5x the pixels, with full-viewport opacity layers, costs far more per frame.
+
+### Where the time goes (probes)
+
+| Case | ms/frame | What it isolates |
+| --- | ---: | --- |
+| `solid_1080p` | 2.2 | one opaque full-screen solid rectangle: the floor for any frame |
+| `mixed_dashboard_unscaled_1080p` | 5.5 | the dashboard's own work, at its natural size |
+| `mixed_dashboard_1080p` | 141.6 | the same content covering all 2.07M pixels |
+
+Covering the full surface with this content costs about 70 ns per covered pixel.
+That is the per-pixel software cost (gradients, SDF shapes, shadows, translucent
+layer compositing), not fixed overhead: a denser or sparser 1080p layout scales
+with the covered area. The 320x240 gate number must not be read as a 1080p claim.
 
 ## Known gaps
 
-- The CI-gated benchmark case renders a 320x240 dashboard; the 1080p case is
-  recorded here but has no checked-in baseline or threshold yet.
+- The CI-gated benchmark case renders a 320x240 dashboard; the 1080p cases are
+  recorded here but have no checked-in baseline or threshold yet.
 - Playing-audio CPU (POC item 8) is measured only at idle so far:
   0.000 % of one core for the running window app.
