@@ -10,7 +10,7 @@ A checkbox is ticked only when the app does it, not when the engine compiles.
 | 1 | `cargo run -p rih-music` opens a window | **done** | window + native runtime smoke exit 0 |
 | 2 | Search shows results in < 3 s without blocking | **done** | worker thread + `WakeHandle`; results render in `docs/ytdlp-app.png` |
 | 3 | Play starts audio; progress bar advances | **done** | d176773 mp3 playback via ffmpeg; positions advance |
-| 4 | Seek by click and by arrow key | **code done, unverified** | click/arrow seek queue a `try_seek` on the audio thread; not yet heard |
+| 4 | Seek by click and by arrow key | **mechanism verified, not heard** | click/drag/arrows queue a seek; `--seek-test` shows the remaining duration drops by the target (rodio 0.19 cannot seek in place, so the source is rebuilt and skipped) |
 | 5 | Cancel leaves no `yt-dlp` process | **done** | `--cancel-test`: real download canceled; `tasklist` shows 0 leftover yt-dlp/ffmpeg |
 | 6 | Album art clips correctly inside a rounded rect | **done** | real yt-dlp thumbnail decoded by ffmpeg, drawn by `DrawImage` inside a rounded clip (verified 2026-12-22) |
 | 7 | Keyboard-only operation, semantic names everywhere | partial | tab focus, list arrow-selection + Enter, focus-follows-content, seek arrows; no full keyboard pass recorded |

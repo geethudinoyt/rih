@@ -222,6 +222,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return cache_test();
     }
 
+    if args.iter().any(|arg| arg == "--seek-test") {
+        return seek_test();
+    }
+
     if let Some(index) = args.iter().position(|arg| arg == "--headless") {
         let path = args
             .get(index + 1)
@@ -387,6 +391,39 @@ fn media_processes() -> Vec<String> {
             Err(_) => Vec::new(),
         }
     }
+}
+
+/// Checks the seek mechanism without audio output: rodio 0.19 cannot seek the
+/// symphonia decoder in place, so the app rebuilds the source and skips samples.
+/// The remaining duration must drop by the requested amount.
+///
+///     cargo run -p rih --example ytdlp_app -- --seek-test
+fn seek_test() -> Result<(), Box<dyn std::error::Error>> {
+    let rows = search("nujabes")?;
+    let first = rows.into_iter().next().ok_or("no results")?;
+    let path = download_url(&first.url, &CancelToken::default())?;
+    let open =
+        || -> Result<rodio::Decoder<BufReader<std::fs::File>>, Box<dyn std::error::Error>> {
+            Ok(rodio::Decoder::new(BufReader::new(std::fs::File::open(
+                &path,
+            )?))?)
+        };
+
+    let full = rodio::Source::total_duration(&open()?).ok_or("no duration reported")?;
+    let target = Duration::from_secs(5);
+    let remaining = rodio::Source::total_duration(&rodio::Source::skip_duration(open()?, target))
+        .ok_or("no remaining duration reported")?;
+    let moved = full.saturating_sub(remaining);
+    println!(
+        "duration {:.1}s, after skipping to 5 s: {:.1}s",
+        full.as_secs_f32(),
+        remaining.as_secs_f32()
+    );
+    if moved.abs_diff(target) > Duration::from_millis(250) {
+        return Err(format!("skip moved {moved:?}, expected {target:?}").into());
+    }
+    println!("seek target honored within 250 ms");
+    Ok(())
 }
 
 fn run_window() -> Result<(), Box<dyn std::error::Error>> {
@@ -594,6 +631,7 @@ fn build(
         .with_child(Player {
             model: Rc::clone(&model),
             focused: false,
+            drag: None,
         })
         .with_child(Button::new("pause", "Play / Pause").on_click(move || {
             if let Some(playback) = pause_model.borrow().playback.clone() {
@@ -861,6 +899,7 @@ impl Widget for Status {
 struct Player {
     model: Shared,
     focused: bool,
+    drag: Option<u64>,
 }
 
 fn progress_track(bounds: Rect) -> Rect {
@@ -979,6 +1018,15 @@ impl Widget for Player {
 
     fn on_event(&mut self, event: &Event, bounds: Rect) -> bool {
         let track = progress_track(bounds);
+        let seek_to = |model: &Shared, x: f32| -> bool {
+            let model = model.borrow();
+            let Some(playback) = &model.playback else {
+                return false;
+            };
+            let fraction = ((x - track.origin.x) / track.size.width).clamp(0.0, 1.0);
+            playback.request_seek((fraction * playback.duration() * 1000.0) as u64);
+            true
+        };
         match event {
             Event::PointerDown(pointer)
                 if pointer.button == Some(rih_core::PointerButton::Primary) =>
@@ -992,13 +1040,18 @@ impl Widget for Player {
                 if !hit.contains(pointer.position) {
                     return false;
                 }
-                let model = self.model.borrow();
-                let Some(playback) = &model.playback else {
-                    return false;
-                };
-                let fraction =
-                    ((pointer.position.x - track.origin.x) / track.size.width).clamp(0.0, 1.0);
-                playback.request_seek((fraction * playback.duration() * 1000.0) as u64);
+                self.drag = Some(pointer.id);
+                seek_to(&self.model, pointer.position.x)
+            }
+            Event::PointerMove(pointer) if self.drag == Some(pointer.id) => {
+                seek_to(&self.model, pointer.position.x)
+            }
+            Event::PointerUp(pointer) if self.drag == Some(pointer.id) => {
+                self.drag = None;
+                true
+            }
+            Event::PointerCancel(pointer) if self.drag == Some(pointer.id) => {
+                self.drag = None;
                 true
             }
             Event::Key(key) if self.focused && key.pressed => {
@@ -1041,26 +1094,31 @@ fn play_file(path: PathBuf, playback: Arc<Playback>, wake: Option<WakeHandle>) {
             return;
         }
     };
-    let sink = match rodio::Sink::try_new(&handle) {
+    let open = |path: &PathBuf| -> Option<rodio::Decoder<BufReader<std::fs::File>>> {
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) => {
+                eprintln!("cannot open audio file: {error}");
+                return None;
+            }
+        };
+        match rodio::Decoder::new(BufReader::new(file)) {
+            Ok(source) => Some(source),
+            Err(error) => {
+                eprintln!("cannot decode audio: {error}");
+                None
+            }
+        }
+    };
+    let mut sink = match rodio::Sink::try_new(&handle) {
         Ok(sink) => sink,
         Err(error) => {
             eprintln!("audio sink unavailable: {error}");
             return;
         }
     };
-    let file = match std::fs::File::open(&path) {
-        Ok(file) => file,
-        Err(error) => {
-            eprintln!("cannot open audio file: {error}");
-            return;
-        }
-    };
-    let source = match rodio::Decoder::new(BufReader::new(file)) {
-        Ok(source) => source,
-        Err(error) => {
-            eprintln!("cannot decode audio: {error}");
-            return;
-        }
+    let Some(source) = open(&path) else {
+        return;
     };
     if let Some(total) = rodio::Source::total_duration(&source) {
         playback
@@ -1068,6 +1126,9 @@ fn play_file(path: PathBuf, playback: Arc<Playback>, wake: Option<WakeHandle>) {
             .store(total.as_millis() as u64, Ordering::Relaxed);
     }
     sink.append(source);
+    // rodio 0.19's symphonia decoder cannot seek in place, so a seek rebuilds the
+    // source and skips decoded samples. `base` tracks everything already skipped.
+    let mut base = Duration::ZERO;
     loop {
         if playback.stop.load(Ordering::Relaxed) {
             sink.stop();
@@ -1075,8 +1136,21 @@ fn play_file(path: PathBuf, playback: Arc<Playback>, wake: Option<WakeHandle>) {
         }
         let requested = playback.seek_request_ms.swap(u64::MAX, Ordering::Relaxed);
         if requested != u64::MAX {
-            if let Err(error) = sink.try_seek(Duration::from_millis(requested)) {
-                eprintln!("seek unsupported for this stream: {error}");
+            let target = Duration::from_millis(requested);
+            if sink.try_seek(target).is_err() {
+                sink.stop();
+                let Some(source) = open(&path) else {
+                    break;
+                };
+                sink = match rodio::Sink::try_new(&handle) {
+                    Ok(sink) => sink,
+                    Err(error) => {
+                        eprintln!("audio sink unavailable: {error}");
+                        break;
+                    }
+                };
+                base = target;
+                sink.append(rodio::Source::skip_duration(source, target));
             }
         }
         let paused = playback.paused.load(Ordering::Relaxed);
@@ -1085,9 +1159,10 @@ fn play_file(path: PathBuf, playback: Arc<Playback>, wake: Option<WakeHandle>) {
         } else {
             sink.play();
         }
-        playback
-            .position_ms
-            .store(sink.get_pos().as_millis() as u64, Ordering::Relaxed);
+        playback.position_ms.store(
+            (base + sink.get_pos()).as_millis() as u64,
+            Ordering::Relaxed,
+        );
         if sink.empty() && !paused {
             break;
         }
