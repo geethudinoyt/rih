@@ -1049,7 +1049,7 @@ fn player_bar(model: Shared, runtime: Option<Runtime>, tokens: Tokens) -> Contai
                         if artist.is_empty() {
                             time
                         } else {
-                            format!("{artist} · {time}")
+                            format!("{artist} ┬╖ {time}")
                         }
                     },
                     tokens.text_caption,
@@ -1684,72 +1684,270 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
         )
 }
 
+/// One queue row's height.
+const QUEUE_ROW: f32 = 52.0;
+
+/// Pointer state for a queue drag.
+#[derive(Clone, Copy)]
+struct QueueDrag {
+    from: usize,
+    start_y: f32,
+    target: usize,
+    moved: bool,
+}
+
+/// The queue as a scrollable list: click plays, dragging reorders, Ctrl+Up/Down
+/// reorders the selected row from the keyboard.
+struct QueueList {
+    model: Shared,
+    runtime: Option<Runtime>,
+    drag: Option<QueueDrag>,
+    selected: usize,
+    focused: bool,
+}
+
+impl QueueList {
+    fn new(model: Shared, runtime: Option<Runtime>) -> Self {
+        Self {
+            model,
+            runtime,
+            drag: None,
+            selected: 0,
+            focused: false,
+        }
+    }
+
+    fn index_at(&self, bounds: Rect, y: f32) -> Option<usize> {
+        if y < bounds.origin.y || y > bounds.max_y() {
+            return None;
+        }
+        let index = ((y - bounds.origin.y) / QUEUE_ROW).floor();
+        if index < 0.0 {
+            return None;
+        }
+        let index = index as usize;
+        (index < self.model.borrow().queue.len()).then_some(index)
+    }
+
+    fn selected_index(&self) -> usize {
+        let count = self.model.borrow().queue.len();
+        if count == 0 {
+            0
+        } else {
+            self.selected.min(count - 1)
+        }
+    }
+}
+
+impl Widget for QueueList {
+    fn id(&self) -> &str {
+        "queue-list"
+    }
+
+    fn layout_style(&self) -> LayoutStyle {
+        let rows = self.model.borrow().queue.len();
+        LayoutStyle {
+            height: Some(rows.max(1) as f32 * QUEUE_ROW),
+            ..LayoutStyle::default()
+        }
+    }
+
+    fn paint(&self, bounds: Rect, list: &mut DisplayList) {
+        let tokens = Tokens::dark();
+        let model = self.model.borrow();
+        let selected = self.selected_index();
+        for (index, row) in model.queue.iter().enumerate() {
+            let rect = Rect::new(
+                bounds.origin.x,
+                bounds.origin.y + index as f32 * QUEUE_ROW,
+                bounds.size.width,
+                QUEUE_ROW - 2.0,
+            );
+            let current = model.current == Some(index);
+            list.push(DrawCommand::FillRect {
+                rect,
+                brush: Brush::Solid(if current {
+                    tokens.surface_raised
+                } else if index % 2 == 0 {
+                    tokens.surface
+                } else {
+                    tokens.background
+                }),
+                radius: tokens.radius_s,
+                border: None,
+                shadows: Vec::new(),
+                backdrop: None,
+            });
+            if self.focused && index == selected {
+                list.push(DrawCommand::FillRect {
+                    rect,
+                    brush: Brush::Solid(Color::TRANSPARENT),
+                    radius: tokens.radius_s,
+                    border: Some(rih_render::Border {
+                        width: 1.0,
+                        color: tokens.accent,
+                    }),
+                    shadows: Vec::new(),
+                    backdrop: None,
+                });
+            }
+            push_text(
+                list,
+                Point::new(rect.origin.x + 12.0, rect.origin.y + 8.0),
+                &row.title,
+                tokens.text_body,
+                tokens.text,
+            );
+            if !row.artist.is_empty() {
+                push_text(
+                    list,
+                    Point::new(rect.origin.x + 12.0, rect.origin.y + 27.0),
+                    &row.artist,
+                    tokens.text_caption,
+                    tokens.text_muted,
+                );
+            }
+            push_text(
+                list,
+                Point::new(rect.max_x() - 28.0, rect.origin.y + 16.0),
+                &(index + 1).to_string(),
+                tokens.text_caption,
+                tokens.text_muted,
+            );
+        }
+
+        // Insertion indicator while dragging.
+        if let Some(drag) = self.drag {
+            if drag.moved {
+                let y = bounds.origin.y + drag.target as f32 * QUEUE_ROW;
+                list.push(DrawCommand::FillRect {
+                    rect: Rect::new(bounds.origin.x, y, bounds.size.width, 2.0),
+                    brush: Brush::Solid(tokens.accent),
+                    radius: BorderRadius::ZERO,
+                    border: None,
+                    shadows: Vec::new(),
+                    backdrop: None,
+                });
+            }
+        }
+    }
+
+    fn on_event(&mut self, event: &Event, bounds: Rect) -> bool {
+        let count = self.model.borrow().queue.len();
+        match event {
+            Event::PointerDown(pointer)
+                if pointer.button == Some(rih_core::PointerButton::Primary) =>
+            {
+                let Some(index) = self.index_at(bounds, pointer.position.y) else {
+                    return false;
+                };
+                self.drag = Some(QueueDrag {
+                    from: index,
+                    start_y: pointer.position.y,
+                    target: index,
+                    moved: false,
+                });
+                true
+            }
+            Event::PointerMove(pointer) if self.drag.is_some() => {
+                let drag = self.drag.as_mut().expect("checked above");
+                let delta = pointer.position.y - drag.start_y;
+                if delta.abs() > 4.0 {
+                    drag.moved = true;
+                }
+                let shift = (delta / QUEUE_ROW).round() as isize;
+                drag.target = (drag.from as isize + shift)
+                    .clamp(0, count.saturating_sub(1) as isize)
+                    as usize;
+                true
+            }
+            Event::PointerUp(_) if self.drag.is_some() => {
+                let drag = self.drag.take().expect("checked above");
+                if drag.moved {
+                    if drag.target != drag.from {
+                        let mut model = self.model.borrow_mut();
+                        if move_in_queue(&mut model, drag.from, drag.target) {
+                            save_library(&model.queue);
+                        }
+                    }
+                } else {
+                    self.selected = drag.from;
+                    start_play(&self.model, drag.from, &self.runtime);
+                }
+                true
+            }
+            Event::PointerCancel(_) if self.drag.is_some() => {
+                self.drag = None;
+                true
+            }
+            Event::Key(key) if self.focused && key.pressed => match key.key.as_str() {
+                "ArrowDown" if key.modifiers.ctrl => {
+                    let selected = self.selected_index();
+                    let mut model = self.model.borrow_mut();
+                    let moved = move_in_queue(&mut model, selected, selected + 1);
+                    if moved {
+                        save_library(&model.queue);
+                    }
+                    drop(model);
+                    if moved {
+                        self.selected = selected + 1;
+                    }
+                    true
+                }
+                "ArrowUp" if key.modifiers.ctrl => {
+                    let selected = self.selected_index();
+                    let mut model = self.model.borrow_mut();
+                    let moved = move_in_queue(&mut model, selected, selected.saturating_sub(1));
+                    if moved {
+                        save_library(&model.queue);
+                    }
+                    drop(model);
+                    if moved {
+                        self.selected = selected.saturating_sub(1);
+                    }
+                    true
+                }
+                "ArrowDown" => {
+                    self.selected = (self.selected_index() + 1).min(count.saturating_sub(1));
+                    true
+                }
+                "ArrowUp" => {
+                    self.selected = self.selected_index().saturating_sub(1);
+                    true
+                }
+                "Enter" => {
+                    start_play(&self.model, self.selected_index(), &self.runtime);
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn is_focusable(&self) -> bool {
+        true
+    }
+
+    fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+    }
+
+    fn cursor(&self) -> rih_core::Cursor {
+        rih_core::Cursor::Pointer
+    }
+
+    fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
+        let model = self.model.borrow();
+        let mut node = SemanticNode::new("queue-list", SemanticRole::Container, bounds);
+        node.label = Some("Queue".to_string());
+        node.value = Some(format!("{} tracks", model.queue.len()));
+        node
+    }
+}
+
 fn queue_screen(model: Shared, runtime: Option<Runtime>) -> Container {
     let tokens = Tokens::dark();
-    let item_model = Rc::clone(&model);
-    let item_runtime = runtime.clone();
-    let list = revision_list(Rc::clone(&model), "queue-list", move |model_ref| {
-        model_ref
-            .queue
-            .iter()
-            .enumerate()
-            .map(|(index, row)| {
-                let click_model = Rc::clone(&item_model);
-                let click_runtime = item_runtime.clone();
-                let current = model_ref.current == Some(index);
-                let tokens = Tokens::dark();
-                let mut item = ListItem::new(format!("queue-{index}"), row.title.clone())
-                    .with_subtitle({
-                        let state = if current { "Now playing" } else { "In queue" };
-                        if row.artist.is_empty() {
-                            state.to_string()
-                        } else {
-                            format!("{state} · {}", row.artist)
-                        }
-                    })
-                    .with_trailing(format!("{}", index + 1))
-                    .with_tokens(tokens)
-                    .on_click(move || start_play(&click_model, index, &click_runtime));
-                // Fill the row so the reorder buttons sit at the right edge.
-                item.style.flex_grow = 1.0;
-
-                let up_model = Rc::clone(&item_model);
-                let up =
-                    step_button(format!("queue-up-{index}"), "^", tokens).on_click(move || {
-                        let mut model = up_model.borrow_mut();
-                        if move_in_queue(&mut model, index, index.saturating_sub(1)) {
-                            save_library(&model.queue);
-                        }
-                    });
-                let down_model = Rc::clone(&item_model);
-                let down =
-                    step_button(format!("queue-down-{index}"), "v", tokens).on_click(move || {
-                        let mut model = down_model.borrow_mut();
-                        if move_in_queue(&mut model, index, index + 1) {
-                            save_library(&model.queue);
-                        }
-                    });
-
-                let mut wrapper =
-                    Container::new(format!("queue-wrap-{index}")).with_style(LayoutStyle {
-                        direction: FlexDirection::Row,
-                        align_items: AlignItems::Center,
-                        gap: 4.0,
-                        auto_size: true,
-                        ..LayoutStyle::default()
-                    });
-                wrapper.children.push(Box::new(item));
-                wrapper.children.push(Box::new(up));
-                wrapper.children.push(Box::new(down));
-
-                if current {
-                    wrapper = wrapper.with_background(tokens.surface_raised);
-                }
-                Box::new(wrapper) as Box<dyn Widget>
-            })
-            .collect()
-    });
-
     screen_column("queue")
         .with_child(
             Text::new("queue-title", "Queue")
@@ -1757,13 +1955,20 @@ fn queue_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 .with_tokens(tokens),
         )
         .with_child(
+            Text::new(
+                "queue-hint",
+                "Click to play · drag to reorder · Ctrl+arrow from the keyboard",
+            )
+            .with_color(tokens.text_muted)
+            .with_size(tokens.text_caption),
+        )
+        .with_child(
             Scrollable::new("queue-scroll")
                 .with_scrollbar_width(6.0)
                 .with_accessible_label("Queue")
-                .with_child(list),
+                .with_child(QueueList::new(model, runtime)),
         )
 }
-
 fn step_button(id: String, label: &str, tokens: Tokens) -> Button {
     let mut button = Button::new(id, label).with_tokens(tokens);
     button.style.width = Some(28.0);
@@ -3526,9 +3731,9 @@ mod tests {
                 artist: String::new(),
             },
             Row {
-                title: "नमस्ते 🎧".to_string(),
+                title: "αñ¿αñ«αñ╕αÑìαññαÑç ≡ƒÄº".to_string(),
                 url: "https://c".to_string(),
-                artist: "कलाकार".to_string(),
+                artist: "αñòαñ▓αñ╛αñòαñ╛αñ░".to_string(),
             },
         ];
         let text = encode_library(&rows);
@@ -3565,5 +3770,103 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+    use rih_core::{Modifiers, PointerButton, PointerKind};
+
+    fn pointer(x: f32, y: f32, button: Option<PointerButton>) -> rih_core::PointerEvent {
+        rih_core::PointerEvent {
+            id: 7,
+            kind: PointerKind::Mouse,
+            position: Point::new(x, y),
+            button,
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    const BOUNDS: Rect = Rect {
+        origin: Point { x: 0.0, y: 0.0 },
+        size: rih_core::Size {
+            width: 400.0,
+            height: 312.0,
+        },
+    };
+
+    #[test]
+    fn dragging_a_queue_row_reorders_it_and_keeps_the_current_track() {
+        let model = demo_model();
+        let mut list = QueueList::new(Rc::clone(&model), None);
+
+        // Grab row 1 and drag it two rows down.
+        assert!(list.on_event(
+            &Event::PointerDown(pointer(20.0, 60.0, Some(PointerButton::Primary))),
+            BOUNDS
+        ));
+        assert!(list.on_event(
+            &Event::PointerMove(pointer(20.0, 60.0 + QUEUE_ROW * 2.0, None)),
+            BOUNDS
+        ));
+        assert!(list.on_event(
+            &Event::PointerUp(pointer(
+                20.0,
+                60.0 + QUEUE_ROW * 2.0,
+                Some(PointerButton::Primary)
+            )),
+            BOUNDS
+        ));
+
+        let model_ref = model.borrow();
+        assert_eq!(
+            model_ref.queue[3].title, "Paper Planes",
+            "row 1 moved to index 3"
+        );
+        // The current track still points at the same song.
+        assert_eq!(
+            model_ref.queue[model_ref.current.unwrap()].title,
+            "Midnight Drive"
+        );
+    }
+
+    #[test]
+    fn a_click_without_movement_does_not_reorder() {
+        let model = demo_model();
+        let mut list = QueueList::new(Rc::clone(&model), None);
+        let order: Vec<String> = model
+            .borrow()
+            .queue
+            .iter()
+            .map(|row| row.title.clone())
+            .collect();
+
+        assert!(list.on_event(
+            &Event::PointerDown(pointer(20.0, 60.0, Some(PointerButton::Primary))),
+            BOUNDS
+        ));
+        assert!(list.on_event(
+            &Event::PointerUp(pointer(20.0, 62.0, Some(PointerButton::Primary))),
+            BOUNDS
+        ));
+
+        let after: Vec<String> = model
+            .borrow()
+            .queue
+            .iter()
+            .map(|row| row.title.clone())
+            .collect();
+        assert_eq!(order, after);
+    }
+
+    #[test]
+    fn pointer_outside_the_list_starts_no_drag() {
+        let model = demo_model();
+        let mut list = QueueList::new(Rc::clone(&model), None);
+        assert!(!list.on_event(
+            &Event::PointerDown(pointer(20.0, 500.0, Some(PointerButton::Primary))),
+            BOUNDS
+        ));
     }
 }
