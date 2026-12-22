@@ -121,19 +121,27 @@ enum Screen {
     Home,
     Search,
     Library,
+    Artists,
     Queue,
     /// Full-screen player, opened from the album art.
     NowPlaying,
 }
 
 impl Screen {
-    const ALL: [Screen; 4] = [Screen::Home, Screen::Search, Screen::Library, Screen::Queue];
+    const ALL: [Screen; 5] = [
+        Screen::Home,
+        Screen::Search,
+        Screen::Library,
+        Screen::Artists,
+        Screen::Queue,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Screen::Home => "Home",
             Screen::Search => "Search",
             Screen::Library => "Library",
+            Screen::Artists => "Artists",
             Screen::Queue => "Queue",
             Screen::NowPlaying => "Now",
         }
@@ -143,6 +151,7 @@ impl Screen {
         match name {
             "home" => Screen::Home,
             "library" => Screen::Library,
+            "artists" => Screen::Artists,
             "queue" => Screen::Queue,
             "now" | "now-playing" => Screen::NowPlaying,
             _ => Screen::Search,
@@ -431,6 +440,9 @@ fn demo_model() -> Shared {
     model.playback = Some(playback);
     model.art = Some(sample_art(128));
     model.queue = model.rows.clone();
+    for (index, row) in model.queue.iter_mut().enumerate() {
+        row.artist = ["Neon Harbor", "Aria Vale", "Sunfield"][index % 3].to_string();
+    }
     model.current = Some(0);
     model.playlists = vec![Playlist {
         name: "Chill mix".to_string(),
@@ -1132,6 +1144,7 @@ fn screen_widget(model: Shared, screen: Screen, runtime: Option<Runtime>) -> Box
         Screen::Home => Box::new(home_screen(model)),
         Screen::Search => Box::new(search_screen(model, runtime)),
         Screen::Library => Box::new(library_screen(model, runtime)),
+        Screen::Artists => Box::new(artists_screen(model, runtime)),
         Screen::Queue => Box::new(queue_screen(model, runtime)),
         Screen::NowPlaying => Box::new(now_playing_screen(model, runtime)),
     }
@@ -1647,6 +1660,35 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                                     row.artist.clone()
                                 })
                                 .with_tokens(Tokens::dark());
+                                let up_model = Rc::clone(&detail_model);
+                                let up = step_button(
+                                    format!("playlist-track-up-{track}"),
+                                    "^",
+                                    Tokens::dark(),
+                                )
+                                .on_click(move || {
+                                    let mut model = up_model.borrow_mut();
+                                    if move_in_playlist(
+                                        &mut model,
+                                        open,
+                                        track,
+                                        track.saturating_sub(1),
+                                    ) {
+                                        save_playlists(&model.playlists);
+                                    }
+                                });
+                                let down_model = Rc::clone(&detail_model);
+                                let down = step_button(
+                                    format!("playlist-track-down-{track}"),
+                                    "v",
+                                    Tokens::dark(),
+                                )
+                                .on_click(move || {
+                                    let mut model = down_model.borrow_mut();
+                                    if move_in_playlist(&mut model, open, track, track + 1) {
+                                        save_playlists(&model.playlists);
+                                    }
+                                });
                                 let remove = step_button(
                                     format!("playlist-track-remove-{track}"),
                                     "x",
@@ -1669,6 +1711,8 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                                             ..LayoutStyle::default()
                                         });
                                 wrapper.children.push(Box::new(item));
+                                wrapper.children.push(Box::new(up));
+                                wrapper.children.push(Box::new(down));
                                 wrapper.children.push(Box::new(remove));
                                 Box::new(wrapper) as Box<dyn Widget>
                             })
@@ -1944,6 +1988,78 @@ impl Widget for QueueList {
         node.value = Some(format!("{} tracks", model.queue.len()));
         node
     }
+}
+
+/// Groups tracks by artist (unknown ones under "Unknown artist"), sorted by name.
+fn grouped_by_artist(rows: &[Row]) -> Vec<(String, Vec<Row>)> {
+    let mut groups: Vec<(String, Vec<Row>)> = Vec::new();
+    for row in rows {
+        let artist = if row.artist.trim().is_empty() {
+            "Unknown artist".to_string()
+        } else {
+            row.artist.clone()
+        };
+        match groups.iter_mut().find(|(name, _)| *name == artist) {
+            Some((_, tracks)) => tracks.push(row.clone()),
+            None => groups.push((artist, vec![row.clone()])),
+        }
+    }
+    groups.sort_by(|left, right| left.0.cmp(&right.0));
+    groups
+}
+
+fn artists_screen(model: Shared, runtime: Option<Runtime>) -> Container {
+    let tokens = Tokens::dark();
+    let item_model = Rc::clone(&model);
+    let item_runtime = runtime.clone();
+    let list = revision_list(Rc::clone(&model), "artist-list", move |model_ref| {
+        grouped_by_artist(&model_ref.queue)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (artist, tracks))| {
+                let click_model = Rc::clone(&item_model);
+                let click_runtime = item_runtime.clone();
+                let count = tracks.len();
+                Box::new(
+                    ListItem::new(format!("artist-{index}"), artist.clone())
+                        .with_subtitle(format!(
+                            "{count} track{}",
+                            if count == 1 { "" } else { "s" }
+                        ))
+                        .with_trailing(format!("{}", index + 1))
+                        .with_tokens(Tokens::dark())
+                        .on_click(move || {
+                            let mut first = None;
+                            for row in &tracks {
+                                let position = enqueue(&click_model, row);
+                                first.get_or_insert(position);
+                            }
+                            if let Some(first) = first {
+                                start_play(&click_model, first, &click_runtime);
+                            }
+                        }),
+                ) as Box<dyn Widget>
+            })
+            .collect()
+    });
+
+    screen_column("artists")
+        .with_child(
+            Text::new("artists-title", "Artists")
+                .with_size(tokens.text_title)
+                .with_tokens(tokens),
+        )
+        .with_child(
+            Text::new("artists-hint", "Grouped from your library by uploader.")
+                .with_color(tokens.text_muted)
+                .with_size(tokens.text_caption),
+        )
+        .with_child(
+            Scrollable::new("artists-scroll")
+                .with_scrollbar_width(6.0)
+                .with_accessible_label("Artists")
+                .with_child(list),
+        )
 }
 
 fn queue_screen(model: Shared, runtime: Option<Runtime>) -> Container {
@@ -3258,8 +3374,23 @@ fn remove_playlist(model: &mut Model, index: usize) -> bool {
     true
 }
 
+/// Moves a track within a playlist.
+fn move_in_playlist(model: &mut Model, playlist: usize, from: usize, to: usize) -> bool {
+    let Some(playlist) = model.playlists.get_mut(playlist) else {
+        return false;
+    };
+    if from >= playlist.rows.len() || to >= playlist.rows.len() || from == to {
+        return false;
+    }
+    let row = playlist.rows.remove(from);
+    playlist.rows.insert(to, row);
+    model.revision += 1;
+    true
+}
+
 /// Removes one track from a playlist's track list.
-fn remove_from_playlist(model: &mut Model, playlist: usize, track: usize) -> bool {    let Some(playlist) = model.playlists.get_mut(playlist) else {
+fn remove_from_playlist(model: &mut Model, playlist: usize, track: usize) -> bool {
+    let Some(playlist) = model.playlists.get_mut(playlist) else {
         return false;
     };
     if track >= playlist.rows.len() {
@@ -3617,6 +3748,54 @@ mod tests {
             !remove_from_playlist(&mut model_ref, 9, 0),
             "playlist index"
         );
+    }
+
+    #[test]
+    fn tracks_group_by_artist_with_unknowns_between_by_name() {
+        let rows = vec![
+            Row {
+                title: "A".into(),
+                url: "u1".into(),
+                artist: "Zed".into(),
+            },
+            Row {
+                title: "B".into(),
+                url: "u2".into(),
+                artist: String::new(),
+            },
+            Row {
+                title: "C".into(),
+                url: "u3".into(),
+                artist: "Zed".into(),
+            },
+            Row {
+                title: "D".into(),
+                url: "u4".into(),
+                artist: "Alpha".into(),
+            },
+        ];
+        let groups = grouped_by_artist(&rows);
+        let names: Vec<&str> = groups.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["Alpha", "Unknown artist", "Zed"]);
+        assert_eq!(groups[2].1.len(), 2);
+        assert_eq!(groups[2].1[0].title, "A");
+        assert_eq!(grouped_by_artist(&[]).len(), 0);
+    }
+
+    #[test]
+    fn playlist_tracks_can_be_reordered() {
+        let model = demo_model();
+        let mut model_ref = model.borrow_mut();
+        let first = model_ref.playlists[0].rows[0].title.clone();
+        let second = model_ref.playlists[0].rows[1].title.clone();
+
+        assert!(move_in_playlist(&mut model_ref, 0, 0, 1));
+        assert_eq!(model_ref.playlists[0].rows[0].title, second);
+        assert_eq!(model_ref.playlists[0].rows[1].title, first);
+
+        assert!(!move_in_playlist(&mut model_ref, 0, 0, 5), "track index");
+        assert!(!move_in_playlist(&mut model_ref, 9, 0, 1), "playlist index");
+        assert!(!move_in_playlist(&mut model_ref, 0, 1, 1), "no-op move");
     }
 
     #[test]
