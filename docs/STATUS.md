@@ -3,7 +3,7 @@
 > The only file a new session reads first. Keep it ≤50 lines.
 > One fact per line, only facts with a commit, a run or a command behind them.
 
-**Updated:** 2026-12-13 · **Branch:** `main` · **HEAD:** `764a75f` · **Tree:** clean
+**Updated:** 2026-12-22 · **Branch:** `main` · **HEAD:** `7def22e` · **Tree:** clean
 
 ## Where we are
 
@@ -11,28 +11,33 @@
 - **CLI works:** `rih new` scaffolds a project that compiles; `rih run` launches it;
   `rih run --watch` restarts on save. Orphans fixed via Windows Job Object.
 - **Async wake path** merged: `WakeHandle` + `run_with_wake`, no runtime dependency.
-- Unattended queue (U1–U8) runs via the arena autopilot; reviewed turns are separate.
+- **Engine gate closed** (the three primitives `docs/PLAN.md` named): frame tick
+  runner (`abd5533`), `DrawImage` (`8e455d0`), `Scrollable` (`8373c4f`).
+- Music app: scrollable results, album art decoded from the yt-dlp thumbnail with
+  ffmpeg, click and arrow-key seek (`7def22e` and after).
 
 ## Verified on Windows (not just claimed)
 
-- `rih new demo --dir X` → `X/demo`, and the project passes `cargo check`.
-- `rih run --path X/demo` → `demo.exe` starts.
-- Hard-kill `rih.exe` → `demo after hard kill: 0`. No orphan.
-- Full gate green on every merge: fmt, clippy `-D warnings`, tests, wasm check.
+- Full gate green: fmt, clippy `-D warnings`, 208 workspace tests, wasm check,
+  desktop smoke (`native_runtime_smoke` exits 0).
+- `cargo check -p rih-web --target wasm32-unknown-unknown --example web_demo` passes.
+- `ytdlp_app --headless` renders 7 real search results into `docs/ytdlp-app.png`.
+
+## Known red / stale
+
+- `cargo test -p rih --example hero` fails on this machine: committed `docs/hero.png`
+  is stale against the current rasterizer/system fonts. Pre-existing, not from
+  today's work.
+- Browser smoke tests need ChromeDriver and wasm-bindgen-cli; not run here.
+- Seek is implemented but not yet heard on real audio.
 
 ## Next four turns (order matters)
 
-- **A10 Typography**: system font, glyph rasterize, glyph cache, `cosmic-text` on.
-  Acceptance: starter app in real sans at 3 sizes; no pixelation; typing a char
-  damages only its line box, not the window; glyph atlas growth never forces a
-  full repaint.
-- **A11 Tokens + motion**: spacing/type/colour/radius/elevation; hover/press;
-  springs + easings; 150–250 ms transitions.
-- **A12 20 primitives** on top of tokens; each < 200 lines, public API only.
-- **A13 Template upgrade**: two screens, a form, a list, real type.
-
-Prerequisite: **U4 `rih render --snapshot`** must land first — A10 is verified by
-headless pixels, not by eyeballing a window.
+- A11 Tokens + motion: spacing/type/colour/radius/elevation; hover/press; springs
+  and easings; 150–250 ms transitions.
+- A12 20 primitives on top of tokens; each < 200 lines, public API only.
+- A13 Template upgrade: two screens, a form, a list, real type.
+- Music app: prefetch the next track, cancel button that reaps yt-dlp.
 
 ## Budget
 
