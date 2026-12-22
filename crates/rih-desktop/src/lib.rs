@@ -1437,10 +1437,8 @@ mod tests {
                 .is_err()
             {
                 let _ = proxy.send_event(DesktopUserEvent {
-                    wake: false,
-                    resize_to: None,
-                    exit_after_frame: false,
                     force_exit: true,
+                    ..DesktopUserEvent::default()
                 });
             }
         });
