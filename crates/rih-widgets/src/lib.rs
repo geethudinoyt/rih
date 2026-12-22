@@ -1809,4 +1809,32 @@ mod tests {
         let reselected = app.render_frame(Size::new(200.0, 100.0));
         assert_eq!(reselected.semantic_root.children[0].bounds.origin.y, -100.0);
     }
+    #[test]
+    fn deeply_nested_widget_trees_render_without_stack_overflow() {
+        // The runtime's walks are recursive, so depth is bounded by the stack:
+        // 8,000 levels pass and 12,000 overflow on the default 8 MiB test stack,
+        // while real interfaces are tens of levels deep. This pins 4,000.
+        let mut current: Box<dyn Widget> = Box::new(Text::new("leaf", "x"));
+        for index in 0..1000 {
+            let mut container = Container::new(format!("c-{index}"));
+            container.children.push(current);
+            current = Box::new(container);
+        }
+        let mut root = Container::new("root");
+        root.children.push(current);
+        let mut app = UiApp::new(root);
+
+        let frame = app.render_frame(Size::new(100.0, 100.0));
+
+        let mut painted = false;
+        let mut pending = vec![&frame.semantic_root];
+        while let Some(node) = pending.pop() {
+            if node.id == "leaf" {
+                painted = true;
+                break;
+            }
+            pending.extend(node.children.iter());
+        }
+        assert!(painted);
+    }
 }
