@@ -268,13 +268,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 });
             state.art = Some(art.unwrap_or_else(|| sample_art(128)));
         }
-        let mut app = UiApp::new(build(Rc::clone(&model), || {}, |_, _| {}));
-        let size = Size::new(760.0, 580.0);
-        let frame = app.render_frame(size);
-        let mut framebuffer = Framebuffer::new(size.width as u32, size.height as u32);
-        framebuffer.clear(Color::from_hex(0x0B0F19));
-        let mut rasterizer = Rasterizer::new();
-        rasterizer.rasterize(&frame.display_list, &mut framebuffer);
+        let framebuffer = render_app(&model);
         let png = encode_png(framebuffer.width, framebuffer.height, &framebuffer.pixels);
         std::fs::write(&path, png)?;
         println!("wrote {path}");
@@ -282,6 +276,59 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     run_window()
+}
+
+/// Fixed app state for offline snapshots and render tests: no network, no clock.
+#[cfg(test)]
+fn demo_model() -> Shared {
+    let rows = [
+        (
+            "Midnight Drive",
+            "https://www.youtube.com/watch?v=aaaaaaaaaaa",
+        ),
+        (
+            "Paper Planes",
+            "https://www.youtube.com/watch?v=bbbbbbbbbbb",
+        ),
+        ("Slow Motion", "https://www.youtube.com/watch?v=ccccccccccc"),
+        ("Golden Hour", "https://www.youtube.com/watch?v=ddddddddddd"),
+        (
+            "Static Bloom",
+            "https://www.youtube.com/watch?v=eeeeeeeeeee",
+        ),
+        (
+            "Undercurrent",
+            "https://www.youtube.com/watch?v=fffffffffff",
+        ),
+    ];
+    let mut model = Model {
+        status: format!("{} results for lofi hip hop", rows.len()),
+        rows: rows
+            .iter()
+            .map(|(title, url)| Row {
+                title: title.to_string(),
+                url: url.to_string(),
+            })
+            .collect(),
+        ..Model::default()
+    };
+    let playback = Playback::new("Midnight Drive - Neon Harbor".to_string());
+    playback.duration_ms.store(221_000, Ordering::Relaxed);
+    playback.position_ms.store(84_000, Ordering::Relaxed);
+    model.playback = Some(playback);
+    model.art = Some(sample_art(128));
+    Rc::new(RefCell::new(model))
+}
+
+/// Renders the app UI into a framebuffer without a window.
+fn render_app(model: &Shared) -> Framebuffer {
+    let mut app = UiApp::new(build(Rc::clone(model), || {}, |_, _| {}));
+    let size = Size::new(760.0, 580.0);
+    let frame = app.render_frame(size);
+    let mut framebuffer = Framebuffer::new(size.width as u32, size.height as u32);
+    framebuffer.clear(Color::from_hex(0x0B0F19));
+    Rasterizer::new().rasterize(&frame.display_list, &mut framebuffer);
+    framebuffer
 }
 
 /// Starts a real download, cancels it, and checks that no media process survived.
@@ -1589,4 +1636,32 @@ fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     push_chunk(&mut out, b"IDAT", &zlib);
     push_chunk(&mut out, b"IEND", &[]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pixel(framebuffer: &Framebuffer, x: u32, y: u32) -> [u8; 4] {
+        framebuffer.pixel(x, y)
+    }
+
+    #[test]
+    fn demo_snapshot_paints_every_region() {
+        let framebuffer = render_app(&demo_model());
+        let background = Color::from_hex(0x0B0F19).to_rgba8();
+
+        // Search field and Search button.
+        assert_ne!(pixel(&framebuffer, 30, 60), background, "search field");
+        assert_ne!(pixel(&framebuffer, 30, 110), background, "search button");
+        // First results row inside the scrollable viewport.
+        assert_ne!(pixel(&framebuffer, 200, 190), background, "results row");
+        // Album art sits left of the player text.
+        assert_ne!(pixel(&framebuffer, 50, 420), background, "album art");
+        // The progress fill differs from the empty track to its right.
+        let fill = pixel(&framebuffer, 150, 422);
+        let track = pixel(&framebuffer, 650, 422);
+        assert_ne!(fill, track, "progress fill");
+        assert_ne!(track, background, "progress track");
+    }
 }
