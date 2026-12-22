@@ -534,6 +534,8 @@ struct Rows {
     on_play: RefCell<Box<dyn FnMut(String, String)>>,
     shaper: RefCell<Option<CosmicTextShaper>>,
     cache: RefCell<HashMap<String, TextLayout>>,
+    selected: usize,
+    focused: bool,
 }
 
 impl Rows {
@@ -543,7 +545,50 @@ impl Rows {
             on_play: RefCell::new(Box::new(on_play)),
             shaper: RefCell::new(Some(CosmicTextShaper::new())),
             cache: RefCell::new(HashMap::new()),
+            selected: 0,
+            focused: false,
         }
+    }
+
+    /// Row rectangle inside `bounds`, matching what [`Self::paint`] draws.
+    fn row_rect(bounds: Rect, index: usize) -> Rect {
+        Rect::new(
+            bounds.origin.x,
+            bounds.origin.y + 2.0 + index as f32 * 30.0,
+            bounds.size.width,
+            30.0,
+        )
+    }
+
+    fn selected_index(&self) -> usize {
+        let count = self.model.borrow().rows.len();
+        if count == 0 {
+            0
+        } else {
+            self.selected.min(count - 1)
+        }
+    }
+
+    fn play(&mut self, index: usize) {
+        let row = self.model.borrow().rows.get(index).cloned();
+        if let Some(row) = row {
+            (self.on_play.borrow_mut())(row.title, row.url);
+        }
+    }
+
+    /// Moves the selection; returns false at the ends so the enclosing scrollable
+    /// can take over the arrow key.
+    fn move_selection(&mut self, delta: isize) -> bool {
+        let count = self.model.borrow().rows.len();
+        if count == 0 {
+            return false;
+        }
+        let next = (self.selected as isize + delta).clamp(0, count as isize - 1) as usize;
+        if next == self.selected {
+            return false;
+        }
+        self.selected = next;
+        true
     }
 
     fn layout_for(&self, line: &str, size: f32) -> Option<TextLayout> {
@@ -592,11 +637,19 @@ impl Widget for Rows {
 
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
         let model = self.model.borrow();
+        let selected = self.selected_index();
         let mut y = bounds.origin.y + 6.0;
         for (index, row) in model.rows.iter().enumerate() {
+            let is_selected = index == selected;
             list.push(DrawCommand::FillRect {
                 rect: Rect::new(bounds.origin.x, y - 4.0, bounds.size.width, 30.0),
-                brush: Brush::Solid(Color::from_hex(if index % 2 == 0 {
+                brush: Brush::Solid(Color::from_hex(if is_selected {
+                    if self.focused {
+                        0x2A3350
+                    } else {
+                        0x1F2440
+                    }
+                } else if index % 2 == 0 {
                     0x141A28
                 } else {
                     0x101523
@@ -606,6 +659,16 @@ impl Widget for Rows {
                 shadows: Vec::new(),
                 backdrop: None,
             });
+            if is_selected {
+                list.push(DrawCommand::FillRect {
+                    rect: Rect::new(bounds.origin.x, y + 4.0, 3.0, 18.0),
+                    brush: Brush::Solid(Color::from_hex(0x7C5CFF)),
+                    radius: BorderRadius::all(2.0),
+                    border: None,
+                    shadows: Vec::new(),
+                    backdrop: None,
+                });
+            }
             match self.layout_for(&row.title, 15.0) {
                 Some(layout) => list.push(DrawCommand::DrawTextLayout {
                     origin: Point::new(bounds.origin.x + 10.0, y),
@@ -634,16 +697,44 @@ impl Widget for Rows {
     }
 
     fn on_event(&mut self, event: &Event, bounds: Rect) -> bool {
-        if let Event::PointerDown(pointer) = event {
-            if pointer.button == Some(rih_core::PointerButton::Primary) {
+        match event {
+            Event::PointerDown(pointer)
+                if pointer.button == Some(rih_core::PointerButton::Primary) =>
+            {
                 if let Some(index) = self.row_at(bounds, pointer.position) {
-                    let row = self.model.borrow().rows[index].clone();
-                    (self.on_play.borrow_mut())(row.title, row.url);
+                    self.selected = index;
+                    self.play(index);
                     return true;
                 }
+                false
             }
+            Event::Key(key) if self.focused && key.pressed => match key.key.as_str() {
+                "ArrowDown" => self.move_selection(1),
+                "ArrowUp" => self.move_selection(-1),
+                "Enter" | "Space" | " " => {
+                    let selected = self.selected_index();
+                    self.play(selected);
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
         }
-        false
+    }
+
+    fn is_focusable(&self) -> bool {
+        true
+    }
+
+    fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+    }
+
+    fn reveal_bounds(&self, bounds: Rect) -> Option<Rect> {
+        if self.model.borrow().rows.is_empty() {
+            return None;
+        }
+        Some(Self::row_rect(bounds, self.selected_index()))
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
