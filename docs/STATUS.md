@@ -34,10 +34,11 @@
 
 ## Next four turns (order matters)
 
-- A12 20 primitives on top of tokens; each < 200 lines, public API only.
-- A13 Template upgrade: two screens, a form, a list, real type.
+- A12 finish the primitive set: Card, ListItem, Tabs, Tooltip, Link (15 of the
+  20-target types exist: 7 older widgets + 8 added 2026-12-22).
 - Verify seek on real audio; measure playing CPU.
 - Backlog M2 desktop alpha items: accessibility bridge, DPI changes, packaging.
+- Studio M4: interactive editor operations on the design tree.
 
 ## Budget
 

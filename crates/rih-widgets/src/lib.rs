@@ -1,19 +1,37 @@
 //! Standard widget library and UI runtime tree for RIH.
 
+pub mod avatar;
+pub mod badge;
 pub mod button;
 pub mod canvas;
+pub mod checkbox;
 pub mod container;
+pub mod divider;
 pub mod image;
+pub mod progress;
 pub mod scrollable;
+pub mod slider;
+pub mod spinner;
+pub mod switch;
 pub mod text;
 pub mod text_field;
 pub mod theme;
 
+mod label;
+
+pub use avatar::Avatar;
+pub use badge::Badge;
 pub use button::Button;
 pub use canvas::CustomCanvas;
+pub use checkbox::Checkbox;
 pub use container::Container;
+pub use divider::Divider;
 pub use image::ImageView;
+pub use progress::ProgressBar;
 pub use scrollable::Scrollable;
+pub use slider::Slider;
+pub use spinner::Spinner;
+pub use switch::Switch;
 pub use text::Text;
 pub use text_field::TextField;
 pub use theme::Tokens;
