@@ -100,10 +100,12 @@ fn kill_process_tree(pid: u32) {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 struct Row {
     title: String,
     url: String,
+    /// Uploader/channel name when yt-dlp reports one.
+    artist: String,
 }
 
 /// A named collection of tracks, persisted with the app.
@@ -415,6 +417,7 @@ fn demo_model() -> Shared {
             .map(|(title, url)| Row {
                 title: title.to_string(),
                 url: url.to_string(),
+                artist: "Demo artist".to_string(),
             })
             .collect(),
         ..Model::default()
@@ -1023,7 +1026,12 @@ fn player_bar(model: Shared, runtime: Option<Runtime>, tokens: Tokens) -> Contai
                     "track-time",
                     Rc::clone(&model),
                     |model| {
-                        model
+                        let artist = model
+                            .current
+                            .and_then(|index| model.queue.get(index))
+                            .map(|row| row.artist.clone())
+                            .unwrap_or_default();
+                        let time = model
                             .playback
                             .as_ref()
                             .map(|playback| {
@@ -1033,7 +1041,12 @@ fn player_bar(model: Shared, runtime: Option<Runtime>, tokens: Tokens) -> Contai
                                     clock(playback.duration())
                                 )
                             })
-                            .unwrap_or_default()
+                            .unwrap_or_default();
+                        if artist.is_empty() {
+                            time
+                        } else {
+                            format!("{artist} · {time}")
+                        }
                     },
                     tokens.text_caption,
                     tokens.text_muted,
@@ -1386,7 +1399,11 @@ fn search_screen(model: Shared, runtime: Option<Runtime>) -> Container {
         .with_radius(BorderRadius::all(8.0))
         .with_accessible_label("Search results")
         .with_child(Rows::new(rows_model, move |title, url| {
-            let row = Row { title, url };
+            let row = Row {
+                title,
+                url,
+                artist: String::new(),
+            };
             play_now(&click_model, &row, &rows_runtime);
         }));
 
@@ -1480,7 +1497,11 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 let click_runtime = item_runtime.clone();
                 Box::new(
                     ListItem::new(format!("library-{index}"), row.title.clone())
-                        .with_subtitle("Saved track")
+                        .with_subtitle(if row.artist.is_empty() {
+                            "Saved track".to_string()
+                        } else {
+                            row.artist.clone()
+                        })
                         .with_trailing(format!("{}", index + 1))
                         .with_tokens(Tokens::dark())
                         .on_click(move || start_play(&click_model, index, &click_runtime)),
@@ -1543,7 +1564,14 @@ fn queue_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 let current = model_ref.current == Some(index);
                 let tokens = Tokens::dark();
                 let mut item = ListItem::new(format!("queue-{index}"), row.title.clone())
-                    .with_subtitle(if current { "Now playing" } else { "In queue" })
+                    .with_subtitle({
+                        let state = if current { "Now playing" } else { "In queue" };
+                        if row.artist.is_empty() {
+                            state.to_string()
+                        } else {
+                            format!("{state} · {}", row.artist)
+                        }
+                    })
                     .with_trailing(format!("{}", index + 1))
                     .with_tokens(tokens)
                     .on_click(move || start_play(&click_model, index, &click_runtime));
@@ -1762,6 +1790,28 @@ impl Widget for Rows {
                     color: Color::from_hex(0xDCE3F0),
                     font_size: 15.0,
                 }),
+            }
+            if !row.artist.is_empty() {
+                let title_width = self
+                    .layout_for(&row.title, 15.0)
+                    .map(|layout| layout.size.width)
+                    .unwrap_or(0.0);
+                let artist_x = bounds.origin.x + 10.0 + title_width + 8.0;
+                match self.layout_for(&row.artist, 11.0) {
+                    Some(layout) => list.push(DrawCommand::DrawTextLayout {
+                        origin: Point::new(artist_x, y + 3.0),
+                        text: row.artist.clone(),
+                        layout,
+                        color: Color::from_hex(0x6B7488),
+                        fallback_font_size: 11.0,
+                    }),
+                    None => list.push(DrawCommand::DrawText {
+                        origin: Point::new(artist_x, y + 3.0),
+                        text: row.artist.clone(),
+                        color: Color::from_hex(0x6B7488),
+                        font_size: 11.0,
+                    }),
+                }
             }
             y += 30.0;
         }
@@ -2526,6 +2576,9 @@ fn search(query: &str) -> Result<Vec<Row>, String> {
         rows.push(Row {
             title,
             url: format!("https://www.youtube.com/watch?v={id}"),
+            artist: field(line, "uploader")
+                .or_else(|| field(line, "channel"))
+                .unwrap_or_default(),
         });
     }
     Ok(rows)
@@ -2700,21 +2753,30 @@ fn unescape_field(value: &str) -> String {
 
 fn encode_library(rows: &[Row]) -> String {
     rows.iter()
-        .map(|row| format!("{}\t{}\n", escape_field(&row.url), escape_field(&row.title)))
+        .map(|row| {
+            format!(
+                "{}\t{}\t{}\n",
+                escape_field(&row.url),
+                escape_field(&row.title),
+                escape_field(&row.artist)
+            )
+        })
         .collect()
 }
 
 fn decode_library(text: &str) -> Vec<Row> {
     text.lines()
         .filter_map(|line| {
-            let (url, title) = line.split_once('\t')?;
-            let url = unescape_field(url);
+            let mut parts = line.splitn(3, '\t');
+            let url = unescape_field(parts.next()?);
+            let title = unescape_field(parts.next()?);
             if url.is_empty() {
                 return None;
             }
             Some(Row {
                 url,
-                title: unescape_field(title),
+                title,
+                artist: unescape_field(parts.next().unwrap_or_default()),
             })
         })
         .collect()
@@ -2745,9 +2807,10 @@ fn encode_playlists(playlists: &[Playlist]) -> String {
         out.push_str(&format!("P\t{}\n", escape_field(&playlist.name)));
         for row in &playlist.rows {
             out.push_str(&format!(
-                "T\t{}\t{}\n",
+                "T\t{}\t{}\t{}\n",
                 escape_field(&row.url),
-                escape_field(&row.title)
+                escape_field(&row.title),
+                escape_field(&row.artist)
             ));
         }
     }
@@ -2771,9 +2834,10 @@ fn decode_playlists(text: &str) -> Vec<Playlist> {
             Some("T") => {
                 let url = unescape_field(parts.next().unwrap_or_default());
                 let title = unescape_field(parts.next().unwrap_or_default());
+                let artist = unescape_field(parts.next().unwrap_or_default());
                 if !url.is_empty() {
                     if let Some(playlist) = playlists.last_mut() {
-                        playlist.rows.push(Row { title, url });
+                        playlist.rows.push(Row { title, url, artist });
                     }
                 }
             }
@@ -3095,6 +3159,7 @@ mod tests {
                 rows: vec![Row {
                     title: "A\nsong".to_string(),
                     url: "u1".to_string(),
+                    artist: "The Artist".to_string(),
                 }],
             },
             Playlist {
@@ -3222,14 +3287,17 @@ mod tests {
             Row {
                 title: "Plain".to_string(),
                 url: "https://a".to_string(),
+                artist: "Artist\tOne".to_string(),
             },
             Row {
                 title: "Tab\there\nand newline \\ backslash".to_string(),
                 url: "https://b?x=1".to_string(),
+                artist: String::new(),
             },
             Row {
                 title: "नमस्ते 🎧".to_string(),
                 url: "https://c".to_string(),
+                artist: "कलाकार".to_string(),
             },
         ];
         let text = encode_library(&rows);
