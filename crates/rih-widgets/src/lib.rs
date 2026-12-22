@@ -9,6 +9,7 @@ pub mod checkbox;
 pub mod chip;
 pub mod container;
 pub mod divider;
+pub mod dynamic;
 pub mod image;
 pub mod link;
 pub mod list_item;
@@ -33,6 +34,7 @@ pub use checkbox::Checkbox;
 pub use chip::Chip;
 pub use container::Container;
 pub use divider::Divider;
+pub use dynamic::Dynamic;
 pub use image::ImageView;
 pub use link::Link;
 pub use list_item::ListItem;
@@ -138,6 +140,13 @@ pub trait Widget {
         false
     }
 
+    /// Runs once at the start of every frame, before layout.
+    ///
+    /// This is where a widget may replace its own subtree (see
+    /// [`Dynamic`](crate::Dynamic)): the layout tree is built afterwards, so it
+    /// always sees the new children.
+    fn on_frame(&mut self) {}
+
     /// The sub-rect of this widget that should stay visible while it holds focus,
     /// such as the selected row of a list. `None` uses the widget's whole bounds.
     fn reveal_bounds(&self, _bounds: Rect) -> Option<Rect> {
@@ -207,6 +216,7 @@ impl UiApp {
 
     /// Recomputes layout for `viewport` and renders a complete [`FrameOutput`].
     pub fn render_frame(&mut self, viewport: Size) -> FrameOutput {
+        on_frame_recursive(self.root.as_mut());
         self.layout_tree = LayoutTree::new();
         self.node_map.clear();
         self.node_subtree_sizes.clear();
@@ -831,6 +841,13 @@ fn tick_recursive(widget: &mut dyn Widget, delta: Duration, animating: &mut bool
     }
     for child in widget.children_mut() {
         tick_recursive(child.as_mut(), delta, animating);
+    }
+}
+
+fn on_frame_recursive(widget: &mut dyn Widget) {
+    widget.on_frame();
+    for child in widget.children_mut() {
+        on_frame_recursive(child.as_mut());
     }
 }
 
