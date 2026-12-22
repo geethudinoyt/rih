@@ -147,6 +147,8 @@ struct Model {
     playback: Option<Arc<Playback>>,
     art: Option<Arc<Image>>,
     volume: f32,
+    shuffle: bool,
+    repeat: bool,
     /// Bumped whenever a screen's content changes structurally.
     revision: u64,
     /// Bumped per keystroke, so stale debounced searches can detect they lost.
@@ -169,6 +171,8 @@ impl Default for Model {
             playback: None,
             art: None,
             volume: 0.8,
+            shuffle: false,
+            repeat: false,
             revision: 0,
             search_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             cancel: CancelToken::default(),
@@ -411,13 +415,18 @@ fn demo_model() -> Shared {
 
 /// Renders the app UI into a framebuffer without a window.
 fn render_app(model: &Shared) -> Framebuffer {
+    render_with_semantics(model).0
+}
+
+/// Renders and also returns the semantic tree, for tests that probe by widget ID.
+fn render_with_semantics(model: &Shared) -> (Framebuffer, SemanticNode) {
     let mut app = UiApp::new(build(Rc::clone(model), None));
     let size = Size::new(960.0, 640.0);
     let frame = app.render_frame(size);
     let mut framebuffer = Framebuffer::new(size.width as u32, size.height as u32);
     framebuffer.clear(Color::from_hex(0x0B0F19));
     Rasterizer::new().rasterize(&frame.display_list, &mut framebuffer);
-    framebuffer
+    (framebuffer, frame.semantic_root)
 }
 
 /// Starts a real download, cancels it, and checks that no media process survived.
@@ -748,14 +757,39 @@ fn play_now(model: &Shared, row: &Row, runtime: &Option<Runtime>) {
     start_play(model, index, runtime);
 }
 
+/// Picks the next queue index given the playback modes. Pure, so it is testable.
+fn next_index(current: usize, len: usize, shuffle: bool, repeat: bool, seed: u64) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    if repeat {
+        return Some(current);
+    }
+    if shuffle && len > 1 {
+        let candidate = (seed % len as u64) as usize;
+        return Some(if candidate == current {
+            (current + 1) % len
+        } else {
+            candidate
+        });
+    }
+    (current + 1 < len).then_some(current + 1)
+}
+
 /// Returns the next queue index when the current track finished on its own.
 fn next_after_finish(model: &Model) -> Option<usize> {
     let playback = model.playback.as_ref()?;
     if !playback.finished.swap(false, Ordering::Relaxed) {
         return None;
     }
-    let next = model.current? + 1;
-    (next < model.queue.len()).then_some(next)
+    let current = model.current?;
+    next_index(
+        current,
+        model.queue.len(),
+        model.shuffle,
+        model.repeat,
+        model.revision,
+    )
 }
 
 fn spawn_search(query: String, sender: Sender<Msg>, wake: Arc<Mutex<Option<WakeHandle>>>) {
@@ -823,6 +857,9 @@ fn build(model: Shared, runtime: Option<Runtime>) -> Container {
             padding: Edges::all(tokens.space_m),
             gap: tokens.space_s,
             ..LayoutStyle::default()
+        })
+        .with_child(Hotkeys {
+            model: Rc::clone(&model),
         })
         .with_child(
             Container::new("header")
@@ -899,6 +936,18 @@ fn player_bar(model: Shared, runtime: Option<Runtime>, tokens: Tokens) -> Contai
     });
 
     let volume_model = Rc::clone(&model);
+    let mix_model = Rc::clone(&model);
+    let mix = transport_button("mix", "Mix", tokens).on_click(move || {
+        let mut model = mix_model.borrow_mut();
+        model.shuffle = !model.shuffle;
+        model.status = format!("shuffle {}", if model.shuffle { "on" } else { "off" });
+    });
+    let loop_model = Rc::clone(&model);
+    let repeat = transport_button("repeat", "Loop", tokens).on_click(move || {
+        let mut model = loop_model.borrow_mut();
+        model.repeat = !model.repeat;
+        model.status = format!("repeat {}", if model.repeat { "on" } else { "off" });
+    });
     let volume_value = model.borrow().volume;
     let mut volume = Slider::new("volume", volume_value)
         .with_tokens(tokens)
@@ -975,6 +1024,8 @@ fn player_bar(model: Shared, runtime: Option<Runtime>, tokens: Tokens) -> Contai
         .with_child(previous)
         .with_child(toggle)
         .with_child(next)
+        .with_child(mix)
+        .with_child(repeat)
         .with_child(volume)
 }
 
@@ -1490,6 +1541,58 @@ impl Widget for Rows {
         let mut node = SemanticNode::new("rows", SemanticRole::Container, bounds);
         node.label = Some(self.model.borrow().status.clone());
         node
+    }
+}
+
+/// Invisible zero-size widget that handles global keyboard shortcuts after
+/// every other widget declined the key.
+struct Hotkeys {
+    model: Shared,
+}
+
+impl Widget for Hotkeys {
+    fn id(&self) -> &str {
+        "hotkeys"
+    }
+
+    fn layout_style(&self) -> LayoutStyle {
+        LayoutStyle {
+            width: Some(0.0),
+            height: Some(0.0),
+            ..LayoutStyle::default()
+        }
+    }
+
+    fn paint(&self, _bounds: Rect, _list: &mut DisplayList) {}
+
+    fn on_event(&mut self, event: &Event, _bounds: Rect) -> bool {
+        let Event::Key(key) = event else {
+            return false;
+        };
+        if !key.pressed
+            || key.repeat
+            || key.modifiers.ctrl
+            || key.modifiers.alt
+            || key.modifiers.meta
+        {
+            return false;
+        }
+        match key.key.as_str() {
+            " " | "Space" => {
+                let playback = self.model.borrow().playback.clone();
+                let Some(playback) = playback else {
+                    return false;
+                };
+                let paused = playback.paused.load(Ordering::Relaxed);
+                playback.paused.store(!paused, Ordering::Relaxed);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
+        SemanticNode::new("hotkeys", SemanticRole::Container, bounds)
     }
 }
 
@@ -2488,29 +2591,75 @@ mod tests {
         framebuffer.pixel(x, y)
     }
 
+    /// Finds a semantic node's bounds by widget ID, iteratively.
+    fn bounds_of(root: &SemanticNode, id: &str) -> Option<Rect> {
+        let mut pending = vec![root];
+        while let Some(node) = pending.pop() {
+            if node.id == id {
+                return Some(node.bounds);
+            }
+            pending.extend(node.children.iter());
+        }
+        None
+    }
+
+    /// Whether any pixel inside `rect` differs from `background`.
+    fn painted(framebuffer: &Framebuffer, rect: Rect, background: [u8; 4]) -> bool {
+        let x_end = rect.max_x().min(framebuffer.width as f32).max(0.0) as u32;
+        let y_end = rect.max_y().min(framebuffer.height as f32).max(0.0) as u32;
+        let mut y = rect.origin.y.max(0.0) as u32;
+        while y < y_end {
+            let mut x = rect.origin.x.max(0.0) as u32;
+            while x < x_end {
+                if pixel(framebuffer, x, y) != background {
+                    return true;
+                }
+                x += 2;
+            }
+            y += 2;
+        }
+        false
+    }
+
     #[test]
     fn demo_snapshot_paints_every_region() {
         let model = demo_model();
         model.borrow_mut().screen = Screen::Search;
-        let framebuffer = render_app(&model);
+        let (framebuffer, semantics) = render_with_semantics(&model);
         let background = Color::from_hex(0x0B0F19).to_rgba8();
 
-        // Sidebar navigation and the header.
-        assert_ne!(pixel(&framebuffer, 60, 62), background, "sidebar home item");
-        // Search field and Search button on the search screen.
-        assert_ne!(pixel(&framebuffer, 210, 60), background, "search field");
-        assert_ne!(pixel(&framebuffer, 500, 60), background, "search button");
-        // First results row inside the scrollable viewport.
-        assert_ne!(pixel(&framebuffer, 400, 110), background, "results row");
-        // Album art in the player bar.
-        assert_ne!(pixel(&framebuffer, 40, 580), background, "album art");
+        // Widgets are probed through their semantic bounds, so layout changes do
+        // not invalidate this test.
+        for id in [
+            "sidebar",
+            "query",
+            "search",
+            "rows",
+            "player-art",
+            "seek",
+            "volume",
+        ] {
+            let bounds = bounds_of(&semantics, id).unwrap_or_else(|| panic!("{id} is missing"));
+            assert!(
+                painted(&framebuffer, bounds, background),
+                "{id} painted nothing"
+            );
+        }
+
         // The progress fill differs from the empty track to its right.
-        let fill = pixel(&framebuffer, 400, 585);
-        let track = pixel(&framebuffer, 600, 585);
+        let seek = bounds_of(&semantics, "seek").unwrap();
+        let fill = pixel(
+            &framebuffer,
+            (seek.origin.x + seek.size.width * 0.2) as u32,
+            (seek.origin.y + seek.size.height * 0.5) as u32,
+        );
+        let track = pixel(
+            &framebuffer,
+            (seek.origin.x + seek.size.width * 0.9) as u32,
+            (seek.origin.y + seek.size.height * 0.5) as u32,
+        );
         assert_ne!(fill, track, "progress fill");
         assert_ne!(track, background, "progress track");
-        // Volume slider on the right of the bar.
-        assert_ne!(pixel(&framebuffer, 900, 585), background, "volume slider");
     }
 
     #[test]
@@ -2535,6 +2684,45 @@ mod tests {
             .finished
             .store(true, Ordering::Relaxed);
         assert!(next_after_finish(&model_ref).is_none());
+    }
+
+    #[test]
+    fn next_index_honors_shuffle_and_repeat() {
+        assert_eq!(next_index(0, 3, false, false, 0), Some(1));
+        assert_eq!(next_index(2, 3, false, false, 0), None);
+        assert_eq!(next_index(2, 3, false, true, 0), Some(2));
+        // Shuffle: the seed picks a track; landing on the current one advances instead.
+        assert_eq!(next_index(1, 3, true, false, 3), Some(0));
+        assert_eq!(next_index(1, 3, true, false, 5), Some(2));
+        assert_eq!(next_index(1, 3, true, false, 4), Some(2));
+        assert_eq!(next_index(0, 1, true, false, 0), None);
+        assert_eq!(next_index(0, 0, true, true, 0), None);
+    }
+
+    #[test]
+    fn space_toggles_playback_through_the_hotkey_widget() {
+        let model = demo_model();
+        let mut hotkeys = Hotkeys {
+            model: Rc::clone(&model),
+        };
+        let paused = || {
+            model
+                .borrow()
+                .playback
+                .as_ref()
+                .unwrap()
+                .paused
+                .load(Ordering::Relaxed)
+        };
+        let before = paused();
+        let space = Event::Key(KeyEvent {
+            key: " ".into(),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        });
+        assert!(hotkeys.on_event(&space, Rect::ZERO));
+        assert_ne!(paused(), before);
     }
 
     #[test]
