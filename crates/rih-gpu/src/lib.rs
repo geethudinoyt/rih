@@ -3610,22 +3610,18 @@ mod tests {
         list
     }
 
-    #[test]
-    #[ignore = "timing probe; run with --release --ignored --nocapture"]
-    fn dense_1080p_frame_time() {
-        let Some(context) = context() else {
-            return;
-        };
-        let list = dense_scene();
-        let frames = 10;
-
-        // GPU: render into an offscreen view and wait for completion each frame,
-        // so the measurement is execution time, not just encoding time.
+    /// Times `list` on the GPU at the given size, waiting for each frame to finish.
+    fn time_gpu(
+        context: &GpuContext,
+        list: &DisplayList,
+        width: u32,
+        height: u32,
+    ) -> std::time::Duration {
         let target = context.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("timing target"),
             size: wgpu::Extent3d {
-                width: 1920,
-                height: 1080,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -3644,15 +3640,27 @@ mod tests {
             });
         };
         for _ in 0..3 {
-            let _ = context.render_to_view(&list, &view, 1920, 1080, Color::BLACK);
+            let _ = context.render_to_view(list, &view, width, height, Color::BLACK);
             wait();
         }
+        let frames = 10;
         let start = std::time::Instant::now();
         for _ in 0..frames {
-            let _ = context.render_to_view(&list, &view, 1920, 1080, Color::BLACK);
+            let _ = context.render_to_view(list, &view, width, height, Color::BLACK);
             wait();
         }
-        let gpu = start.elapsed() / frames;
+        start.elapsed() / frames
+    }
+
+    #[test]
+    #[ignore = "timing probe; run with --release --ignored --nocapture"]
+    fn dense_1080p_frame_time() {
+        let Some(context) = context() else {
+            return;
+        };
+        let list = dense_scene();
+        let frames = 10;
+        let gpu = time_gpu(context, &list, 1920, 1080);
 
         // Software reference on the same scene.
         let mut software = Framebuffer::new(1920, 1080);
@@ -3668,6 +3676,24 @@ mod tests {
         let cpu = start.elapsed() / frames;
 
         println!("dense 1080p: gpu {gpu:?}, software {cpu:?}");
+        println!(
+            "budget is 12 ms; gpu under budget: {}",
+            gpu.as_secs_f64() < 0.012
+        );
+    }
+
+    #[test]
+    #[ignore = "timing probe; run with --release --ignored --nocapture"]
+    fn mixed_dashboard_1080p_gpu_frame_time() {
+        let Some(context) = context() else {
+            return;
+        };
+        // The real bench scene, scaled onto 1080p exactly like the software baseline.
+        // Its bitmap DrawText commands are skipped by the GPU backend (documented),
+        // so the GPU number is a lower bound for this scene.
+        let list = rih_render::benchmark::mixed_dashboard_scaled(1920, 1080);
+        let gpu = time_gpu(context, &list, 1920, 1080);
+        println!("mixed dashboard 1080p (GPU): {gpu:?}");
         println!(
             "budget is 12 ms; gpu under budget: {}",
             gpu.as_secs_f64() < 0.012

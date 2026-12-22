@@ -1,6 +1,7 @@
 //! Platform-agnostic 2D scene graph, web-grade styling, custom vector paths,
 //! and AI-native semantic tree for RIH backends (Desktop GPU, Mobile, Web/WASM).
 
+pub mod benchmark;
 pub mod image;
 pub mod path;
 pub mod raster;

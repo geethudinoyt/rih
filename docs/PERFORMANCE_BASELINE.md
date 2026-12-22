@@ -57,13 +57,26 @@ requires the wgpu fast path for exactly this, and it is not built yet. The
 - **GPU (wgpu backend, `rih-gpu`): 7.31 ms/frame** - inside the 12 ms budget.
 - **Software rasterizer, same scene: 191.58 ms/frame** - 16x over budget.
 - **Command:** `cargo test -p rih-gpu dense_1080p_frame_time --release -- --ignored --nocapture`
-- **Scene:** 24 gradient cards with 2 px borders and 24 px shadows, a full-screen
-  70 %-opacity layer of 12 overlapping rounded rects, 8 glyph coverage masks, a
-  self-intersecting path fill, and a 64x64 image scaled to 400x400 - every
-  primitive the GPU backend supports.
+- **Scene:** synthetic and deliberately broad (24 gradient cards with 2 px borders
+  and 24 px shadows, a full-screen 70 %-opacity layer of 12 overlapping rounded
+  rects, 8 glyph coverage masks, a self-intersecting path fill, and a 64x64 image
+  scaled to 400x400).
 - **Caveats:** measured on this laptop (RTX 4060, i9-13980HX); the floor-device
   budget in `TARGETS.md` is not proven by it. The GPU number includes submission
   and a device wait per frame, but not swapchain presentation.
+
+## The real mixed dashboard at 1080p on the GPU (2026-12-23)
+
+- **GPU: 17.93 ms/frame - over the 12 ms budget.** The same scene through the
+  software rasterizer is 141.6 ms.
+- **Command:** `cargo test -p rih-gpu mixed_dashboard_1080p_gpu_frame_time --release -- --ignored --nocapture`
+- The scene is now shared (`rih_render::benchmark::mixed_dashboard_scaled`), so
+  the bench and this probe measure the very same display list.
+- The GPU number is a **lower bound** for this scene: its bitmap `DrawText`
+  commands are skipped by the GPU backend.
+- Where the time goes (not yet optimized): six translucent layer surfaces at
+  near-1080p size, six soft-shadow quads whose exponential falloff covers large
+  areas, and one draw call per quad.
 
 ## Known gaps
 
