@@ -297,7 +297,10 @@ impl UiApp {
                         .into_iter()
                         .rev()
                         .find(|target| {
-                            target.visible_bounds.contains(pointer.position)
+                            let visible = target.visible_bounds;
+                            visible.size.width > 0.0
+                                && visible.size.height > 0.0
+                                && visible.contains(pointer.position)
                                 && target.bounds.contains(pointer.position)
                         })
                         .map(|target| target.path);

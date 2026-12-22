@@ -12,11 +12,22 @@ use rih_core::Color;
 /// Construct with [`Image::from_rgba`] or [`Image::solid`]; both reject empty
 /// dimensions and pixel buffers whose length does not exactly match
 /// `width * height * 4`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Image {
     width: u32,
     height: u32,
     pixels: Vec<u8>,
+}
+
+impl std::fmt::Debug for Image {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Image")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("bytes", &self.pixels.len())
+            .finish()
+    }
 }
 
 impl Image {
