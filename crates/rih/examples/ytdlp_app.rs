@@ -180,6 +180,8 @@ struct Model {
     filter_short: bool,
     /// Ordering applied to results before grouping.
     sort_mode: SortMode,
+    /// Recent search queries, newest first.
+    recent_queries: Vec<String>,
     /// Playlist that "+" on a search row adds to.
     save_target: Option<usize>,
     /// Favorited tracks, persisted next to the library.
@@ -219,6 +221,7 @@ impl Default for Model {
             group_results: false,
             filter_short: false,
             sort_mode: SortMode::default(),
+            recent_queries: Vec::new(),
             save_target: None,
             likes: Vec::new(),
             open_playlist: None,
@@ -504,6 +507,7 @@ fn demo_model() -> Shared {
         rows: model.rows.iter().take(2).cloned().collect(),
     }];
     model.open_playlist = Some(0);
+    model.recent_queries = vec!["lofi hip hop".to_string(), "nujabes".to_string()];
     Rc::new(RefCell::new(model))
 }
 
@@ -671,6 +675,7 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
         queue: load_library(),
         playlists: load_playlists(),
         likes: load_likes(),
+        recent_queries: load_recent(),
         ..Model::default()
     }));
     let (sender, receiver) = mpsc::channel();
@@ -732,6 +737,8 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
                             model.status = format!("{} results", rows.len());
                             model.rows = rows;
                             model.revision += 1;
+                            let query = model.query.clone();
+                            remember_query(&mut model, &query);
                         }
                         Msg::Art(art) => {
                             model.art = Some(art);
@@ -1838,6 +1845,49 @@ fn search_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 .with_child(filter)
                 .with_child(sort),
         )
+        .with_child({
+            let recent_model = Rc::clone(&model);
+            let recent_runtime = runtime.clone();
+            revision_row(Rc::clone(&model), "recent-searches", move |model_ref| {
+                if model_ref.recent_queries.is_empty() {
+                    return Vec::new();
+                }
+                let tokens = Tokens::dark();
+                let mut items: Vec<Box<dyn Widget>> = vec![Box::new(
+                    Text::new("recent-hint", "Recent:")
+                        .with_color(tokens.text_muted)
+                        .with_size(tokens.text_caption),
+                )];
+                items.extend(
+                    model_ref
+                        .recent_queries
+                        .iter()
+                        .enumerate()
+                        .map(|(index, query)| {
+                            let click_model = Rc::clone(&recent_model);
+                            let click_runtime = recent_runtime.clone();
+                            let click_query = query.clone();
+                            Box::new(
+                                Chip::new(format!("recent-{index}"), query.clone())
+                                    .with_tokens(Tokens::dark())
+                                    .on_click(move |_selected| {
+                                        let Some(runtime) = &click_runtime else {
+                                            return;
+                                        };
+                                        click_model.borrow_mut().status =
+                                            format!("searching {click_query} ...");
+                                        spawn_search(
+                                            click_query.clone(),
+                                            runtime.sender.clone(),
+                                            Arc::clone(&runtime.wake),
+                                        );
+                                    }),
+                            ) as Box<dyn Widget>
+                        }),
+                );
+                items
+            })
+        })
         .with_child(playlist_target_row(Rc::clone(&model), "search-targets"))
         .with_child(results)
 }
@@ -3967,6 +4017,54 @@ fn likes_path() -> PathBuf {
     library_path().with_file_name("likes.tsv")
 }
 
+fn recent_path() -> PathBuf {
+    library_path().with_file_name("recent.tsv")
+}
+
+fn encode_recent(queries: &[String]) -> String {
+    queries
+        .iter()
+        .map(|query| format!("{}\n", escape_field(query)))
+        .collect()
+}
+
+fn decode_recent(text: &str) -> Vec<String> {
+    text.lines()
+        .map(unescape_field)
+        .filter(|query| !query.trim().is_empty())
+        .collect()
+}
+
+fn save_recent(queries: &[String]) {
+    if !persistence_allowed() {
+        return;
+    }
+    let path = recent_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, encode_recent(queries));
+}
+
+fn load_recent() -> Vec<String> {
+    std::fs::read_to_string(recent_path())
+        .map(|text| decode_recent(&text))
+        .unwrap_or_default()
+}
+
+/// Records a query at the front of the recent list, deduplicated and capped.
+fn remember_query(model: &mut Model, query: &str) {
+    let query = query.trim();
+    if query.is_empty() {
+        return;
+    }
+    model.recent_queries.retain(|existing| existing != query);
+    model.recent_queries.insert(0, query.to_string());
+    model.recent_queries.truncate(8);
+    save_recent(&model.recent_queries);
+    model.revision += 1;
+}
+
 fn save_likes(rows: &[Row]) {
     let path = likes_path();
     if !persistence_allowed() {
@@ -4872,6 +4970,41 @@ mod tests {
             vec![0, 3]
         );
         assert!(related_tracks(&rows, 99).is_empty());
+    }
+
+    #[test]
+    fn recent_queries_dedupe_cap_and_round_trip() {
+        let model = demo_model();
+        let mut model_ref = model.borrow_mut();
+        model_ref.recent_queries.clear();
+
+        remember_query(&mut model_ref, "  lofi  ");
+        remember_query(&mut model_ref, "jazz");
+        remember_query(&mut model_ref, "lofi");
+        assert_eq!(
+            model_ref.recent_queries,
+            vec!["lofi".to_string(), "jazz".to_string()],
+            "newest first, deduplicated and trimmed"
+        );
+        remember_query(&mut model_ref, "   ");
+        assert_eq!(
+            model_ref.recent_queries.len(),
+            2,
+            "blank queries are ignored"
+        );
+
+        for index in 0..10 {
+            remember_query(&mut model_ref, &format!("query {index}"));
+        }
+        assert_eq!(model_ref.recent_queries.len(), 8);
+        assert_eq!(model_ref.recent_queries[0], "query 9");
+
+        let text = encode_recent(&["a\tb".to_string(), "plain".to_string()]);
+        assert_eq!(
+            decode_recent(&text),
+            vec!["a\tb".to_string(), "plain".to_string()]
+        );
+        assert!(decode_recent("").is_empty());
     }
 
     #[test]
