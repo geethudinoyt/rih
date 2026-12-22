@@ -162,6 +162,10 @@ pub struct LayoutStyle {
     pub padding: Edges,
     pub margin: Edges,
     pub gap: f32,
+    /// Shrink-wrap: when `width`/`height` are unspecified, size to the measured
+    /// content instead of zero. Explicit dimensions and `AlignItems::Stretch` on
+    /// the cross axis still win.
+    pub auto_size: bool,
 }
 
 impl LayoutStyle {
@@ -225,13 +229,23 @@ struct LayoutNode {
     parent: Option<NodeId>,
     children: Vec<NodeId>,
     computed: Rect,
+    /// Intrinsic content size from the bottom-up measure pass.
+    measured: Size,
 }
 
-fn main_axis_size(style: LayoutStyle, is_row: bool) -> f32 {
+fn main_axis_size(style: LayoutStyle, measured: Size, is_row: bool) -> f32 {
     if is_row {
-        style.clamp_width(style.width.unwrap_or(style.min_width))
+        style.clamp_width(style.width.unwrap_or(if style.auto_size {
+            measured.width
+        } else {
+            style.min_width
+        }))
     } else {
-        style.clamp_height(style.height.unwrap_or(style.min_height))
+        style.clamp_height(style.height.unwrap_or(if style.auto_size {
+            measured.height
+        } else {
+            style.min_height
+        }))
     }
 }
 
@@ -332,6 +346,7 @@ fn shrink_main_sizes(
 
 fn allocate_main_sizes(
     styles: &[LayoutStyle],
+    measured: &[Size],
     is_row: bool,
     available: f32,
     total_gap: f32,
@@ -340,8 +355,8 @@ fn allocate_main_sizes(
     let mut base_sum = 0.0;
     let mut active = Vec::with_capacity(styles.len());
 
-    for style in styles {
-        let base = main_axis_size(*style, is_row);
+    for (style, measured) in styles.iter().zip(measured) {
+        let base = main_axis_size(*style, *measured, is_row);
         base_sum = layout_add(base_sum, layout_add(base, main_axis_margin(*style, is_row)));
         sizes.push(base);
         active.push(
@@ -431,6 +446,7 @@ impl LayoutTree {
             parent: None,
             children: Vec::new(),
             computed: Rect::ZERO,
+            measured: Size::ZERO,
         });
         id
     }
@@ -456,6 +472,7 @@ impl LayoutTree {
             parent: None,
             children: Vec::new(),
             computed: Rect::ZERO,
+            measured: Size::ZERO,
         });
         for child in children {
             if let Err(error) = self.try_add_child(id, child) {
@@ -521,6 +538,7 @@ impl LayoutTree {
     /// Fallible version of [`Self::compute`], validating reachable nodes and cycles before layout.
     pub fn try_compute(&mut self, root: NodeId, viewport: Size) -> Result<(), LayoutError> {
         self.validate_graph(root)?;
+        self.measure(root);
         let style = self.nodes[root.0].style;
         let viewport_width = finite_nonnegative(viewport.width);
         let viewport_height = finite_nonnegative(viewport.height);
@@ -529,6 +547,59 @@ impl LayoutTree {
         let root_rect = Rect::new(style.margin.left, style.margin.top, width, height);
         self.layout_node(root, root_rect);
         Ok(())
+    }
+
+    /// Bottom-up intrinsic measurement: each node's content size, used when a style
+    /// sets `auto_size`. Iterative so deep trees never touch the call stack.
+    fn measure(&mut self, root: NodeId) {
+        let mut pending = vec![(root, false)];
+        while let Some((node, expanded)) = pending.pop() {
+            if !expanded {
+                pending.push((node, true));
+                pending.extend(
+                    self.nodes[node.0]
+                        .children
+                        .iter()
+                        .map(|child| (*child, false)),
+                );
+                continue;
+            }
+            let style = self.nodes[node.0].style;
+            let is_row = matches!(style.direction, FlexDirection::Row);
+            let children = self.nodes[node.0].children.clone();
+            let mut main = 0.0_f32;
+            let mut cross = 0.0_f32;
+            for child in &children {
+                let child_style = self.nodes[child.0].style;
+                let size = self.nodes[child.0].measured;
+                let child_w = layout_add(size.width, child_style.margin.horizontal());
+                let child_h = layout_add(size.height, child_style.margin.vertical());
+                if is_row {
+                    main = layout_add(main, child_w);
+                    cross = cross.max(child_h);
+                } else {
+                    main = layout_add(main, child_h);
+                    cross = cross.max(child_w);
+                }
+            }
+            if children.len() > 1 {
+                main = layout_add(main, layout_mul(style.gap, (children.len() - 1) as f32));
+            }
+            let width = layout_add(
+                style.padding.horizontal(),
+                if is_row { main } else { cross },
+            );
+            let height = layout_add(style.padding.vertical(), if is_row { cross } else { main });
+            let width = match style.width {
+                Some(explicit) => style.clamp_width(explicit),
+                None => style.clamp_width(width),
+            };
+            let height = match style.height {
+                Some(explicit) => style.clamp_height(explicit),
+                None => style.clamp_height(height),
+            };
+            self.nodes[node.0].measured = Size::new(width, height);
+        }
     }
 
     fn validate_node_id(&self, node: NodeId) -> Result<(), LayoutError> {
@@ -614,8 +685,17 @@ impl LayoutTree {
                 .iter()
                 .map(|child_id| self.nodes[child_id.0].style)
                 .collect();
-            let (main_sizes, remaining_after_grow) =
-                allocate_main_sizes(&child_styles, is_row, main_available, total_gap);
+            let child_measured: Vec<_> = children
+                .iter()
+                .map(|child_id| self.nodes[child_id.0].measured)
+                .collect();
+            let (main_sizes, remaining_after_grow) = allocate_main_sizes(
+                &child_styles,
+                &child_measured,
+                is_row,
+                main_available,
+                total_gap,
+            );
 
             let (leading_offset, extra_gap) = match style.justify_content {
                 JustifyContent::Start => (0.0, 0.0),
@@ -655,7 +735,11 @@ impl LayoutTree {
                         (None, AlignItems::Stretch) => {
                             cs.clamp_height(layout_sub(cross_available, cross_margin).max(0.0))
                         }
-                        (None, _) => cs.clamp_height(cs.min_height),
+                        (None, _) => cs.clamp_height(if cs.auto_size {
+                            child_measured[index].height
+                        } else {
+                            cs.min_height
+                        }),
                     };
                     let y_offset = match style.align_items {
                         AlignItems::Start | AlignItems::Stretch => cs.margin.top,
@@ -682,7 +766,11 @@ impl LayoutTree {
                         (None, AlignItems::Stretch) => {
                             cs.clamp_width(layout_sub(cross_available, cross_margin).max(0.0))
                         }
-                        (None, _) => cs.clamp_width(cs.min_width),
+                        (None, _) => cs.clamp_width(if cs.auto_size {
+                            child_measured[index].width
+                        } else {
+                            cs.min_width
+                        }),
                     };
                     let x_offset = match style.align_items {
                         AlignItems::Start | AlignItems::Stretch => cs.margin.left,
@@ -1412,5 +1500,141 @@ mod tests {
 
         assert_eq!(tree.layout(a), Rect::new(0.0, 40.0, 50.0, 20.0));
         assert_eq!(tree.layout(b), Rect::new(250.0, 40.0, 50.0, 20.0));
+    }
+}
+
+#[cfg(test)]
+mod auto_size_tests {
+    use super::*;
+
+    #[test]
+    fn auto_size_shrink_wraps_children_on_both_axes() {
+        let mut tree = LayoutTree::new();
+        let first = tree.new_leaf(LayoutStyle {
+            width: Some(40.0),
+            height: Some(10.0),
+            ..Default::default()
+        });
+        let second = tree.new_leaf(LayoutStyle {
+            width: Some(80.0),
+            height: Some(30.0),
+            ..Default::default()
+        });
+        let inner = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Column,
+                gap: 6.0,
+                padding: Edges::all(4.0),
+                auto_size: true,
+                ..Default::default()
+            },
+            vec![first, second],
+        );
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                width: Some(500.0),
+                height: Some(500.0),
+                ..Default::default()
+            },
+            vec![inner],
+        );
+
+        tree.compute(root, Size::new(500.0, 500.0));
+
+        // Widest child 80 + 2*4 padding; height 10 + 30 + 6 gap + 2*4 padding.
+        assert_eq!(tree.layout(inner).size, Size::new(88.0, 54.0));
+        assert_eq!(tree.layout(first), Rect::new(4.0, 4.0, 40.0, 10.0));
+        assert_eq!(tree.layout(second), Rect::new(4.0, 20.0, 80.0, 30.0));
+    }
+
+    #[test]
+    fn auto_size_yields_to_explicit_sizes_and_cross_axis_stretch() {
+        let mut tree = LayoutTree::new();
+        let child = tree.new_leaf(LayoutStyle {
+            width: Some(30.0),
+            height: Some(20.0),
+            ..Default::default()
+        });
+        let inner = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Column,
+                width: Some(200.0),
+                auto_size: true,
+                ..Default::default()
+            },
+            vec![child],
+        );
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                align_items: AlignItems::Stretch,
+                width: Some(500.0),
+                height: Some(300.0),
+                ..Default::default()
+            },
+            vec![inner],
+        );
+
+        tree.compute(root, Size::new(500.0, 300.0));
+
+        // The explicit width beats the measured 30, and stretch fills the height.
+        assert_eq!(tree.layout(inner).size, Size::new(200.0, 300.0));
+    }
+
+    #[test]
+    fn auto_size_is_off_by_default() {
+        let mut tree = LayoutTree::new();
+        let child = tree.new_leaf(LayoutStyle {
+            width: Some(30.0),
+            height: Some(20.0),
+            ..Default::default()
+        });
+        let inner = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Column,
+                ..Default::default()
+            },
+            vec![child],
+        );
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                width: Some(500.0),
+                height: Some(500.0),
+                ..Default::default()
+            },
+            vec![inner],
+        );
+
+        tree.compute(root, Size::new(500.0, 500.0));
+
+        assert_eq!(tree.layout(inner).size, Size::new(0.0, 0.0));
+    }
+
+    #[test]
+    fn auto_size_measurement_is_iterative_for_deep_trees() {
+        let mut tree = LayoutTree::new();
+        let root = tree.new_leaf(LayoutStyle {
+            auto_size: true,
+            padding: Edges::all(1.0),
+            ..Default::default()
+        });
+        let mut parent = root;
+        for _ in 0..12_000 {
+            let child = tree.new_leaf(LayoutStyle {
+                auto_size: true,
+                padding: Edges::all(1.0),
+                ..Default::default()
+            });
+            tree.try_add_child(parent, child).unwrap();
+            parent = child;
+        }
+
+        tree.try_compute(root, Size::new(100.0, 100.0)).unwrap();
+
+        // Every level adds its padding to the chain's width/height.
+        assert_eq!(tree.layout(parent).size, Size::new(2.0, 2.0));
+        assert_eq!(tree.layout(root).size, Size::new(100.0, 100.0));
     }
 }

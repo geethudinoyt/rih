@@ -40,15 +40,15 @@ fn main() {
     }
 }
 
-fn section(id: &str, title: &str, height: f32, tokens: Tokens) -> Card {
+fn section(id: &str, title: &str, tokens: Tokens) -> Card {
     Card::new(id)
         .with_tokens(tokens)
         .with_style(LayoutStyle {
             direction: FlexDirection::Column,
             align_items: AlignItems::Stretch,
-            height: Some(height),
             padding: Edges::all(tokens.space_l),
             gap: tokens.space_m,
+            auto_size: true,
             ..LayoutStyle::default()
         })
         .with_child(
@@ -70,7 +70,7 @@ fn row(id: &str, tokens: Tokens) -> Container {
 fn scene() -> Container {
     let tokens = Tokens::dark();
 
-    let controls = section("controls", "CONTROLS", 190.0, tokens)
+    let controls = section("controls", "CONTROLS", tokens)
         .with_child(
             row("controls-row", tokens)
                 .with_child(Button::new("button", "Button").with_tokens(tokens))
@@ -93,7 +93,7 @@ fn scene() -> Container {
                 .selected(1),
         );
 
-    let content = section("content", "CONTENT", 250.0, tokens)
+    let content = section("content", "CONTENT", tokens)
         .with_child(
             ListItem::new("item-1", "Midnight Drive")
                 .with_tokens(tokens)
@@ -118,7 +118,7 @@ fn scene() -> Container {
                 ),
         );
 
-    let scrolling = section("scrolling", "SCROLLABLE + CANVAS", 230.0, tokens).with_child(
+    let scrolling = section("scrolling", "SCROLLABLE + CANVAS", tokens).with_child(
         Container::new("panes")
             .with_style(LayoutStyle {
                 direction: FlexDirection::Row,

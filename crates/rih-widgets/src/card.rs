@@ -26,6 +26,7 @@ impl Card {
                 direction: FlexDirection::Column,
                 padding: Edges::all(tokens.space_l),
                 gap: tokens.space_s,
+                auto_size: true,
                 ..LayoutStyle::default()
             },
             tokens,
