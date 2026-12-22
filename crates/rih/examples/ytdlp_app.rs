@@ -149,6 +149,9 @@ struct Model {
     volume: f32,
     /// Bumped whenever a screen's content changes structurally.
     revision: u64,
+    /// Bumped per keystroke, so stale debounced searches can detect they lost.
+    /// Shared with the debounce thread, which cannot hold the model itself.
+    search_generation: Arc<std::sync::atomic::AtomicU64>,
     cancel: CancelToken,
     /// Cancels the in-flight next-track prefetch.
     prefetch: CancelToken,
@@ -167,6 +170,7 @@ impl Default for Model {
             art: None,
             volume: 0.8,
             revision: 0,
+            search_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             cancel: CancelToken::default(),
             prefetch: CancelToken::default(),
         }
@@ -183,6 +187,8 @@ struct Playback {
     seek_request_ms: AtomicU64,
     /// Output volume as `f32` bits, in `[0, 1]`.
     volume: std::sync::atomic::AtomicU32,
+    /// Set by the audio thread when the track played to its end.
+    finished: AtomicBool,
 }
 
 impl Playback {
@@ -195,6 +201,7 @@ impl Playback {
             stop: AtomicBool::new(false),
             seek_request_ms: AtomicU64::new(u64::MAX),
             volume: std::sync::atomic::AtomicU32::new(1.0_f32.to_bits()),
+            finished: AtomicBool::new(false),
         })
     }
 
@@ -567,7 +574,8 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
         wake: Arc::clone(&wake),
     };
 
-    let root = build(Rc::clone(&model), Some(runtime));
+    let root = build(Rc::clone(&model), Some(runtime.clone()));
+    let advance_runtime = Some(runtime);
 
     let wake_slot = Arc::clone(&wake);
     let wake_model = Rc::clone(&model);
@@ -608,33 +616,40 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
             let now = Instant::now();
             app.tick(now.saturating_duration_since(last_tick));
             last_tick = now;
-            let mut model = wake_model.borrow_mut();
-            while let Ok(message) = receiver.try_recv() {
-                match message {
-                    Msg::Rows(rows) => {
-                        model.status = format!("{} results", rows.len());
-                        model.rows = rows;
-                        model.revision += 1;
-                    }
-                    Msg::Art(art) => {
-                        model.art = Some(art);
-                        model.revision += 1;
-                    }
-                    Msg::Started => {}
-                    Msg::Failed(error) => {
-                        model.status = format!("failed: {error}");
-                        model.revision += 1;
+            let advance = {
+                let mut model = wake_model.borrow_mut();
+                while let Ok(message) = receiver.try_recv() {
+                    match message {
+                        Msg::Rows(rows) => {
+                            model.status = format!("{} results", rows.len());
+                            model.rows = rows;
+                            model.revision += 1;
+                        }
+                        Msg::Art(art) => {
+                            model.art = Some(art);
+                            model.revision += 1;
+                        }
+                        Msg::Started => {}
+                        Msg::Failed(error) => {
+                            model.status = format!("failed: {error}");
+                            model.revision += 1;
+                        }
                     }
                 }
-            }
-            if let Some(playback) = &model.playback {
-                let paused = playback.paused.load(Ordering::Relaxed);
-                model.status = format!(
-                    "{:.0}s / {:.0}s  {}",
-                    playback.position(),
-                    playback.duration(),
-                    if paused { "paused" } else { "playing" }
-                );
+                let advance = next_after_finish(&model);
+                if let Some(playback) = &model.playback {
+                    let paused = playback.paused.load(Ordering::Relaxed);
+                    model.status = format!(
+                        "{:.0}s / {:.0}s  {}",
+                        playback.position(),
+                        playback.duration(),
+                        if paused { "paused" } else { "playing" }
+                    );
+                }
+                advance
+            };
+            if let Some(index) = advance {
+                start_play(&wake_model, index, &advance_runtime);
             }
         },
     )?;
@@ -728,6 +743,16 @@ fn start_play(model: &Shared, index: usize, runtime: &Option<Runtime>) {
 fn play_now(model: &Shared, row: &Row, runtime: &Option<Runtime>) {
     let index = enqueue(model, row);
     start_play(model, index, runtime);
+}
+
+/// Returns the next queue index when the current track finished on its own.
+fn next_after_finish(model: &Model) -> Option<usize> {
+    let playback = model.playback.as_ref()?;
+    if !playback.finished.swap(false, Ordering::Relaxed) {
+        return None;
+    }
+    let next = model.current? + 1;
+    (next < model.queue.len()).then_some(next)
 }
 
 fn spawn_search(query: String, sender: Sender<Msg>, wake: Arc<Mutex<Option<WakeHandle>>>) {
@@ -1088,13 +1113,37 @@ fn home_screen(model: Shared) -> Container {
 fn search_screen(model: Shared, runtime: Option<Runtime>) -> Container {
     let tokens = Tokens::dark();
     let change_model = Rc::clone(&model);
+    let change_runtime = runtime.clone();
     let query = model.borrow().query.clone();
     let field = TextField::new("query", query)
         .with_tokens(tokens)
         .with_shaper(CosmicTextShaper::new())
         .with_placeholder("search songs")
         .with_accessible_label("Search query")
-        .on_change(move |value| change_model.borrow_mut().query = value.to_string());
+        .on_change(move |value| {
+            let generation = {
+                let mut model = change_model.borrow_mut();
+                model.query = value.to_string();
+                model.search_generation.fetch_add(1, Ordering::Relaxed) + 1
+            };
+            let Some(runtime) = &change_runtime else {
+                return;
+            };
+            let query = value.trim().to_string();
+            if query.is_empty() {
+                return;
+            }
+            // Debounce: a newer keystroke bumps the generation and wins.
+            let counter = Arc::clone(&change_model.borrow().search_generation);
+            let runtime = runtime.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(350));
+                if counter.load(Ordering::Relaxed) != generation {
+                    return;
+                }
+                spawn_search(query, runtime.sender.clone(), Arc::clone(&runtime.wake));
+            });
+        });
 
     let search_model = Rc::clone(&model);
     let search_runtime = runtime.clone();
@@ -1886,6 +1935,7 @@ fn play_file(path: PathBuf, playback: Arc<Playback>, wake: Option<WakeHandle>) {
     // rodio 0.19's symphonia decoder cannot seek in place, so a seek rebuilds the
     // source and skips decoded samples. `base` tracks everything already skipped.
     let mut base = Duration::ZERO;
+    let mut completed = false;
     loop {
         if playback.stop.load(Ordering::Relaxed) {
             sink.stop();
@@ -1922,9 +1972,16 @@ fn play_file(path: PathBuf, playback: Arc<Playback>, wake: Option<WakeHandle>) {
             Ordering::Relaxed,
         );
         if sink.empty() && !paused {
+            completed = true;
             break;
         }
         thread::sleep(Duration::from_millis(100));
+        if let Some(handle) = &wake {
+            let _ = handle.wake();
+        }
+    }
+    if completed {
+        playback.finished.store(true, Ordering::Relaxed);
         if let Some(handle) = &wake {
             let _ = handle.wake();
         }
@@ -2380,6 +2437,30 @@ mod tests {
         assert_ne!(track, background, "progress track");
         // Volume slider on the right of the bar.
         assert_ne!(pixel(&framebuffer, 900, 585), background, "volume slider");
+    }
+
+    #[test]
+    fn finishing_a_track_advances_to_the_next_queue_entry_once() {
+        let model = demo_model();
+        let model_ref = model.borrow();
+        assert_eq!(next_after_finish(&model_ref), None, "nothing finished yet");
+        let playback = model_ref.playback.as_ref().unwrap();
+        playback.finished.store(true, Ordering::Relaxed);
+        assert_eq!(next_after_finish(&model_ref), Some(1));
+        // The flag is consumed: reading again does not advance twice.
+        assert_eq!(next_after_finish(&model_ref), None);
+        drop(model_ref);
+
+        // At the end of the queue there is nothing to advance to.
+        let mut model_ref = model.borrow_mut();
+        model_ref.current = Some(model_ref.queue.len() - 1);
+        model_ref
+            .playback
+            .as_ref()
+            .unwrap()
+            .finished
+            .store(true, Ordering::Relaxed);
+        assert!(next_after_finish(&model_ref).is_none());
     }
 
     #[test]
