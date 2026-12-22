@@ -100,7 +100,7 @@ fn kill_process_tree(pid: u32) {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
     title: String,
     url: String,
@@ -565,6 +565,7 @@ fn seek_test() -> Result<(), Box<dyn std::error::Error>> {
 fn run_window() -> Result<(), Box<dyn std::error::Error>> {
     let model: Shared = Rc::new(RefCell::new(Model {
         status: "loading lofi hip hop ...".into(),
+        queue: load_library(),
         ..Model::default()
     }));
     let (sender, receiver) = mpsc::channel();
@@ -663,14 +664,16 @@ struct Runtime {
     wake: Arc<Mutex<Option<WakeHandle>>>,
 }
 
-/// Adds `row` to the queue (deduplicated by URL) and returns its index.
+/// Adds `row` to the queue (deduplicated by URL), persists the library and returns its index.
 fn enqueue(model: &Shared, row: &Row) -> usize {
     let mut model = model.borrow_mut();
     if let Some(index) = model.queue.iter().position(|queued| queued.url == row.url) {
         return index;
     }
     model.queue.push(row.clone());
-    model.queue.len() - 1
+    let index = model.queue.len() - 1;
+    save_library(&model.queue);
+    index
 }
 
 /// Starts playback of the queue entry at `index`, downloading it in the background.
@@ -1196,18 +1199,18 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
     let item_runtime = runtime.clone();
     let list = revision_list(Rc::clone(&model), "library-list", move |model_ref| {
         model_ref
-            .rows
+            .queue
             .iter()
             .enumerate()
             .map(|(index, row)| {
                 let click_model = Rc::clone(&item_model);
                 let click_runtime = item_runtime.clone();
-                let play_row = row.clone();
                 Box::new(
                     ListItem::new(format!("library-{index}"), row.title.clone())
-                        .with_subtitle("Play now")
+                        .with_subtitle("Saved track")
+                        .with_trailing(format!("{}", index + 1))
                         .with_tokens(Tokens::dark())
-                        .on_click(move || play_now(&click_model, &play_row, &click_runtime)),
+                        .on_click(move || start_play(&click_model, index, &click_runtime)),
                 ) as Box<dyn Widget>
             })
             .collect()
@@ -2264,6 +2267,77 @@ fn thumbnail_image(url: &str, size: u32) -> Result<Arc<Image>, String> {
         .ok_or_else(|| "thumbnail decode produced unexpected bytes".to_string())
 }
 
+/// Persistent library file: one escaped `url<TAB>title` line per track.
+fn library_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("rih-music").join("library.tsv")
+}
+
+fn escape_field(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('\t', "\\t")
+        .replace('\n', "\\n")
+}
+
+fn unescape_field(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(character) = chars.next() {
+        if character != '\\' {
+            out.push(character);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('\\') => out.push('\\'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+fn encode_library(rows: &[Row]) -> String {
+    rows.iter()
+        .map(|row| format!("{}\t{}\n", escape_field(&row.url), escape_field(&row.title)))
+        .collect()
+}
+
+fn decode_library(text: &str) -> Vec<Row> {
+    text.lines()
+        .filter_map(|line| {
+            let (url, title) = line.split_once('\t')?;
+            let url = unescape_field(url);
+            if url.is_empty() {
+                return None;
+            }
+            Some(Row {
+                url,
+                title: unescape_field(title),
+            })
+        })
+        .collect()
+}
+
+fn save_library(rows: &[Row]) {
+    let path = library_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, encode_library(rows));
+}
+
+fn load_library() -> Vec<Row> {
+    std::fs::read_to_string(library_path())
+        .map(|text| decode_library(&text))
+        .unwrap_or_default()
+}
+
 fn yt_dlp_path() -> Result<String, String> {
     let candidates = [
         "yt-dlp".to_string(),
@@ -2461,6 +2535,30 @@ mod tests {
             .finished
             .store(true, Ordering::Relaxed);
         assert!(next_after_finish(&model_ref).is_none());
+    }
+
+    #[test]
+    fn library_round_trips_tricky_titles() {
+        let rows = vec![
+            Row {
+                title: "Plain".to_string(),
+                url: "https://a".to_string(),
+            },
+            Row {
+                title: "Tab\there\nand newline \\ backslash".to_string(),
+                url: "https://b?x=1".to_string(),
+            },
+            Row {
+                title: "नमस्ते 🎧".to_string(),
+                url: "https://c".to_string(),
+            },
+        ];
+        let text = encode_library(&rows);
+        assert_eq!(text.lines().count(), 3);
+        assert_eq!(decode_library(&text), rows);
+        assert!(decode_library("").is_empty());
+        // Malformed lines are skipped rather than panicking.
+        assert!(decode_library("no-tab-here\n\tonly-title").is_empty());
     }
 
     #[test]
