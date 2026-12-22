@@ -214,6 +214,10 @@ impl Widget for Slider {
         }
     }
 
+    fn cursor(&self) -> rih_core::Cursor {
+        rih_core::Cursor::ResizeHorizontal
+    }
+
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
         let mut node = SemanticNode::new(&self.id, SemanticRole::Container, bounds);
         node.label = Some(self.id.clone());

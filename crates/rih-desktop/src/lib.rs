@@ -400,6 +400,7 @@ struct DesktopRunner {
     ime_allowed: bool,
     window_focused: bool,
     cursor_position: Option<PhysicalPosition<f64>>,
+    cursor: rih_core::Cursor,
     wake_state: Option<Arc<WakeState>>,
     start_wake_handle: Option<WakeHandle>,
     on_start: Option<StartCallback>,
@@ -440,6 +441,7 @@ impl DesktopRunner {
             ime_allowed: false,
             window_focused: false,
             cursor_position: None,
+            cursor: rih_core::Cursor::Default,
             wake_state: None,
             start_wake_handle: None,
             on_start: None,
@@ -511,6 +513,18 @@ impl DesktopRunner {
             if let Some(period) = self.tick_period {
                 self.next_tick = Instant::now().checked_add(period);
             }
+        }
+    }
+
+    /// Applies the hovered widget's cursor intent to the window when it changes.
+    fn apply_cursor(&mut self, window: &Window) {
+        let Some(position) = self.cursor_logical_position() else {
+            return;
+        };
+        let wanted = self.app.cursor_at(position);
+        if wanted != self.cursor {
+            self.cursor = wanted;
+            window.set_cursor(cursor_icon(wanted));
         }
     }
 
@@ -894,9 +908,11 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
                     button: None,
                     modifiers: self.modifiers(),
                 }));
+                self.apply_cursor(&window);
             }
             WindowEvent::CursorLeft { .. } => {
                 self.cursor_position = None;
+                self.cursor = rih_core::Cursor::Default;
                 self.handle_input(Event::PointerLeave {
                     id: 0,
                     kind: PointerKind::Mouse,
@@ -1018,6 +1034,16 @@ fn map_mouse_button(button: MouseButton) -> Option<PointerButton> {
         MouseButton::Right => Some(PointerButton::Secondary),
         MouseButton::Middle => Some(PointerButton::Middle),
         MouseButton::Back | MouseButton::Forward | MouseButton::Other(_) => None,
+    }
+}
+
+fn cursor_icon(cursor: rih_core::Cursor) -> winit::window::CursorIcon {
+    match cursor {
+        rih_core::Cursor::Default => winit::window::CursorIcon::Default,
+        rih_core::Cursor::Pointer => winit::window::CursorIcon::Pointer,
+        rih_core::Cursor::Text => winit::window::CursorIcon::Text,
+        rih_core::Cursor::ResizeHorizontal => winit::window::CursorIcon::EwResize,
+        rih_core::Cursor::Grab => winit::window::CursorIcon::Grab,
     }
 }
 
@@ -1568,6 +1594,29 @@ mod tests {
         assert!(matches!(result, Err(DesktopError(_))));
     }
 
+    #[test]
+    fn cursor_intents_map_to_platform_icons() {
+        assert_eq!(
+            cursor_icon(rih_core::Cursor::Default),
+            winit::window::CursorIcon::Default
+        );
+        assert_eq!(
+            cursor_icon(rih_core::Cursor::Pointer),
+            winit::window::CursorIcon::Pointer
+        );
+        assert_eq!(
+            cursor_icon(rih_core::Cursor::Text),
+            winit::window::CursorIcon::Text
+        );
+        assert_eq!(
+            cursor_icon(rih_core::Cursor::ResizeHorizontal),
+            winit::window::CursorIcon::EwResize
+        );
+        assert_eq!(
+            cursor_icon(rih_core::Cursor::Grab),
+            winit::window::CursorIcon::Grab
+        );
+    }
     #[test]
     fn maps_mouse_buttons_to_core_buttons() {
         assert_eq!(

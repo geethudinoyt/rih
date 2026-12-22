@@ -163,6 +163,10 @@ impl Widget for Switch {
         }
     }
 
+    fn cursor(&self) -> rih_core::Cursor {
+        rih_core::Cursor::Pointer
+    }
+
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
         let mut node = SemanticNode::new(&self.id, SemanticRole::Container, bounds);
         node.label = Some(self.id.clone());

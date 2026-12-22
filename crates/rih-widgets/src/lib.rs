@@ -158,6 +158,11 @@ pub trait Widget {
     fn reveal(&mut self, _target: Rect) -> bool {
         false
     }
+
+    /// The pointer shape this widget wants while hovered.
+    fn cursor(&self) -> rih_core::Cursor {
+        rih_core::Cursor::Default
+    }
 }
 
 /// Output of a single UI frame: visual `DisplayList` + AI-native `SemanticNode` tree.
@@ -402,6 +407,28 @@ impl UiApp {
             Point::ZERO,
             None,
         )
+    }
+
+    /// The cursor wanted by the topmost widget under `position`, for platform backends.
+    ///
+    /// Widgets deeper in the tree win over their ancestors, matching paint order, and
+    /// content scrolled or clipped out of view is ignored.
+    pub fn cursor_at(&self, position: rih_core::Point) -> rih_core::Cursor {
+        if self.root_node.is_none() {
+            return rih_core::Cursor::Default;
+        }
+        let mut cursor = 0;
+        cursor_recursive(
+            self.root.as_ref(),
+            &self.layout_tree,
+            &self.node_map,
+            &self.node_subtree_sizes,
+            &mut cursor,
+            Point::ZERO,
+            None,
+            position,
+        )
+        .unwrap_or(rih_core::Cursor::Default)
     }
 
     /// Sets a widget value exposed by an editable control. IDs should be unique in a tree.
@@ -802,6 +829,57 @@ fn dispatch_recursive(
         return true;
     }
     widget.on_event(event, bounds)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cursor_recursive(
+    widget: &dyn Widget,
+    tree: &LayoutTree,
+    node_map: &[NodeId],
+    subtree_sizes: &[usize],
+    cursor: &mut usize,
+    offset: Point,
+    clip: Option<Rect>,
+    position: Point,
+) -> Option<rih_core::Cursor> {
+    let node_index = *cursor;
+    *cursor += 1;
+    let bounds = translate_rect(tree.layout(node_map[node_index]), offset);
+    let child_offset = add_offset(offset, widget.child_offset());
+    let child_clip = intersect_clip(clip, widget.child_clip(bounds).map(|(rect, _)| rect));
+    if child_clip.is_some_and(|clip| !clip.contains(position)) {
+        return None;
+    }
+
+    let mut next = node_index + 1;
+    let child_starts = widget
+        .children()
+        .iter()
+        .map(|_| {
+            let start = next;
+            next += subtree_sizes[start];
+            start
+        })
+        .collect::<Vec<_>>();
+    // Children paint on top of their parent, so search them last-first.
+    for (index, start) in child_starts.iter().enumerate().rev() {
+        let mut child_cursor = *start;
+        if let Some(found) = cursor_recursive(
+            widget.children()[index].as_ref(),
+            tree,
+            node_map,
+            subtree_sizes,
+            &mut child_cursor,
+            child_offset,
+            child_clip,
+            position,
+        ) {
+            return Some(found);
+        }
+    }
+
+    let own = widget.cursor();
+    (own != rih_core::Cursor::Default && bounds.contains(position)).then_some(own)
 }
 
 fn pointer_position(event: &Event) -> Option<Point> {
@@ -1542,6 +1620,30 @@ mod tests {
                 .origin
                 .y,
             -450.0
+        );
+    }
+
+    #[test]
+    fn cursor_at_follows_the_topmost_widget() {
+        let root = Container::new("root")
+            .with_child(TextField::new("field", "text"))
+            .with_child(Button::new("button", "Go"));
+        let mut app = UiApp::new(root);
+        app.render_frame(Size::new(300.0, 80.0));
+
+        assert_eq!(
+            app.cursor_at(Point::new(10.0, 10.0)),
+            rih_core::Cursor::Text,
+            "text field"
+        );
+        assert_eq!(
+            app.cursor_at(Point::new(260.0, 10.0)),
+            rih_core::Cursor::Pointer,
+            "button (row layout: 240 px field, then the button)"
+        );
+        assert_eq!(
+            app.cursor_at(Point::new(380.0, 70.0)),
+            rih_core::Cursor::Default
         );
     }
 

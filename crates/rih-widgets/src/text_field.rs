@@ -992,6 +992,10 @@ impl Widget for TextField {
         self.handle_text_input(text, self.configured_visible_chars())
     }
 
+    fn cursor(&self) -> rih_core::Cursor {
+        rih_core::Cursor::Text
+    }
+
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
         let mut node = SemanticNode::new(&self.id, SemanticRole::TextInput, bounds);
         node.value = Some(self.value.clone());

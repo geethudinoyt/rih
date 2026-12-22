@@ -266,6 +266,10 @@ impl Widget for Button {
         hover_moving || press_moving
     }
 
+    fn cursor(&self) -> rih_core::Cursor {
+        rih_core::Cursor::Pointer
+    }
+
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
         let mut node = SemanticNode::new(&self.id, SemanticRole::Button, bounds);
         node.label = Some(self.label.clone());
