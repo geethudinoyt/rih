@@ -18,19 +18,21 @@
 
 ## Verified on Windows (not just claimed)
 
-- Full gate green: fmt, clippy `-D warnings`, 208 workspace tests, wasm check,
+- Full gate green: fmt, clippy `-D warnings`, 252 workspace tests, wasm check,
   desktop smoke (`native_runtime_smoke` exits 0).
 - `cargo check -p rih-web --target wasm32-unknown-unknown --example web_demo` passes.
-- `ytdlp_app --headless` renders 7 real search results into `docs/ytdlp-app.png`.
+- 23 wasm browser tests pass in headless Chrome (ChromeDriver 159, wasm-bindgen-cli 0.2.130).
+- `ytdlp_app --headless` renders real search results into `docs/ytdlp-app.png`.
+- Renderer baseline gate passes on this machine: 5.553 ms/frame vs 8.992 baseline
+  (`docs/PERFORMANCE_BASELINE.md`).
 
 ## Known red / stale
 
 - GitHub Actions has failed on every push since at least 2026-12-13: all jobs
   fail in 3-8 s with zero steps run and no runner assigned (account-level
   quota/billing/runner issue, not code - run `51063717615`). Local gate is green.
-- Browser smoke tests need ChromeDriver and wasm-bindgen-cli; not run here.
-- Seek is implemented and the decoder seek path exists, but it was not heard
-  on real audio.
+- Seek is implemented and its skip mechanism is verified, but it was not heard
+  on real audio, and playing CPU is unmeasured.
 
 ## Next four turns (order matters)
 
