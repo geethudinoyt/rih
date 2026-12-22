@@ -166,6 +166,10 @@ pub struct LayoutStyle {
     /// content instead of zero. Explicit dimensions and `AlignItems::Stretch` on
     /// the cross axis still win.
     pub auto_size: bool,
+    /// Fraction of the parent's content-box width (`0.5` = 50%). Wins over `width`.
+    pub width_percent: Option<f32>,
+    /// Fraction of the parent's content-box height (`0.5` = 50%). Wins over `height`.
+    pub height_percent: Option<f32>,
     /// Takes the child out of the flow: it is placed at the parent's content
     /// origin plus its margins, fills the content box minus margins when no size
     /// is given, and does not affect justification, gaps or the parent's measured size.
@@ -200,6 +204,14 @@ impl LayoutStyle {
             .height
             .filter(|value| value.is_finite())
             .map(finite_nonnegative);
+        self.width_percent = self
+            .width_percent
+            .filter(|value| value.is_finite())
+            .map(|value| value.max(0.0));
+        self.height_percent = self
+            .height_percent
+            .filter(|value| value.is_finite())
+            .map(|value| value.max(0.0));
         self.min_width = finite_nonnegative(self.min_width);
         self.min_height = finite_nonnegative(self.min_height);
         self.max_width = self
@@ -255,14 +267,20 @@ struct LayoutNode {
     measured: Size,
 }
 
-fn main_axis_size(style: LayoutStyle, measured: Size, is_row: bool) -> f32 {
+fn main_axis_size(style: LayoutStyle, measured: Size, is_row: bool, available: f32) -> f32 {
     if is_row {
+        if let Some(percent) = style.width_percent {
+            return style.clamp_width(layout_mul(available, percent));
+        }
         style.clamp_width(style.width.unwrap_or(if style.auto_size {
             measured.width
         } else {
             style.min_width
         }))
     } else {
+        if let Some(percent) = style.height_percent {
+            return style.clamp_height(layout_mul(available, percent));
+        }
         style.clamp_height(style.height.unwrap_or(if style.auto_size {
             measured.height
         } else {
@@ -378,7 +396,7 @@ fn allocate_main_sizes(
     let mut active = Vec::with_capacity(styles.len());
 
     for (style, measured) in styles.iter().zip(measured) {
-        let base = main_axis_size(*style, *measured, is_row);
+        let base = main_axis_size(*style, *measured, is_row, available);
         base_sum = layout_add(base_sum, layout_add(base, main_axis_margin(*style, is_row)));
         sizes.push(base);
         active.push(
@@ -564,8 +582,14 @@ impl LayoutTree {
         let style = self.nodes[root.0].style;
         let viewport_width = finite_nonnegative(viewport.width);
         let viewport_height = finite_nonnegative(viewport.height);
-        let width = style.clamp_width(style.width.unwrap_or(viewport_width));
-        let height = style.clamp_height(style.height.unwrap_or(viewport_height));
+        let width = match style.width_percent {
+            Some(percent) => style.clamp_width(layout_mul(viewport_width, percent)),
+            None => style.clamp_width(style.width.unwrap_or(viewport_width)),
+        };
+        let height = match style.height_percent {
+            Some(percent) => style.clamp_height(layout_mul(viewport_height, percent)),
+            None => style.clamp_height(style.height.unwrap_or(viewport_height)),
+        };
         let root_rect = Rect::new(style.margin.left, style.margin.top, width, height);
         self.layout_node(root, root_rect);
         Ok(())
@@ -599,8 +623,16 @@ impl LayoutTree {
                 }
                 flow_count += 1;
                 let size = self.nodes[child.0].measured;
-                let child_w = layout_add(size.width, child_style.margin.horizontal());
-                let child_h = layout_add(size.height, child_style.margin.vertical());
+                let child_w = if child_style.width_percent.is_some() {
+                    0.0
+                } else {
+                    layout_add(size.width, child_style.margin.horizontal())
+                };
+                let child_h = if child_style.height_percent.is_some() {
+                    0.0
+                } else {
+                    layout_add(size.height, child_style.margin.vertical())
+                };
                 if is_row {
                     main = layout_add(main, child_w);
                     cross = cross.max(child_h);
@@ -830,12 +862,15 @@ impl LayoutTree {
                     let (child_w, child_h, child_x, child_y) = if is_row {
                         let w = main_sizes[line_index];
                         let cross_margin = cs.margin.vertical();
-                        let h = match (cs.height, align) {
-                            (Some(explicit), _) => cs.clamp_height(explicit),
-                            (None, AlignItems::Stretch) => {
+                        let h = match (cs.height_percent, cs.height, align) {
+                            (Some(percent), _, _) => {
+                                cs.clamp_height(layout_mul(line_cross, percent))
+                            }
+                            (None, Some(explicit), _) => cs.clamp_height(explicit),
+                            (None, None, AlignItems::Stretch) => {
                                 cs.clamp_height(layout_sub(line_cross, cross_margin).max(0.0))
                             }
-                            (None, _) => cs.clamp_height(if cs.auto_size {
+                            (None, None, _) => cs.clamp_height(if cs.auto_size {
                                 line_measured[line_index].height
                             } else {
                                 cs.min_height
@@ -862,12 +897,15 @@ impl LayoutTree {
                     } else {
                         let h = main_sizes[line_index];
                         let cross_margin = cs.margin.horizontal();
-                        let w = match (cs.width, align) {
-                            (Some(explicit), _) => cs.clamp_width(explicit),
-                            (None, AlignItems::Stretch) => {
+                        let w = match (cs.width_percent, cs.width, align) {
+                            (Some(percent), _, _) => {
+                                cs.clamp_width(layout_mul(line_cross, percent))
+                            }
+                            (None, Some(explicit), _) => cs.clamp_width(explicit),
+                            (None, None, AlignItems::Stretch) => {
                                 cs.clamp_width(layout_sub(line_cross, cross_margin).max(0.0))
                             }
-                            (None, _) => cs.clamp_width(if cs.auto_size {
+                            (None, None, _) => cs.clamp_width(if cs.auto_size {
                                 line_measured[line_index].width
                             } else {
                                 cs.min_width
@@ -907,15 +945,21 @@ impl LayoutTree {
                     continue;
                 }
                 let measured = self.nodes[child_id.0].measured;
-                let w = match cs.width {
-                    Some(explicit) => cs.clamp_width(explicit),
-                    None if cs.auto_size => cs.clamp_width(measured.width),
-                    None => cs.clamp_width(layout_sub(inner_w, cs.margin.horizontal()).max(0.0)),
+                let w = match (cs.width_percent, cs.width) {
+                    (Some(percent), _) => cs.clamp_width(layout_mul(inner_w, percent)),
+                    (None, Some(explicit)) => cs.clamp_width(explicit),
+                    (None, None) if cs.auto_size => cs.clamp_width(measured.width),
+                    (None, None) => {
+                        cs.clamp_width(layout_sub(inner_w, cs.margin.horizontal()).max(0.0))
+                    }
                 };
-                let h = match cs.height {
-                    Some(explicit) => cs.clamp_height(explicit),
-                    None if cs.auto_size => cs.clamp_height(measured.height),
-                    None => cs.clamp_height(layout_sub(inner_h, cs.margin.vertical()).max(0.0)),
+                let h = match (cs.height_percent, cs.height) {
+                    (Some(percent), _) => cs.clamp_height(layout_mul(inner_h, percent)),
+                    (None, Some(explicit)) => cs.clamp_height(explicit),
+                    (None, None) if cs.auto_size => cs.clamp_height(measured.height),
+                    (None, None) => {
+                        cs.clamp_height(layout_sub(inner_h, cs.margin.vertical()).max(0.0))
+                    }
                 };
                 let _ = child_index;
                 pending_children.push((
@@ -976,7 +1020,7 @@ fn wrap_lines(
     let mut used = 0.0_f32;
     for (index, style) in styles.iter().enumerate() {
         let base = layout_add(
-            main_axis_size(*style, measured[index], is_row),
+            main_axis_size(*style, measured[index], is_row, available),
             main_axis_margin(*style, is_row),
         );
         let candidate = if current.is_empty() {
@@ -2195,5 +2239,146 @@ mod alignment_tests {
         assert_eq!(tree.layout(a).size.height, 50.0);
         assert_eq!(tree.layout(b).origin.y, 50.0);
         assert_eq!(tree.layout(b).size.height, 50.0);
+    }
+}
+
+#[cfg(test)]
+mod percentage_tests {
+    use super::*;
+
+    #[test]
+    fn main_and_cross_percentages_resolve_against_the_content_box() {
+        let mut tree = LayoutTree::new();
+        let half = tree.new_leaf(LayoutStyle {
+            width_percent: Some(0.5),
+            height: Some(20.0),
+            ..Default::default()
+        });
+        let quarter = tree.new_leaf(LayoutStyle {
+            height_percent: Some(0.25),
+            width: Some(10.0),
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                padding: Edges::all(10.0),
+                width: Some(220.0),
+                height: Some(120.0),
+                ..Default::default()
+            },
+            vec![half, quarter],
+        );
+
+        tree.compute(root, Size::new(220.0, 120.0));
+
+        // The content box is 200x100: 50% of 200 and 25% of 100.
+        assert_eq!(tree.layout(half).size.width, 100.0);
+        assert_eq!(tree.layout(quarter).size.height, 25.0);
+    }
+
+    #[test]
+    fn column_main_axis_percentages_resolve_by_height() {
+        let mut tree = LayoutTree::new();
+        let tall = tree.new_leaf(LayoutStyle {
+            height_percent: Some(0.75),
+            width: Some(10.0),
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Column,
+                width: Some(100.0),
+                height: Some(80.0),
+                ..Default::default()
+            },
+            vec![tall],
+        );
+
+        tree.compute(root, Size::new(100.0, 80.0));
+
+        assert_eq!(tree.layout(tall).size.height, 60.0);
+    }
+
+    #[test]
+    fn percent_wins_over_explicit_and_absolute_children_use_the_content_box() {
+        let mut tree = LayoutTree::new();
+        let absolute = tree.new_leaf(LayoutStyle {
+            absolute: true,
+            width_percent: Some(0.5),
+            height_percent: Some(0.5),
+            ..Default::default()
+        });
+        let sized = tree.new_leaf(LayoutStyle {
+            width: Some(10.0),
+            width_percent: Some(0.25),
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                padding: Edges::all(5.0),
+                width: Some(210.0),
+                height: Some(110.0),
+                ..Default::default()
+            },
+            vec![absolute, sized],
+        );
+
+        tree.compute(root, Size::new(210.0, 110.0));
+
+        assert_eq!(tree.layout(absolute), Rect::new(5.0, 5.0, 100.0, 50.0));
+        // 25% of the 200 px content width, not the explicit 10.
+        assert_eq!(tree.layout(sized).size.width, 50.0);
+    }
+
+    #[test]
+    fn percent_children_do_not_inflate_auto_measured_parents() {
+        let mut tree = LayoutTree::new();
+        let wide = tree.new_leaf(LayoutStyle {
+            width_percent: Some(0.9),
+            height: Some(10.0),
+            ..Default::default()
+        });
+        let fixed = tree.new_leaf(LayoutStyle {
+            width: Some(40.0),
+            height: Some(10.0),
+            ..Default::default()
+        });
+        let inner = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Column,
+                auto_size: true,
+                ..Default::default()
+            },
+            vec![wide, fixed],
+        );
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                width: Some(500.0),
+                height: Some(500.0),
+                ..Default::default()
+            },
+            vec![inner],
+        );
+
+        tree.compute(root, Size::new(500.0, 500.0));
+
+        assert_eq!(tree.layout(inner).size, Size::new(40.0, 20.0));
+    }
+
+    #[test]
+    fn root_percentages_resolve_against_the_viewport() {
+        let mut tree = LayoutTree::new();
+        let root = tree.new_leaf(LayoutStyle {
+            width_percent: Some(0.5),
+            height_percent: Some(0.25),
+            ..Default::default()
+        });
+
+        tree.compute(root, Size::new(400.0, 200.0));
+
+        assert_eq!(tree.layout(root).size, Size::new(200.0, 50.0));
     }
 }
