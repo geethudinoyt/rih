@@ -2630,6 +2630,7 @@ dependencies = [
  "pollster",
  "rih-core",
  "rih-render",
+ "rih-text",
  "wgpu",
 ]
 

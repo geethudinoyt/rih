@@ -4,6 +4,8 @@
 //!
 //! - `FillRect` with solid or two-stop gradient brushes, per-corner radii and no
 //!   border/shadow/backdrop,
+//! - positioned glyph masks from `DrawTextLayout`, packed into a per-frame glyph
+//!   atlas (the bitmap `DrawText` fallback is skipped),
 //! - rect clips (`PushClip`/`PopClip`), scissored (the clip corner radius is not
 //!   yet applied),
 //! - layers with axis-aligned (scale/translate) transforms; translucent layers are
@@ -45,16 +47,25 @@ enum QuadBrush {
     },
 }
 
-/// Flattened drawing plan: quads and translucent layer groups in paint order.
+/// Flattened drawing plan: quads, text and translucent layer groups in paint order.
 #[derive(Debug, Clone, PartialEq)]
 enum Plan {
     Quad(Quad),
+    Text(Vec<GlyphQuad>),
     Layer {
         opacity: f32,
         /// Conservative device-space bounds; `None` when the layer painted nothing.
         bounds: Option<Rect>,
         children: Vec<Plan>,
     },
+}
+
+/// One positioned glyph coverage mask, ready for the atlas.
+#[derive(Debug, Clone, PartialEq)]
+struct GlyphQuad {
+    rect: Rect,
+    color: Color,
+    raster: rih_text::GlyphRaster,
 }
 
 /// A reusable GPU device and queue.
@@ -95,7 +106,9 @@ impl GpuContext {
         let plan = flatten(list);
         let mut quads = Vec::new();
         collect_quads(&plan, &mut quads);
-        if quads.is_empty() {
+        let mut glyphs = Vec::new();
+        collect_glyphs(&plan, &mut glyphs);
+        if quads.is_empty() && glyphs.is_empty() {
             return Some(
                 background
                     .to_rgba8()
@@ -106,13 +119,15 @@ impl GpuContext {
                     .collect(),
             );
         }
-        self.render_plan(&plan, &quads, width, height, background)
+        self.render_plan(&plan, &quads, &glyphs, width, height, background)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_plan(
         &self,
         plan: &[Plan],
         quads: &[&Quad],
+        glyphs: &[&GlyphQuad],
         width: u32,
         height: u32,
         background: Color,
@@ -137,12 +152,12 @@ impl GpuContext {
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let resources = self.create_resources(quads);
+        let resources = self.create_resources(quads, glyphs);
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("rih-gpu encoder"),
         });
-        let mut quad_cursor = 0_u32;
+        let mut cursors = Cursors { quad: 0, text: 0 };
         let clear = background.to_rgba8();
         self.render_plans(
             &mut encoder,
@@ -156,7 +171,7 @@ impl GpuContext {
                 a: f64::from(clear[3]) / 255.0,
             }),
             plan,
-            &mut quad_cursor,
+            &mut cursors,
             &resources,
         );
 
@@ -223,7 +238,7 @@ impl GpuContext {
         origin: Point,
         clear: Option<wgpu::Color>,
         plan: &[Plan],
-        quad_cursor: &mut u32,
+        cursors: &mut Cursors,
         resources: &FrameResources,
     ) {
         let mut index = 0;
@@ -246,15 +261,32 @@ impl GpuContext {
                                 Some((x, y, w, h)) => pass.set_scissor_rect(x, y, w, h),
                                 None => {
                                     index += 1;
-                                    *quad_cursor += 1;
+                                    cursors.quad += 1;
                                     continue;
                                 }
                             }
                         }
-                        pass.draw(0..6, *quad_cursor..*quad_cursor + 1);
-                        *quad_cursor += 1;
+                        pass.draw(0..6, cursors.quad..cursors.quad + 1);
+                        cursors.quad += 1;
                         index += 1;
                     }
+                }
+                Plan::Text(group) => {
+                    index += 1;
+                    let screen = self.screen_buffer(target_size, origin);
+                    let bind = composite_bind_group(
+                        &self.device,
+                        &resources.composite_bind_layout,
+                        &screen,
+                        &resources.atlas_view,
+                        &resources.sampler,
+                    );
+                    let mut pass = begin_pass(encoder, target, clear.take());
+                    pass.set_pipeline(&resources.text_pipeline);
+                    pass.set_bind_group(0, &bind, &[]);
+                    pass.set_vertex_buffer(0, resources.text_instances.slice(..));
+                    pass.draw(0..6, cursors.text..cursors.text + group.len() as u32);
+                    cursors.text += group.len() as u32;
                 }
                 Plan::Layer {
                     opacity,
@@ -302,7 +334,7 @@ impl GpuContext {
                         snapped.origin,
                         Some(wgpu::Color::TRANSPARENT),
                         children,
-                        quad_cursor,
+                        cursors,
                         resources,
                     );
 
@@ -342,8 +374,8 @@ impl GpuContext {
         }
     }
 
-    /// Builds the pipelines, layouts and the instance buffer for one frame.
-    fn create_resources(&self, quads: &[&Quad]) -> FrameResources {
+    /// Builds the pipelines, layouts, glyph atlas and instance buffers for one frame.
+    fn create_resources(&self, quads: &[&Quad], glyphs: &[&GlyphQuad]) -> FrameResources {
         let device = &self.device;
 
         let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -545,12 +577,153 @@ impl GpuContext {
             ..wgpu::SamplerDescriptor::default()
         });
 
+        // Glyph atlas: one shelf-packed R8 texture per frame (caching is future work).
+        const ATLAS_SIZE: u32 = 2048;
+        let text_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rih-gpu text shader"),
+            source: wgpu::ShaderSource::Wgsl(TEXT_SHADER.into()),
+        });
+        let atlas = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rih-gpu glyph atlas"),
+            size: wgpu::Extent3d {
+                width: ATLAS_SIZE,
+                height: ATLAS_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let atlas_view = atlas.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut pen_x = 0_u32;
+        let mut pen_y = 0_u32;
+        let mut shelf = 0_u32;
+        let mut text_data: Vec<f32> = Vec::with_capacity(glyphs.len() * 12);
+        for glyph in glyphs {
+            let width = glyph.raster.width;
+            let height = glyph.raster.height;
+            let has_pixels = width > 0
+                && height > 0
+                && glyph.raster.coverage.len() >= (width as usize) * (height as usize);
+            let mut uv = [0.0_f32; 4];
+            let mut color = glyph.color;
+            if has_pixels {
+                if pen_x + width > ATLAS_SIZE {
+                    pen_x = 0;
+                    pen_y += shelf + 1;
+                    shelf = 0;
+                }
+                if pen_y + height <= ATLAS_SIZE {
+                    self.queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &atlas,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d {
+                                x: pen_x,
+                                y: pen_y,
+                                z: 0,
+                            },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        &glyph.raster.coverage,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(width),
+                            rows_per_image: Some(height),
+                        },
+                        wgpu::Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    uv = [
+                        pen_x as f32 / ATLAS_SIZE as f32,
+                        pen_y as f32 / ATLAS_SIZE as f32,
+                        (pen_x + width) as f32 / ATLAS_SIZE as f32,
+                        (pen_y + height) as f32 / ATLAS_SIZE as f32,
+                    ];
+                    pen_x += width + 1;
+                    shelf = shelf.max(height);
+                } else {
+                    // Atlas full: keep the instance so cursors stay aligned, but draw nothing.
+                    color.a = 0.0;
+                }
+            } else {
+                color.a = 0.0;
+            }
+            text_data.extend_from_slice(&[
+                glyph.rect.min_x(),
+                glyph.rect.min_y(),
+                glyph.rect.max_x(),
+                glyph.rect.max_y(),
+                uv[0],
+                uv[1],
+                uv[2],
+                uv[3],
+                color.r,
+                color.g,
+                color.b,
+                color.a,
+            ]);
+        }
+        let text_instances = wgpu::util::DeviceExt::create_buffer_init(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("rih-gpu text instances"),
+                contents: if text_data.is_empty() {
+                    &[0_u8; 4]
+                } else {
+                    cast_f32_slice(&text_data)
+                },
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        );
+        let text_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rih-gpu text pipeline"),
+            layout: Some(&composite_layout),
+            vertex: wgpu::VertexState {
+                module: &text_shader,
+                entry_point: Some("vs_text"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: (12 * 4) as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x4, 1 => Float32x4, 2 => Float32x4
+                    ],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &text_shader,
+                entry_point: Some("fs_text"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         FrameResources {
             quad_pipeline,
             composite_pipeline,
+            text_pipeline,
             quad_bind_layout,
             composite_bind_layout,
             quad_instances,
+            text_instances,
+            atlas_view,
             sampler,
         }
     }
@@ -568,13 +741,22 @@ impl GpuContext {
     }
 }
 
+/// Draw cursors into the shared instance buffers, advanced in paint order.
+struct Cursors {
+    quad: u32,
+    text: u32,
+}
+
 /// Per-frame GPU resources shared by every pass.
 struct FrameResources {
     quad_pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
+    text_pipeline: wgpu::RenderPipeline,
     quad_bind_layout: wgpu::BindGroupLayout,
     composite_bind_layout: wgpu::BindGroupLayout,
     quad_instances: wgpu::Buffer,
+    text_instances: wgpu::Buffer,
+    atlas_view: wgpu::TextureView,
     sampler: wgpu::Sampler,
 }
 
@@ -735,6 +917,49 @@ fn flatten(list: &DisplayList) -> Vec<Plan> {
                         scissor,
                     }));
             }
+            DrawCommand::DrawTextLayout {
+                origin,
+                layout,
+                color,
+                ..
+            } => {
+                let mut glyphs = Vec::new();
+                for line in &layout.lines {
+                    for run in &line.runs {
+                        for glyph in &run.glyphs {
+                            let Some(raster) = &glyph.raster else {
+                                continue;
+                            };
+                            let rect = Rect::new(
+                                origin.x + glyph.origin.x + raster.offset.x,
+                                origin.y + line.baseline + glyph.origin.y + raster.offset.y,
+                                raster.width as f32,
+                                raster.height as f32,
+                            );
+                            let Some(rect) = transform_rect(rect, transform) else {
+                                continue;
+                            };
+                            if let Some(clip) = current_clip(&clips) {
+                                if rect.intersect(&clip).is_none() {
+                                    continue;
+                                }
+                            }
+                            glyphs.push(GlyphQuad {
+                                rect,
+                                color: *color,
+                                raster: raster.clone(),
+                            });
+                        }
+                    }
+                }
+                if !glyphs.is_empty() {
+                    frames
+                        .last_mut()
+                        .expect("root frame is always present")
+                        .plans
+                        .push(Plan::Text(glyphs));
+                }
+            }
             DrawCommand::PushClip { rect, .. } => {
                 let rect = transform_rect(*rect, transform).unwrap_or(Rect::ZERO);
                 clips.push(match current_clip(&clips) {
@@ -778,23 +1003,36 @@ fn flatten(list: &DisplayList) -> Vec<Plan> {
     frames.pop().expect("root frame").plans
 }
 
+fn union_rects(a: Rect, b: Rect) -> Rect {
+    Rect::new(
+        a.min_x().min(b.min_x()),
+        a.min_y().min(b.min_y()),
+        a.max_x().max(b.max_x()) - a.min_x().min(b.min_x()),
+        a.max_y().max(b.max_y()) - a.min_y().min(b.min_y()),
+    )
+}
+
 fn plan_bounds(plans: &[Plan]) -> Option<Rect> {
     let mut bounds: Option<Rect> = None;
+    let mut include = |rect: Rect| {
+        bounds = Some(match bounds {
+            Some(current) => union_rects(current, rect),
+            None => rect,
+        });
+    };
     for plan in plans {
-        let rect = match plan {
-            Plan::Quad(quad) => Some(quad.rect),
-            Plan::Layer { bounds, .. } => *bounds,
-        };
-        if let Some(rect) = rect {
-            bounds = Some(match bounds {
-                Some(current) => Rect::new(
-                    current.min_x().min(rect.min_x()),
-                    current.min_y().min(rect.min_y()),
-                    current.max_x().max(rect.max_x()) - current.min_x().min(rect.min_x()),
-                    current.max_y().max(rect.max_y()) - current.min_y().min(rect.min_y()),
-                ),
-                None => rect,
-            });
+        match plan {
+            Plan::Quad(quad) => include(quad.rect),
+            Plan::Text(glyphs) => {
+                for glyph in glyphs {
+                    include(glyph.rect);
+                }
+            }
+            Plan::Layer { bounds, .. } => {
+                if let Some(rect) = bounds {
+                    include(*rect);
+                }
+            }
         }
     }
     bounds
@@ -804,7 +1042,18 @@ fn collect_quads<'a>(plans: &'a [Plan], quads: &mut Vec<&'a Quad>) {
     for plan in plans {
         match plan {
             Plan::Quad(quad) => quads.push(quad),
+            Plan::Text(_) => {}
             Plan::Layer { children, .. } => collect_quads(children, quads),
+        }
+    }
+}
+
+fn collect_glyphs<'a>(plans: &'a [Plan], glyphs: &mut Vec<&'a GlyphQuad>) {
+    for plan in plans {
+        match plan {
+            Plan::Quad(_) => {}
+            Plan::Text(group) => glyphs.extend(group.iter()),
+            Plan::Layer { children, .. } => collect_glyphs(children, glyphs),
         }
     }
 }
@@ -1031,6 +1280,68 @@ fn fs_quad(in: QuadOut) -> @location(0) vec4<f32> {
         }
     }
 
+    color.a = color.a * coverage;
+    if (color.a <= 0.0) {
+        discard;
+    }
+    return color;
+}
+"#;
+
+const TEXT_SHADER: &str = r#"
+struct Screen {
+    size: vec2<f32>,
+    origin: vec2<f32>,
+};
+@group(0) @binding(0) var<uniform> screen: Screen;
+@group(0) @binding(1) var text_sampler: sampler;
+@group(0) @binding(2) var text_atlas: texture_2d<f32>;
+
+fn corner(index: u32) -> vec2<f32> {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(1.0, 1.0),
+    );
+    return corners[index];
+}
+
+struct TextInstance {
+    @location(0) rect: vec4<f32>,
+    @location(1) uv: vec4<f32>,
+    @location(2) color: vec4<f32>,
+};
+
+struct TextOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+};
+
+@vertex
+fn vs_text(@builtin(vertex_index) vertex_index: u32, instance: TextInstance) -> TextOut {
+    let c = corner(vertex_index);
+    let position = instance.rect.xy + c * (instance.rect.zw - instance.rect.xy);
+    let local = position - screen.origin;
+    var out: TextOut;
+    out.position = vec4<f32>(
+        local.x / screen.size.x * 2.0 - 1.0,
+        1.0 - local.y / screen.size.y * 2.0,
+        0.0,
+        1.0,
+    );
+    out.uv = mix(instance.uv.xy, instance.uv.zw, c);
+    out.color = instance.color;
+    return out;
+}
+
+@fragment
+fn fs_text(in: TextOut) -> @location(0) vec4<f32> {
+    let coverage = textureSample(text_atlas, text_sampler, in.uv).r;
+    var color = in.color;
     color.a = color.a * coverage;
     if (color.a <= 0.0) {
         discard;
@@ -1380,5 +1691,142 @@ mod tests {
             .0
             .iter()
             .all(|pixel| *pixel == [0, 0, 0, 255]));
+    }
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+    use std::sync::OnceLock;
+
+    use rih_render::{rasterize, Framebuffer};
+    use rih_text::{
+        FontId, FontMetrics, GlyphId, GlyphRaster, GlyphRun, PositionedGlyph, TextDirection,
+        TextLayout, TextLine,
+    };
+
+    fn context() -> Option<&'static GpuContext> {
+        static CONTEXT: OnceLock<Option<GpuContext>> = OnceLock::new();
+        CONTEXT.get_or_init(GpuContext::new).as_ref()
+    }
+
+    /// One glyph with a 4x4 solid coverage square.
+    fn glyph_layout() -> TextLayout {
+        TextLayout {
+            size: rih_core::Size::new(6.0, 10.0),
+            metrics: FontMetrics {
+                ascent: 8.0,
+                descent: 2.0,
+                line_gap: 0.0,
+            },
+            lines: vec![TextLine {
+                source_range: 0..1,
+                baseline: 8.0,
+                advance: 6.0,
+                runs: vec![GlyphRun {
+                    font: FontId(0),
+                    direction: TextDirection::LeftToRight,
+                    source_range: 0..1,
+                    glyphs: vec![PositionedGlyph {
+                        id: GlyphId(1),
+                        cluster: 0,
+                        origin: Point::new(1.0, 0.0),
+                        advance: Point::new(4.0, 0.0),
+                        raster: Some(GlyphRaster {
+                            width: 4,
+                            height: 4,
+                            offset: Point::new(0.0, -4.0),
+                            coverage: vec![255; 16],
+                        }),
+                    }],
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn glyph_masks_match_the_software_rasterizer() {
+        let Some(context) = context() else {
+            eprintln!("no GPU adapter; skipping");
+            return;
+        };
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::DrawTextLayout {
+            origin: Point::new(4.0, 4.0),
+            text: "x".to_string(),
+            layout: glyph_layout(),
+            color: Color::from_hex(0x44CCFF),
+            fallback_font_size: 12.0,
+        });
+
+        let gpu = context.render(&list, 32, 24, Color::BLACK).unwrap();
+        let mut software = Framebuffer::new(32, 24);
+        software.clear(Color::BLACK);
+        rasterize(&list, &mut software);
+
+        // The glyph square must be painted where the software renderer puts it.
+        let painted = software
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| **pixel != [0, 0, 0, 255])
+            .count();
+        assert_eq!(painted, 16, "4x4 glyph mask");
+        for (index, (gpu_pixel, soft_pixel)) in gpu
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(software.pixels.as_chunks::<4>().0)
+            .enumerate()
+        {
+            for channel in 0..4 {
+                let delta = gpu_pixel[channel].abs_diff(soft_pixel[channel]);
+                assert!(
+                    delta <= 2,
+                    "pixel {index} channel {channel}: gpu {gpu_pixel:?} vs software {soft_pixel:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_inside_a_translucent_layer_composites_like_software() {
+        let Some(context) = context() else {
+            return;
+        };
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::PushLayer {
+            opacity: 0.5,
+            transform: Transform2D::IDENTITY,
+        });
+        list.push(DrawCommand::DrawTextLayout {
+            origin: Point::new(4.0, 4.0),
+            text: "x".to_string(),
+            layout: glyph_layout(),
+            color: Color::WHITE,
+            fallback_font_size: 12.0,
+        });
+        list.push(DrawCommand::PopLayer);
+
+        let gpu = context.render(&list, 32, 24, Color::BLACK).unwrap();
+        let mut software = Framebuffer::new(32, 24);
+        software.clear(Color::BLACK);
+        rasterize(&list, &mut software);
+        for (index, (gpu_pixel, soft_pixel)) in gpu
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(software.pixels.as_chunks::<4>().0)
+            .enumerate()
+        {
+            for channel in 0..4 {
+                let delta = gpu_pixel[channel].abs_diff(soft_pixel[channel]);
+                assert!(
+                    delta <= 4,
+                    "pixel {index} channel {channel}: gpu {gpu_pixel:?} vs software {soft_pixel:?}"
+                );
+            }
+        }
     }
 }

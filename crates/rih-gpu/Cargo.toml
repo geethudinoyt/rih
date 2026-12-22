@@ -12,3 +12,4 @@ rih-core.workspace = true
 rih-render.workspace = true
 wgpu = "31"
 pollster = "0.4"
+rih-text = { version = "0.1.0-alpha.1", path = "../rih-text", default-features = false }
