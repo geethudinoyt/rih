@@ -29,6 +29,8 @@ type Shared = Rc<RefCell<Model>>;
 enum Msg {
     Rows(Vec<Row>),
     Art(Arc<Image>),
+    /// Decoded row artwork for one track URL (`None` when decoding failed).
+    Thumb(String, Option<Arc<Image>>),
     Started,
     Failed(String),
 }
@@ -191,6 +193,10 @@ struct Model {
     /// Bumped per keystroke, so stale debounced searches can detect they lost.
     /// Shared with the debounce thread, which cannot hold the model itself.
     search_generation: Arc<std::sync::atomic::AtomicU64>,
+    /// Decoded row artwork by track URL.
+    art_by_id: HashMap<String, Arc<Image>>,
+    /// Thumbnails being decoded right now.
+    pending_art: std::collections::HashSet<String>,
     cancel: CancelToken,
     /// Cancels the in-flight next-track prefetch.
     prefetch: CancelToken,
@@ -218,6 +224,8 @@ impl Default for Model {
             repeat: false,
             revision: 0,
             search_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            art_by_id: HashMap::new(),
+            pending_art: std::collections::HashSet::new(),
             cancel: CancelToken::default(),
             prefetch: CancelToken::default(),
         }
@@ -664,6 +672,8 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
     let boot_sender = sender.clone();
     let boot_wake = Arc::clone(&wake);
     let mut last_tick = Instant::now();
+    let art_sender = sender.clone();
+    let art_wake = Arc::clone(&wake);
 
     run_with_wake_gpu(
         UiApp::new(root),
@@ -698,7 +708,7 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
             let now = Instant::now();
             app.tick(now.saturating_duration_since(last_tick));
             last_tick = now;
-            let advance = {
+            let (advance, art_requests) = {
                 let mut model = wake_model.borrow_mut();
                 while let Ok(message) = receiver.try_recv() {
                     match message {
@@ -710,6 +720,12 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
                         Msg::Art(art) => {
                             model.art = Some(art);
                             model.revision += 1;
+                        }
+                        Msg::Thumb(url, image) => {
+                            model.pending_art.remove(&url);
+                            if let Some(image) = image {
+                                model.art_by_id.insert(url, image);
+                            }
                         }
                         Msg::Started => {}
                         Msg::Failed(error) => {
@@ -728,8 +744,39 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
                         if paused { "paused" } else { "playing" }
                     );
                 }
-                advance
+                // Decode up to a few cached thumbnails off the UI thread.
+                let candidates: Vec<String> = model
+                    .rows
+                    .iter()
+                    .chain(model.queue.iter())
+                    .map(|row| row.url.clone())
+                    .collect();
+                let mut requests = Vec::new();
+                for url in candidates {
+                    if requests.len() >= 8 {
+                        break;
+                    }
+                    if model.art_by_id.contains_key(&url) || model.pending_art.contains(&url) {
+                        continue;
+                    }
+                    if let Some(path) = cached_thumbnail_file(&url) {
+                        model.pending_art.insert(url.clone());
+                        requests.push((url, path));
+                    }
+                }
+                (advance, requests)
             };
+            for (url, path) in art_requests {
+                let sender = art_sender.clone();
+                let wake = Arc::clone(&art_wake);
+                thread::spawn(move || {
+                    let image = decode_thumbnail(&path, 48).ok();
+                    let _ = sender.send(Msg::Thumb(url, image));
+                    if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
+                        let _ = handle.wake();
+                    }
+                });
+            }
             if let Some(index) = advance {
                 start_play(&wake_model, index, &advance_runtime);
             }
@@ -1439,6 +1486,41 @@ fn revision_list(
     })
 }
 
+/// Chips selecting the playlist that "+" strips add tracks to. Empty without playlists.
+fn playlist_target_row(model: Shared, id: &'static str) -> Dynamic {
+    revision_row(Rc::clone(&model), id, move |model_ref| {
+        if model_ref.playlists.is_empty() {
+            return Vec::new();
+        }
+        let tokens = Tokens::dark();
+        let mut items: Vec<Box<dyn Widget>> = vec![Box::new(
+            Text::new("target-hint", "Add to:")
+                .with_color(tokens.text_muted)
+                .with_size(tokens.text_caption),
+        )];
+        items.extend(
+            model_ref
+                .playlists
+                .iter()
+                .enumerate()
+                .map(|(index, playlist)| {
+                    let click_model = Rc::clone(&model);
+                    Box::new(
+                        Chip::new(format!("save-target-{index}"), playlist.name.clone())
+                            .with_tokens(Tokens::dark())
+                            .selected(model_ref.save_target == Some(index))
+                            .on_click(move |_selected| {
+                                let mut model = click_model.borrow_mut();
+                                model.save_target = Some(index);
+                                model.revision += 1;
+                            }),
+                    ) as Box<dyn Widget>
+                }),
+        );
+        items
+    })
+}
+
 /// A `Dynamic` row rebuilt whenever the model revision changes.
 fn revision_row(
     model: Shared,
@@ -1642,40 +1724,7 @@ fn search_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 .with_child(search)
                 .with_child(group),
         )
-        .with_child({
-            let chip_model = Rc::clone(&model);
-            revision_row(Rc::clone(&model), "search-targets", move |model_ref| {
-                if model_ref.playlists.is_empty() {
-                    return Vec::new();
-                }
-                let tokens = Tokens::dark();
-                let mut items: Vec<Box<dyn Widget>> = vec![Box::new(
-                    Text::new("target-hint", "Add to:")
-                        .with_color(tokens.text_muted)
-                        .with_size(tokens.text_caption),
-                )];
-                items.extend(
-                    model_ref
-                        .playlists
-                        .iter()
-                        .enumerate()
-                        .map(|(index, playlist)| {
-                            let click_model = Rc::clone(&chip_model);
-                            Box::new(
-                                Chip::new(format!("save-target-{index}"), playlist.name.clone())
-                                    .with_tokens(Tokens::dark())
-                                    .selected(model_ref.save_target == Some(index))
-                                    .on_click(move |_selected| {
-                                        let mut model = click_model.borrow_mut();
-                                        model.save_target = Some(index);
-                                        model.revision += 1;
-                                    }),
-                            ) as Box<dyn Widget>
-                        }),
-                );
-                items
-            })
-        })
+        .with_child(playlist_target_row(Rc::clone(&model), "search-targets"))
         .with_child(results)
 }
 
@@ -2012,11 +2061,29 @@ impl TrackList {
         false
     }
 
-    /// The remove zone is the rightmost strip of a playlist row.
-    fn in_remove_zone(&self, bounds: Rect, point: Point) -> bool {
-        matches!(self.source, TrackSource::Playlist(_))
-            && point.x >= bounds.max_x() - 30.0
-            && bounds.contains(point)
+    /// The remove (playlist) or add-to-target (queue) zone is the rightmost strip.
+    fn in_action_zone(&self, bounds: Rect, point: Point) -> bool {
+        point.x >= bounds.max_x() - 30.0 && bounds.contains(point)
+    }
+
+    fn add_to_target(&self, index: usize) -> bool {
+        let Some(row) = self.rows().get(index).cloned() else {
+            return false;
+        };
+        let mut model = self.model.borrow_mut();
+        let Some(target) = model.save_target else {
+            return false;
+        };
+        let Some(playlist) = model.playlists.get_mut(target) else {
+            return false;
+        };
+        if playlist.rows.iter().any(|existing| existing.url == row.url) {
+            return false;
+        }
+        playlist.rows.push(row);
+        model.revision += 1;
+        save_playlists(&model.playlists);
+        true
     }
 
     fn index_at(&self, bounds: Rect, y: f32) -> Option<usize> {
@@ -2057,12 +2124,16 @@ impl Widget for TrackList {
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
         let tokens = Tokens::dark();
         let rows = self.rows();
-        let current = self
-            .model
-            .borrow()
+        let selected = if rows.is_empty() {
+            0
+        } else {
+            self.selected.min(rows.len() - 1)
+        };
+        let model = self.model.borrow();
+        let current = model
             .current
             .filter(|_| matches!(self.source, TrackSource::Queue));
-        let selected = self.selected_index();
+        let arts = &model.art_by_id;
         for (index, row) in rows.iter().enumerate() {
             let rect = Rect::new(
                 bounds.origin.x,
@@ -2098,9 +2169,20 @@ impl Widget for TrackList {
                     backdrop: None,
                 });
             }
+            // Per-track artwork, when its cached thumbnail has been decoded.
+            let mut text_x = rect.origin.x + 12.0;
+            if let Some(image) = arts.get(&row.url) {
+                list.push(DrawCommand::DrawImage {
+                    rect: Rect::new(rect.origin.x + 8.0, rect.origin.y + 6.0, 40.0, 40.0),
+                    image: Arc::clone(image),
+                    radius: BorderRadius::all(8.0),
+                    opacity: 1.0,
+                });
+                text_x += 48.0;
+            }
             push_text(
                 list,
-                Point::new(rect.origin.x + 12.0, rect.origin.y + 8.0),
+                Point::new(text_x, rect.origin.y + 8.0),
                 &row.title,
                 tokens.text_body,
                 tokens.text,
@@ -2108,7 +2190,7 @@ impl Widget for TrackList {
             if !row.artist.is_empty() {
                 push_text(
                     list,
-                    Point::new(rect.origin.x + 12.0, rect.origin.y + 27.0),
+                    Point::new(text_x, rect.origin.y + 27.0),
                     &row.artist,
                     tokens.text_caption,
                     tokens.text_muted,
@@ -2125,9 +2207,16 @@ impl Widget for TrackList {
             } else {
                 push_text(
                     list,
-                    Point::new(rect.max_x() - 28.0, rect.origin.y + 16.0),
+                    Point::new(rect.max_x() - 48.0, rect.origin.y + 16.0),
                     &(index + 1).to_string(),
                     tokens.text_caption,
+                    tokens.text_muted,
+                );
+                push_text(
+                    list,
+                    Point::new(rect.max_x() - 22.0, rect.origin.y + 16.0),
+                    "+",
+                    tokens.text_body,
                     tokens.text_muted,
                 );
             }
@@ -2184,8 +2273,15 @@ impl Widget for TrackList {
                     if drag.target != drag.from {
                         self.reorder(drag.from, drag.target);
                     }
-                } else if self.in_remove_zone(bounds, pointer.position) {
-                    self.remove(drag.from);
+                } else if self.in_action_zone(bounds, pointer.position) {
+                    match self.source {
+                        TrackSource::Queue => {
+                            self.add_to_target(drag.from);
+                        }
+                        TrackSource::Playlist(_) => {
+                            self.remove(drag.from);
+                        }
+                    }
                 } else {
                     self.selected = drag.from;
                     self.activate(drag.from);
@@ -2269,6 +2365,7 @@ fn queue_screen(model: Shared, runtime: Option<Runtime>) -> Container {
             .with_color(tokens.text_muted)
             .with_size(tokens.text_caption),
         )
+        .with_child(playlist_target_row(Rc::clone(&model), "queue-targets"))
         .with_child(
             Scrollable::new("queue-scroll")
                 .with_scrollbar_width(6.0)
@@ -3550,64 +3647,74 @@ fn ffmpeg_program() -> Option<PathBuf> {
     found
 }
 
-/// Downloads the thumbnail for `url` and converts it to a square RGBA image with ffmpeg.
-fn thumbnail_image(url: &str, size: u32) -> Result<Arc<Image>, String> {
+fn thumbnail_cache_dir() -> PathBuf {
+    std::env::temp_dir().join("rih-music-cache")
+}
+
+fn is_thumbnail_name(id: &str, name: &str) -> bool {
+    name.starts_with(&format!("{id}.")) && !name.ends_with(".mp3") && !name.ends_with(".part")
+}
+
+/// Path of the cached thumbnail for `url`, if one was downloaded before.
+fn cached_thumbnail_file(url: &str) -> Option<PathBuf> {
+    let id = url.rsplit('=').next().unwrap_or_default();
+    std::fs::read_dir(thumbnail_cache_dir())
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| is_thumbnail_name(id, &name.to_string_lossy()))
+        })
+}
+
+/// Downloads the thumbnail for `url` into the cache and returns its path.
+fn download_thumbnail(url: &str) -> Result<PathBuf, String> {
     let program = yt_dlp_path()?;
-    let cache = std::env::temp_dir().join("rih-music-cache");
+    let cache = thumbnail_cache_dir();
     std::fs::create_dir_all(&cache).map_err(|error| format!("cache dir: {error}"))?;
     let id = url.rsplit('=').next().unwrap_or_default().to_string();
-    let is_thumb = |name: &str| {
-        name.starts_with(&format!("{id}.")) && !name.ends_with(".mp3") && !name.ends_with(".part")
-    };
 
-    let cached = std::fs::read_dir(&cache).ok().and_then(|entries| {
-        entries.flatten().map(|entry| entry.path()).find(|path| {
+    let status = std::process::Command::new(program)
+        .arg("--skip-download")
+        .arg("--write-thumbnail")
+        .arg("--no-playlist")
+        .args(ffmpeg_location())
+        .arg("-o")
+        .arg(cache.join("%(id)s.%(ext)s"))
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("cannot run yt-dlp: {error}"))?;
+    if !status.status.success() {
+        let text = String::from_utf8_lossy(&status.stderr);
+        return Err(text
+            .lines()
+            .last()
+            .unwrap_or("thumbnail download failed")
+            .to_string());
+    }
+    std::fs::read_dir(&cache)
+        .map_err(|error| format!("cache dir: {error}"))?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
             path.file_name()
-                .is_some_and(|name| is_thumb(&name.to_string_lossy()))
+                .is_some_and(|name| is_thumbnail_name(&id, &name.to_string_lossy()))
         })
-    });
-    let thumb = match cached {
-        Some(path) => path,
-        None => {
-            let status = std::process::Command::new(program)
-                .arg("--skip-download")
-                .arg("--write-thumbnail")
-                .arg("--no-playlist")
-                .args(ffmpeg_location())
-                .arg("-o")
-                .arg(cache.join("%(id)s.%(ext)s"))
-                .arg(url)
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .output()
-                .map_err(|error| format!("cannot run yt-dlp: {error}"))?;
-            if !status.status.success() {
-                let text = String::from_utf8_lossy(&status.stderr);
-                return Err(text
-                    .lines()
-                    .last()
-                    .unwrap_or("thumbnail download failed")
-                    .to_string());
-            }
-            std::fs::read_dir(&cache)
-                .map_err(|error| format!("cache dir: {error}"))?
-                .flatten()
-                .map(|entry| entry.path())
-                .find(|path| {
-                    path.file_name()
-                        .is_some_and(|name| is_thumb(&name.to_string_lossy()))
-                })
-                .ok_or_else(|| "yt-dlp wrote no thumbnail".to_string())?
-        }
-    };
+        .ok_or_else(|| "yt-dlp wrote no thumbnail".to_string())
+}
 
+/// Converts a thumbnail file to a square RGBA image with ffmpeg.
+fn decode_thumbnail(thumb: &std::path::Path, size: u32) -> Result<Arc<Image>, String> {
     let ffmpeg =
         ffmpeg_program().ok_or("ffmpeg not found; install it with: winget install Gyan.FFmpeg")?;
     let filter =
         format!("scale={size}:{size}:force_original_aspect_ratio=increase,crop={size}:{size}");
     let output = std::process::Command::new(ffmpeg)
         .args(["-v", "error", "-y", "-i"])
-        .arg(&thumb)
+        .arg(thumb)
         .args([
             "-vf",
             &filter,
@@ -3630,6 +3737,15 @@ fn thumbnail_image(url: &str, size: u32) -> Result<Arc<Image>, String> {
     Image::from_rgba(size, size, output.stdout)
         .map(Arc::new)
         .ok_or_else(|| "thumbnail decode produced unexpected bytes".to_string())
+}
+
+/// Downloads (if needed) and decodes the thumbnail for `url`.
+fn thumbnail_image(url: &str, size: u32) -> Result<Arc<Image>, String> {
+    let thumb = match cached_thumbnail_file(url) {
+        Some(path) => path,
+        None => download_thumbnail(url)?,
+    };
+    decode_thumbnail(&thumb, size)
 }
 
 /// Persistent library file: one escaped `url<TAB>title` line per track.
@@ -4690,6 +4806,40 @@ mod tests {
     }
 
     #[test]
+    fn rows_with_art_paint_an_image() {
+        let model = demo_model();
+        {
+            let mut model_ref = model.borrow_mut();
+            // Isolate row artwork from the player bar's art slot.
+            model_ref.art = None;
+            model_ref.screen = Screen::Queue;
+        }
+
+        let mut app = UiApp::new(build(Rc::clone(&model), None));
+        let before = app.render_frame(Size::new(960.0, 640.0));
+        assert!(
+            !before
+                .display_list
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DrawCommand::DrawImage { .. })),
+            "no artwork yet"
+        );
+
+        let url = model.borrow().queue[0].url.clone();
+        model.borrow_mut().art_by_id.insert(url, sample_art(48));
+        let after = app.render_frame(Size::new(960.0, 640.0));
+        assert!(
+            after
+                .display_list
+                .commands()
+                .iter()
+                .any(|command| matches!(command, DrawCommand::DrawImage { .. })),
+            "decoded artwork is painted in the row"
+        );
+    }
+
+    #[test]
     fn every_screen_renders_distinct_content() {
         let mut frames = Vec::new();
         for screen in Screen::ALL {
@@ -4833,6 +4983,30 @@ mod queue_tests {
         let model_ref = model.borrow();
         assert_eq!(model_ref.playlists[0].rows[0].title, second);
         assert_eq!(model_ref.playlists[0].rows[1].title, first);
+    }
+
+    #[test]
+    fn a_queue_row_adds_to_the_target_playlist_from_the_add_strip() {
+        let model = demo_model();
+        model.borrow_mut().save_target = Some(0);
+        let before = model.borrow().playlists[0].rows.len();
+        let mut list = TrackList::queue(Rc::clone(&model), None);
+        let bounds = Rect::new(0.0, 0.0, 400.0, 312.0);
+        let y = TRACK_ROW * 3.0 + 10.0;
+
+        assert!(list.on_event(
+            &Event::PointerDown(pointer(390.0, y, Some(PointerButton::Primary))),
+            bounds
+        ));
+        assert!(list.on_event(
+            &Event::PointerUp(pointer(390.0, y, Some(PointerButton::Primary))),
+            bounds
+        ));
+        assert_eq!(model.borrow().playlists[0].rows.len(), before + 1);
+        assert!(model.borrow().playlists[0]
+            .rows
+            .iter()
+            .any(|row| row.title == "Golden Hour"));
     }
 
     #[test]
