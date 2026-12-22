@@ -103,11 +103,14 @@ does not corrupt the frame; all 8 desktop gates ticked with evidence links.
 
 ## M4 — Studio (the "Flutter" story)
 
-- [ ] Interactive editor: select, move, resize, constraints, undo/redo.
+- [x] Editor model: selection, insert/remove/move/rename, bounded undo/redo
+      (`rih_studio::Editor`, 7 tests).
+- [ ] Interactive editor GUI, and geometry editing (resize, constraints) - needs a
+      schema-v2 design node with bounds.
 - [ ] Live preview from the same display list as the runtime.
 - [ ] Codegen: design tree → Rust, golden-file tested.
 - [ ] Schema migrations v1 → v2 with a fixture.
-- [ ] 500-node document save/load < 100 ms.
+- [x] 500-node document save/load < 100 ms (measured in `persistence` tests).
 
 **Acceptance:** build a three-screen form app in Studio, run it, never open a `.rs`.
 

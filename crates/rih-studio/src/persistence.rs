@@ -469,6 +469,26 @@ mod tests {
     }
 
     #[test]
+    fn five_hundred_node_document_saves_and_loads_quickly() {
+        let mut root = DesignNode::new("node-0", "Container");
+        for index in 1..500 {
+            root.children
+                .push(DesignNode::new(format!("node-{index}"), "Text"));
+        }
+
+        let start = std::time::Instant::now();
+        let json = root.to_json_pretty().unwrap();
+        let decoded = DesignNode::from_json(&json).unwrap();
+        let elapsed = start.elapsed();
+
+        assert_eq!(decoded, root);
+        assert!(
+            elapsed < std::time::Duration::from_millis(100),
+            "save/load took {elapsed:?}"
+        );
+    }
+
+    #[test]
     fn deeply_nested_documents_encode_and_decode_without_recursive_json() {
         let depth = 12_000;
         let mut root = DesignNode::new("node-0", "Container");

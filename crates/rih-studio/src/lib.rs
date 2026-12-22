@@ -6,7 +6,9 @@
 use std::collections::HashSet;
 use std::fmt;
 
+pub mod editor;
 pub mod persistence;
+pub use editor::{Editor, EditorError, DEFAULT_HISTORY_LIMIT};
 pub use persistence::{DesignCodecError, DesignDocument, DesignNodeRecord, DESIGN_SCHEMA_VERSION};
 
 /// A node in the visual designer's editable component tree.
