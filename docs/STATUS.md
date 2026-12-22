@@ -38,10 +38,11 @@
 
 ## Next four turns (order matters)
 
+- Grow `rih-gpu` toward the fast path the budgets need: text glyphs, gradients,
+  translucent layers, then a wgpu desktop presenter.
 - Manual screen-reader acceptance for the AccessKit bridge (NVDA on Windows).
 - Verify seek on real audio; measure playing CPU.
-- Backlog M2 desktop alpha items: DPI changes, packaging.
-- Studio M4: interactive editor operations on the design tree.
+- Studio: geometry editing on a schema-v2 design node.
 
 ## Budget
 

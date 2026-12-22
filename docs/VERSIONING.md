@@ -26,6 +26,7 @@ deprecated. Short on purpose: this is a promise, not a roadmap.
 | `rih-widgets` | experimental | Runtime and primitives; widget constructors and trait hooks may change. |
 | `rih` | experimental | Umbrella crate and prelude; it only re-exports the others. |
 | `rih-desktop` | experimental | Winit/Softbuffer backend and the AccessKit bridge. |
+| `rih-gpu` | experimental | wgpu backend slice; renders only the documented subset so far. |
 | `rih-web` | experimental | WebAssembly/Canvas backend prototype. |
 | `rih-cli` | internal | Developer tooling shipped as the `rih` binary; not a library. |
 | `rih-studio` | internal | Design-tree model, persistence and editor model; no stable schema promise. |

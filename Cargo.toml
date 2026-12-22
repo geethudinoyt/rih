@@ -11,6 +11,7 @@ members = [
     "crates/rih-web",
     "crates/rih-desktop",
     "crates/rih-cli",
+    "crates/rih-gpu",
 ]
 
 [workspace.package]
@@ -26,4 +27,5 @@ rih-text = { path = "crates/rih-text" }
 rih-layout = { path = "crates/rih-layout" }
 rih-render = { path = "crates/rih-render" }
 rih-widgets = { path = "crates/rih-widgets" }
+
 
