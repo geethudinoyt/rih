@@ -75,8 +75,8 @@ reader, and survives a monitor change — on Windows, macOS and Linux.
 ### 2e. Contract
 - [ ] `docs/SUPPORT_MATRIX.md`: one row per claim, with limitations.
 - [ ] Mark every crate `stable` / `experimental` / `internal`.
-- [ ] Deprecation + semver policy, one page.
-- [ ] `0.1.0-alpha` versions, not `0.1.0`.
+- [x] Deprecation + semver policy, one page (`docs/VERSIONING.md`).
+- [x] `0.1.0-alpha` versions, not `0.1.0` (workspace is `0.1.0-alpha.1`).
 
 ### 2f. Packaging
 - [ ] Windows MSI/MSIX · macOS `.app`+dmg · Linux AppImage/Flatpak.

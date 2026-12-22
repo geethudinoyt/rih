@@ -41,6 +41,17 @@ That is the per-pixel software cost (gradients, SDF shapes, shadows, translucent
 layer compositing), not fixed overhead: a denser or sparser 1080p layout scales
 with the covered area. The 320x240 gate number must not be read as a 1080p claim.
 
+## Against the contractual budgets (`docs/TARGETS.md`)
+
+| Budget | Target | Measured here | Verdict |
+| --- | ---: | ---: | --- |
+| 720p dashboard frame time | ≤ 8 ms | no 720p case yet | not measured |
+| 1080p dashboard frame time | ≤ 12 ms | 141.6 ms for dense content | over budget by ~12x on the software path |
+
+The software rasterizer misses the 1080p budget; [`TARGETS.md`](TARGETS.md)
+requires the wgpu fast path for exactly this, and it is not built yet. The
+320x240 case stays well inside its budget on this machine.
+
 ## Known gaps
 
 - The CI-gated benchmark case renders a 320x240 dashboard; the 1080p cases are

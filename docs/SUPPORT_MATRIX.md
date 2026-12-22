@@ -1,6 +1,6 @@
 # Support and verification matrix
 
-This matrix records **what CI currently exercises**, not a guarantee of production support. RIH is an early-stage toolkit (`0.1.0`); public APIs, platform behavior, and rendering are not yet covered by a stability policy. No target below should be advertised as production-supported solely because a CI job passes.
+This matrix records **what CI currently exercises**, not a guarantee of production support. RIH is an early-stage toolkit (`0.1.0-alpha.1`); public APIs, platform behavior, and rendering are not yet covered by a stability policy. No target below should be advertised as production-supported solely because a CI job passes. Per-crate stability levels and the semver/deprecation promise are in [`VERSIONING.md`](VERSIONING.md).
 
 | Target / environment | Current automated evidence | Known gaps |
 | --- | --- | --- |
@@ -13,7 +13,7 @@ This matrix records **what CI currently exercises**, not a guarantee of producti
 
 ## API and release policy status
 
-- Crates currently use version `0.1.0`; this is not a promise of semver stability.
+- Crates currently use version `0.1.0-alpha.1`; this is not a promise of semver stability. See [`VERSIONING.md`](VERSIONING.md) for the policy.
 - No minimum OS/browser versions or supported architectures have been published.
 - Feature flags and system dependencies are documented incompletely; release packaging and an issue/support policy are still needed.
 - Before any production-support claim, publish target-specific minimum versions, architectures, window systems, limitations, and the acceptance evidence for each.

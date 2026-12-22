@@ -25,10 +25,13 @@ cargo wix -p rih-cli --no-build --target-bin-dir <release dir>
 The `--target-bin-dir` flag is only needed when `CARGO_TARGET_DIR` points
 somewhere other than the repository's `target`.
 
-Output: `target\wix\rih-cli-0.1.0-x86_64.msi` (about 500 KiB).
+Output: `target\wix\rih-cli-0.1.0.1-x86_64.msi` (about 500 KiB).
+
+The workspace version is a pre-release (`0.1.0-alpha.1`); WiX needs a numeric
+version, so cargo-wix maps it to the four-part MSI version `0.1.0.1`.
 
 Verified: `msiexec /a <msi> /qn TARGETDIR=<folder>` extracts the package and
-`<folder>\PFiles\rih-cli\bin\rih.exe --version` prints `rih 0.1.0`.
+`<folder>\PFiles\rih-cli\bin\rih.exe --version` prints `rih 0.1.0-alpha.1`.
 
 Not done yet: code signing, MSIX, upgrade/downgrade policy, a per-machine vs
 per-user decision, and an installer for the music app (it is an example, not a

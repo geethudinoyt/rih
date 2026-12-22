@@ -2278,7 +2278,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rih"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "png",
  "rih-core",
@@ -2292,7 +2292,7 @@ dependencies = [
 
 [[package]]
 name = "rih-cli"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "rih-text",
  "windows-sys 0.61.2",
@@ -2300,11 +2300,11 @@ dependencies = [
 
 [[package]]
 name = "rih-core"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "rih-desktop"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -2319,14 +2319,14 @@ dependencies = [
 
 [[package]]
 name = "rih-layout"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "rih-core",
 ]
 
 [[package]]
 name = "rih-render"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "rih-core",
  "rih-text",
@@ -2334,7 +2334,7 @@ dependencies = [
 
 [[package]]
 name = "rih-studio"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2342,7 +2342,7 @@ dependencies = [
 
 [[package]]
 name = "rih-text"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "cosmic-text",
  "rih-core",
@@ -2350,7 +2350,7 @@ dependencies = [
 
 [[package]]
 name = "rih-web"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "js-sys",
  "rih-core",
@@ -2364,7 +2364,7 @@ dependencies = [
 
 [[package]]
 name = "rih-widgets"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "rih-core",
  "rih-layout",
