@@ -26,31 +26,65 @@ fn main() {
         .unwrap_or(120);
     let selected_case = args.get(1).map(String::as_str);
     let cases = [
-        ("linear_gradient_tiles", make_gradient_tiles(false)),
-        ("radial_gradient_tiles", make_gradient_tiles(true)),
-        ("nested_rounded_clips", make_nested_clip_scene()),
-        ("solid_card_baseline", make_shadow_scene(false)),
-        ("soft_shadow_cards", make_shadow_scene(true)),
-        ("fallback_text", make_text_scene()),
-        ("backdrop_background", make_backdrop_background()),
-        ("backdrop_one_panel_r4", make_backdrop_scene(4.0, 1)),
-        ("backdrop_one_panel_r14", make_backdrop_scene(14.0, 1)),
-        ("backdrop_one_panel_r32", make_backdrop_scene(32.0, 1)),
-        ("backdrop_two_panels_r14", make_backdrop_scene(14.0, 2)),
-        ("mixed_dashboard", make_dashboard_scene()),
+        (
+            "linear_gradient_tiles",
+            make_gradient_tiles(false),
+            320,
+            240,
+        ),
+        ("radial_gradient_tiles", make_gradient_tiles(true), 320, 240),
+        ("nested_rounded_clips", make_nested_clip_scene(), 320, 240),
+        ("solid_card_baseline", make_shadow_scene(false), 320, 240),
+        ("soft_shadow_cards", make_shadow_scene(true), 320, 240),
+        ("fallback_text", make_text_scene(), 320, 240),
+        ("backdrop_background", make_backdrop_background(), 320, 240),
+        (
+            "backdrop_one_panel_r4",
+            make_backdrop_scene(4.0, 1),
+            320,
+            240,
+        ),
+        (
+            "backdrop_one_panel_r14",
+            make_backdrop_scene(14.0, 1),
+            320,
+            240,
+        ),
+        (
+            "backdrop_one_panel_r32",
+            make_backdrop_scene(32.0, 1),
+            320,
+            240,
+        ),
+        (
+            "backdrop_two_panels_r14",
+            make_backdrop_scene(14.0, 2),
+            320,
+            240,
+        ),
+        ("mixed_dashboard", make_dashboard_scene(), 320, 240),
+        (
+            "mixed_dashboard_1080p",
+            scaled_to(make_dashboard_scene(), 1920, 1080),
+            1920,
+            1080,
+        ),
     ];
 
     if let Some(selected_case) = selected_case {
-        match cases.iter().find(|(label, _)| *label == selected_case) {
-            Some((label, scene)) => run(label, scene, frames),
+        match cases
+            .iter()
+            .find(|(label, _, _, _)| *label == selected_case)
+        {
+            Some((label, scene, width, height)) => run(label, scene, frames, *width, *height),
             None => {
                 eprintln!("unknown benchmark case `{selected_case}`");
                 std::process::exit(2);
             }
         }
     } else {
-        for (label, scene) in &cases {
-            run(label, scene, frames);
+        for (label, scene, width, height) in &cases {
+            run(label, scene, frames, *width, *height);
         }
     }
 }
@@ -286,8 +320,8 @@ fn make_dashboard_scene() -> DisplayList {
     list
 }
 
-fn run(label: &str, list: &DisplayList, frames: usize) {
-    let mut framebuffer = Framebuffer::new(320, 240);
+fn run(label: &str, list: &DisplayList, frames: usize, width: u32, height: u32) {
+    let mut framebuffer = Framebuffer::new(width, height);
     let mut rasterizer = Rasterizer::new();
     for _ in 0..8 {
         framebuffer.clear(BACKGROUND);
@@ -306,4 +340,19 @@ fn run(label: &str, list: &DisplayList, frames: usize) {
         "{label}: frames={frames} total_ms={elapsed_ms:.3} ms_per_frame={:.3}",
         elapsed_ms / frames as f64
     );
+}
+
+/// Wraps `scene` in a layer that scales its 320x240 design onto another surface size,
+/// so a 1080p run measures the same content with real 1080p fill cost.
+fn scaled_to(scene: DisplayList, width: u32, height: u32) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push(DrawCommand::PushLayer {
+        opacity: 1.0,
+        transform: rih_render::Transform2D::scale(width as f32 / 320.0, height as f32 / 240.0),
+    });
+    for command in scene.commands() {
+        list.push(command.clone());
+    }
+    list.push(DrawCommand::PopLayer);
+    list
 }
