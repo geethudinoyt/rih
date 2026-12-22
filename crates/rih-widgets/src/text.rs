@@ -21,6 +21,10 @@ pub struct Text {
     /// Optional shaped layout supplied by a [`rih_text::TextShaper`].
     pub layout: Option<TextLayout>,
     pub style: LayoutStyle,
+    /// Wraps onto multiple lines at the widget's width and grows its height to fit.
+    /// Wrapping needs an explicit `style.width`; without one the text keeps its
+    /// natural single-line width.
+    pub wrap: bool,
 }
 
 impl Text {
@@ -35,7 +39,19 @@ impl Text {
                 height: Some(24.0),
                 ..Default::default()
             },
+            wrap: false,
         }
+    }
+
+    /// Enables multi-line wrapping at the style width.
+    pub fn with_wrap(mut self) -> Self {
+        self.wrap = true;
+        self
+    }
+
+    pub fn with_style(mut self, style: LayoutStyle) -> Self {
+        self.style = style;
+        self
     }
 
     pub fn with_color(mut self, color: Color) -> Self {
@@ -55,8 +71,9 @@ impl Text {
         self
     }
 
-    /// Natural single-line width of the content at this size.
-    fn natural_width(&self) -> f32 {
+    /// Shapes with an optional width bound, for measuring and painting.
+    fn measure(&self, max_width: Option<f32>) -> Option<TextLayout> {
+        let _ = max_width;
         #[cfg(feature = "cosmic-text")]
         {
             static SYSTEM_SHAPER: OnceLock<CosmicTextShaper> = OnceLock::new();
@@ -65,9 +82,27 @@ impl Text {
                 font_size: self.font_size,
                 ..TextStyle::default()
             };
-            if let Ok(layout) = shaper.shape(&self.content, &style, TextConstraints::default()) {
-                return layout.size.width;
-            }
+            shaper
+                .shape(
+                    &self.content,
+                    &style,
+                    TextConstraints {
+                        max_width,
+                        ..TextConstraints::default()
+                    },
+                )
+                .ok()
+        }
+        #[cfg(not(feature = "cosmic-text"))]
+        {
+            None
+        }
+    }
+
+    /// Natural single-line width of the content at this size.
+    fn natural_width(&self) -> f32 {
+        if let Some(layout) = self.measure(None) {
+            return layout.size.width;
         }
         self.content.chars().count() as f32 * 0.6 * self.font_size
     }
@@ -87,7 +122,14 @@ impl Widget for Text {
             style.width = Some(self.natural_width().max(1.0));
         }
         if style.height.is_none() {
-            style.height = Some((self.font_size * 1.4).max(1.0));
+            style.height = Some(if self.wrap {
+                self.measure(style.width)
+                    .map(|layout| layout.size.height)
+                    .unwrap_or(self.font_size * 1.4)
+                    .max(1.0)
+            } else {
+                (self.font_size * 1.4).max(1.0)
+            });
         }
         style
     }
@@ -95,18 +137,10 @@ impl Widget for Text {
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
         let origin = Point::new(bounds.origin.x, bounds.origin.y);
         #[cfg(feature = "cosmic-text")]
-        static SYSTEM_SHAPER: OnceLock<CosmicTextShaper> = OnceLock::new();
-        #[cfg(feature = "cosmic-text")]
-        let generated_layout = self.layout.is_none().then(|| {
-            let shaper = SYSTEM_SHAPER.get_or_init(CosmicTextShaper::new);
-            let style = TextStyle {
-                font_size: self.font_size,
-                ..TextStyle::default()
-            };
-            shaper
-                .shape(&self.content, &style, TextConstraints::default())
-                .ok()
-        });
+        let generated_layout = self
+            .layout
+            .is_none()
+            .then(|| self.measure(self.wrap.then_some(bounds.size.width)));
         #[cfg(feature = "cosmic-text")]
         let layout = self
             .layout
@@ -166,6 +200,44 @@ mod tests {
                 advance: 6.0,
                 runs: Vec::new(),
             }],
+        }
+    }
+
+    #[cfg(feature = "cosmic-text")]
+    #[test]
+    fn wrapped_text_grows_its_height_and_shapes_multiple_lines() {
+        if CosmicTextShaper::new().system_font_count().unwrap_or(0) == 0 {
+            return;
+        }
+        let content = "The quick brown fox jumps over the lazy dog, again and again, until the line must break.";
+        let plain = Text::new("label", content);
+        let wrapped = Text::new("label", content)
+            .with_wrap()
+            .with_style(LayoutStyle {
+                width: Some(120.0),
+                ..LayoutStyle::default()
+            });
+
+        let plain_style = plain.layout_style();
+        let wrapped_style = wrapped.layout_style();
+        assert_eq!(wrapped_style.width, Some(120.0));
+        assert!(
+            wrapped_style.height.unwrap() > plain_style.height.unwrap(),
+            "wrapped height {:?} should exceed one line {:?}",
+            wrapped_style.height,
+            plain_style.height
+        );
+
+        let mut list = DisplayList::new();
+        wrapped.paint(
+            Rect::new(0.0, 0.0, 120.0, wrapped_style.height.unwrap()),
+            &mut list,
+        );
+        match list.commands().first() {
+            Some(DrawCommand::DrawTextLayout { layout, .. }) => {
+                assert!(layout.lines.len() > 1, "{} lines", layout.lines.len())
+            }
+            other => panic!("expected shaped multi-line text, got {other:?}"),
         }
     }
 

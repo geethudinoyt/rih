@@ -8,7 +8,7 @@ use std::sync::Arc;
 use rih::prelude::*;
 
 const W: u32 = 1100;
-const H: u32 = 880;
+const H: u32 = 940;
 
 fn main() {
     let target = std::env::args()
@@ -108,6 +108,18 @@ fn scene() -> Container {
                 .with_trailing("4:02"),
         )
         .with_child(Divider::horizontal("divider").with_tokens(tokens))
+        .with_child(
+            Text::new(
+                "paragraph",
+                "This paragraph wraps at its explicit width: the layout engine measures the shaped height and the rasterizer draws it line by line.",
+            )
+            .with_wrap()
+            .with_color(tokens.text_muted)
+            .with_style(LayoutStyle {
+                width: Some(520.0),
+                ..LayoutStyle::default()
+            }),
+        )
         .with_child(
             row("content-row", tokens)
                 .with_child(TextField::new("field", "Text field"))
