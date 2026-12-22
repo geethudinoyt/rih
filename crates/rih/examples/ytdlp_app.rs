@@ -108,6 +108,8 @@ struct Row {
     artist: String,
     /// Formatted track length, when known.
     duration: String,
+    /// Album name from metadata, when yt-dlp reports one.
+    album: String,
 }
 
 /// A named collection of tracks, persisted with the app.
@@ -450,6 +452,7 @@ fn demo_model() -> Shared {
                 url: url.to_string(),
                 artist: "Demo artist".to_string(),
                 duration: "3:30".to_string(),
+                album: String::new(),
             })
             .collect(),
         ..Model::default()
@@ -462,6 +465,11 @@ fn demo_model() -> Shared {
     model.queue = model.rows.clone();
     for (index, row) in model.queue.iter_mut().enumerate() {
         row.artist = ["Neon Harbor", "Aria Vale", "Sunfield"][index % 3].to_string();
+        row.album = match index % 3 {
+            0 => "Afterglow EP".to_string(),
+            1 => String::new(),
+            _ => "Field Notes".to_string(),
+        };
     }
     model.current = Some(0);
     model.playlists = vec![Playlist {
@@ -972,6 +980,41 @@ fn build(model: Shared, runtime: Option<Runtime>) -> Container {
         .with_child(player_bar(model, runtime, tokens))
 }
 
+/// The album to group by: real metadata, else a trailing "(Album)" in the title.
+fn album_of(row: &Row) -> Option<String> {
+    if !row.album.trim().is_empty() {
+        return Some(row.album.trim().to_string());
+    }
+    let title = row.title.trim();
+    let open = title.rfind('(')?;
+    if !title.ends_with(')') || open == 0 {
+        return None;
+    }
+    let inner = title[open + 1..title.len() - 1].trim();
+    (!inner.is_empty()).then(|| inner.to_string())
+}
+
+/// Tracks related to the current one: same album when known, else same artist.
+/// Returns (queue index, row) pairs, excluding the current track.
+fn related_tracks(queue: &[Row], current: usize) -> Vec<(usize, Row)> {
+    let Some(now) = queue.get(current) else {
+        return Vec::new();
+    };
+    let album = album_of(now);
+    queue
+        .iter()
+        .enumerate()
+        .filter(|(index, row)| {
+            *index != current
+                && match &album {
+                    Some(album) => album_of(row).as_ref() == Some(album),
+                    None => !now.artist.is_empty() && row.artist == now.artist,
+                }
+        })
+        .map(|(index, row)| (index, row.clone()))
+        .collect()
+}
+
 fn clock(seconds: f32) -> String {
     let total = seconds.max(0.0) as u64;
     format!("{}:{:02}", total / 60, total % 60)
@@ -1215,6 +1258,7 @@ fn screen_widget(model: Shared, screen: Screen, runtime: Option<Runtime>) -> Box
 /// Full-screen player: large art, title, seek and transport.
 fn now_playing_screen(model: Shared, runtime: Option<Runtime>) -> Container {
     let tokens = Tokens::dark();
+    let album_runtime = runtime.clone();
     let transport = transport_row("now-", Rc::clone(&model), runtime, tokens);
     let back_model = Rc::clone(&model);
 
@@ -1252,7 +1296,7 @@ fn now_playing_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 .with_child(ArtView {
                     id: "now-art".to_string(),
                     model: Rc::clone(&model),
-                    size: 272.0,
+                    size: 200.0,
                 })
                 .with_child(LiveText::new(
                     "now-title",
@@ -1288,7 +1332,68 @@ fn now_playing_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                             focused: false,
                         }),
                 )
-                .with_child(transport),
+                .with_child(transport)
+                .with_child(
+                    Container::new("now-album")
+                        .with_style(LayoutStyle {
+                            direction: FlexDirection::Column,
+                            align_items: AlignItems::Stretch,
+                            gap: tokens.space_xs,
+                            width: Some(420.0),
+                            auto_size: true,
+                            ..LayoutStyle::default()
+                        })
+                        .with_child(LiveText::new(
+                            "now-album-title",
+                            Rc::clone(&model),
+                            |model| {
+                                let Some(current) = model.current else {
+                                    return String::new();
+                                };
+                                match model.queue.get(current) {
+                                    Some(row) => match album_of(row) {
+                                        Some(album) => format!("From the album {album}"),
+                                        None => format!("More from {}", row.artist),
+                                    },
+                                    None => String::new(),
+                                }
+                            },
+                            tokens.text_caption,
+                            tokens.text_muted,
+                        ))
+                        .with_child({
+                            let album_model = Rc::clone(&model);
+                            let album_runtime = album_runtime.clone();
+                            revision_list(Rc::clone(&model), "now-related", move |model_ref| {
+                                let Some(current) = model_ref.current else {
+                                    return Vec::new();
+                                };
+                                related_tracks(&model_ref.queue, current)
+                                    .into_iter()
+                                    .map(|(index, row)| {
+                                        let click_model = Rc::clone(&album_model);
+                                        let click_runtime = album_runtime.clone();
+                                        Box::new(
+                                            ListItem::new(
+                                                format!("now-related-{index}"),
+                                                row.title.clone(),
+                                            )
+                                            .with_subtitle(
+                                                album_of(&row)
+                                                    .unwrap_or_else(|| row.artist.clone()),
+                                            )
+                                            .with_tokens(Tokens::dark())
+                                            .on_click(
+                                                move || {
+                                                    start_play(&click_model, index, &click_runtime)
+                                                },
+                                            ),
+                                        ) as Box<dyn Widget>
+                                    })
+                                    .collect()
+                            })
+                        }),
+                ),
         )
 }
 
@@ -3288,6 +3393,7 @@ fn search(query: &str) -> Result<Vec<Row>, String> {
             duration: number_field(line, "duration")
                 .map(format_duration)
                 .unwrap_or_default(),
+            album: field(line, "album").unwrap_or_default(),
         });
     }
     Ok(rows)
@@ -3464,11 +3570,12 @@ fn encode_library(rows: &[Row]) -> String {
     rows.iter()
         .map(|row| {
             format!(
-                "{}\t{}\t{}\t{}\n",
+                "{}\t{}\t{}\t{}\t{}\n",
                 escape_field(&row.url),
                 escape_field(&row.title),
                 escape_field(&row.artist),
-                escape_field(&row.duration)
+                escape_field(&row.duration),
+                escape_field(&row.album)
             )
         })
         .collect()
@@ -3477,7 +3584,7 @@ fn encode_library(rows: &[Row]) -> String {
 fn decode_library(text: &str) -> Vec<Row> {
     text.lines()
         .filter_map(|line| {
-            let mut parts = line.splitn(4, '\t');
+            let mut parts = line.splitn(5, '\t');
             let url = unescape_field(parts.next()?);
             let title = unescape_field(parts.next()?);
             if url.is_empty() {
@@ -3488,6 +3595,7 @@ fn decode_library(text: &str) -> Vec<Row> {
                 title,
                 artist: unescape_field(parts.next().unwrap_or_default()),
                 duration: unescape_field(parts.next().unwrap_or_default()),
+                album: unescape_field(parts.next().unwrap_or_default()),
             })
         })
         .collect()
@@ -3551,11 +3659,12 @@ fn encode_playlists(playlists: &[Playlist]) -> String {
         out.push_str(&format!("P\t{}\n", escape_field(&playlist.name)));
         for row in &playlist.rows {
             out.push_str(&format!(
-                "T\t{}\t{}\t{}\t{}\n",
+                "T\t{}\t{}\t{}\t{}\t{}\n",
                 escape_field(&row.url),
                 escape_field(&row.title),
                 escape_field(&row.artist),
-                escape_field(&row.duration)
+                escape_field(&row.duration),
+                escape_field(&row.album)
             ));
         }
     }
@@ -3581,6 +3690,7 @@ fn decode_playlists(text: &str) -> Vec<Playlist> {
                 let title = unescape_field(parts.next().unwrap_or_default());
                 let artist = unescape_field(parts.next().unwrap_or_default());
                 let duration = unescape_field(parts.next().unwrap_or_default());
+                let album = unescape_field(parts.next().unwrap_or_default());
                 if !url.is_empty() {
                     if let Some(playlist) = playlists.last_mut() {
                         playlist.rows.push(Row {
@@ -3588,6 +3698,7 @@ fn decode_playlists(text: &str) -> Vec<Playlist> {
                             url,
                             artist,
                             duration,
+                            album,
                         });
                     }
                 }
@@ -3986,6 +4097,7 @@ mod tests {
                     url: "u1".to_string(),
                     artist: "The Artist".to_string(),
                     duration: "2:10".to_string(),
+                    album: "The EP".to_string(),
                 }],
             },
             Playlist {
@@ -4270,6 +4382,91 @@ mod tests {
     }
 
     #[test]
+    fn album_grouping_prefers_metadata_then_the_title() {
+        let from_title = Row {
+            title: "Song (Deluxe Edition)".into(),
+            ..Row::default()
+        };
+        assert_eq!(album_of(&from_title), Some("Deluxe Edition".to_string()));
+        let from_metadata = Row {
+            title: "Song".into(),
+            album: "Real Album".into(),
+            ..Row::default()
+        };
+        assert_eq!(album_of(&from_metadata), Some("Real Album".to_string()));
+        assert_eq!(
+            album_of(&Row {
+                title: "Plain".into(),
+                ..Row::default()
+            }),
+            None
+        );
+        assert_eq!(
+            album_of(&Row {
+                title: "Broken (".into(),
+                ..Row::default()
+            }),
+            None
+        );
+        assert_eq!(
+            album_of(&Row {
+                title: "Empty ()".into(),
+                ..Row::default()
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn related_tracks_follow_the_album_or_the_artist() {
+        let rows = vec![
+            Row {
+                title: "A".into(),
+                url: "1".into(),
+                artist: "X".into(),
+                album: "One".into(),
+                ..Row::default()
+            },
+            Row {
+                title: "B".into(),
+                url: "2".into(),
+                artist: "Y".into(),
+                album: "One".into(),
+                ..Row::default()
+            },
+            Row {
+                title: "C".into(),
+                url: "3".into(),
+                artist: "X".into(),
+                ..Row::default()
+            },
+            Row {
+                title: "D".into(),
+                url: "4".into(),
+                artist: "X".into(),
+                ..Row::default()
+            },
+        ];
+        // Same album when the current track has one.
+        assert_eq!(
+            related_tracks(&rows, 0)
+                .iter()
+                .map(|(index, _)| *index)
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
+        // Otherwise, everything else by the same artist.
+        assert_eq!(
+            related_tracks(&rows, 2)
+                .iter()
+                .map(|(index, _)| *index)
+                .collect::<Vec<_>>(),
+            vec![0, 3]
+        );
+        assert!(related_tracks(&rows, 99).is_empty());
+    }
+
+    #[test]
     fn durations_format_as_minutes_or_hours() {
         assert_eq!(format_duration(221.0), "3:41");
         assert_eq!(format_duration(59.4), "0:59");
@@ -4321,17 +4518,20 @@ mod tests {
                 url: "https://a".to_string(),
                 artist: "Artist\tOne".to_string(),
                 duration: "3:41".to_string(),
+                album: "First".to_string(),
             },
             Row {
                 title: "Tab\there\nand newline \\ backslash".to_string(),
                 url: "https://b?x=1".to_string(),
                 artist: String::new(),
                 duration: String::new(),
+                album: String::new(),
             },
             Row {
                 title: "αñ¿αñ«αñ╕αÑìαññαÑç ≡ƒÄº".to_string(),
                 url: "https://c".to_string(),
                 duration: "1:02:03".to_string(),
+                album: "Second".to_string(),
                 artist: "αñòαñ▓αñ╛αñòαñ╛αñ░".to_string(),
             },
         ];
