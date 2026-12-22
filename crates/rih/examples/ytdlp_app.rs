@@ -114,6 +114,8 @@ struct Model {
     playback: Option<Arc<Playback>>,
     art: Option<Arc<Image>>,
     cancel: CancelToken,
+    /// Cancels the in-flight next-track prefetch.
+    prefetch: CancelToken,
 }
 
 struct Playback {
@@ -216,6 +218,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return cancel_test();
     }
 
+    if args.iter().any(|arg| arg == "--cache-test") {
+        return cache_test();
+    }
+
     if let Some(index) = args.iter().position(|arg| arg == "--headless") {
         let path = args
             .get(index + 1)
@@ -278,9 +284,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ///
 ///     cargo run -p rih --example ytdlp_app -- --cancel-test
 fn cancel_test() -> Result<(), Box<dyn std::error::Error>> {
-    let rows = search("lofi hip hop")?;
+    let rows = search("nujabes")?;
     let first = rows.into_iter().next().ok_or("no results")?;
     println!("downloading: {}", first.title);
+
+    // A cached file would make the download return instantly.
+    let id = first.url.rsplit('=').next().unwrap_or_default().to_string();
+    remove_cached(&audio_cache_dir(), &id);
+    remove_cached(&audio_cache_dir().join("staging"), &id);
 
     let before = media_processes();
     let cancel = CancelToken::default();
@@ -310,6 +321,39 @@ fn cancel_test() -> Result<(), Box<dyn std::error::Error>> {
         println!("note: the download finished before the cancel landed");
     }
     println!("cancel left no process behind");
+    Ok(())
+}
+
+/// Downloads one track twice and checks the second call is served from the cache,
+/// which is what makes prefetching the next track worthwhile.
+///
+///     cargo run -p rih --example ytdlp_app -- --cache-test
+fn cache_test() -> Result<(), Box<dyn std::error::Error>> {
+    let rows = search("nujabes")?;
+    let first = rows.into_iter().next().ok_or("no results")?;
+    let id = first.url.rsplit('=').next().unwrap_or_default().to_string();
+    remove_cached(&audio_cache_dir(), &id);
+    remove_cached(&audio_cache_dir().join("staging"), &id);
+
+    let cancel = CancelToken::default();
+    let started = Instant::now();
+    let first_path = download_url(&first.url, &cancel)?;
+    let downloaded = started.elapsed();
+    let started = Instant::now();
+    let second_path = download_url(&first.url, &cancel)?;
+    let cached = started.elapsed();
+    println!(
+        "downloaded in {:.1}s, second call {:.1} ms",
+        downloaded.as_secs_f32(),
+        cached.as_secs_f32() * 1000.0
+    );
+    if first_path != second_path {
+        return Err("cache returned a different file".into());
+    }
+    if cached > Duration::from_millis(100) {
+        return Err(format!("second call took {cached:?}; prefetch would not help").into());
+    }
+    println!("cache hit is instant; prefetching the next track is useful");
     Ok(())
 }
 
@@ -375,6 +419,27 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
         play_model.borrow_mut().playback = Some(Arc::clone(&playback));
         let cancel = play_model.borrow().cancel.clone();
         cancel.reset();
+
+        // Prefetch the next result so playing it is instant; a new selection cancels it.
+        let next = {
+            let model = play_model.borrow();
+            model
+                .rows
+                .iter()
+                .position(|row| row.url == url)
+                .and_then(|index| model.rows.get(index + 1))
+                .cloned()
+        };
+        if let Some(next) = next {
+            let prefetch = CancelToken::default();
+            let previous =
+                std::mem::replace(&mut play_model.borrow_mut().prefetch, prefetch.clone());
+            previous.cancel();
+            thread::spawn(move || {
+                let _ = download_url(&next.url, &prefetch);
+            });
+        }
+
         let sender = play_sender.clone();
         let wake = Arc::clone(&play_wake);
         thread::spawn(move || {
@@ -537,7 +602,9 @@ fn build(
             }
         }))
         .with_child(Button::new("cancel", "Cancel").on_click(move || {
-            cancel_model.borrow().cancel.cancel();
+            let model = cancel_model.borrow();
+            model.cancel.cancel();
+            model.prefetch.cancel();
         }))
 }
 
@@ -1035,22 +1102,50 @@ fn download(row: &Row) -> Result<PathBuf, String> {
     download_url(&row.url, &CancelToken::default())
 }
 
-fn download_url(url: &str, cancel: &CancelToken) -> Result<PathBuf, String> {
-    let program = yt_dlp_path()?;
-    let cache = std::env::temp_dir().join("rih-music-cache");
-    std::fs::create_dir_all(&cache).map_err(|error| format!("cache dir: {error}"))?;
-    let output = cache.join("%(id)s.%(ext)s");
-    // A previous interrupted download leaves a partial file that makes the next
-    // attempt fail with HTTP 416, so clear anything for this video first.
-    let id = url.rsplit('=').next().unwrap_or_default();
-    if let Ok(entries) = std::fs::read_dir(&cache) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with(id) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
+/// Directory holding only complete downloads; prefetched tracks live here too.
+fn audio_cache_dir() -> PathBuf {
+    std::env::temp_dir().join("rih-music-cache").join("v2")
+}
+
+/// Every file in `dir` named `{id}.<ext>`.
+fn files_for(dir: &std::path::Path, id: &str) -> Vec<PathBuf> {
+    let prefix = format!("{id}.");
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn remove_cached(dir: &std::path::Path, id: &str) {
+    for path in files_for(dir, id) {
+        let _ = std::fs::remove_file(path);
     }
+}
+
+/// Plays from the cache when possible; otherwise downloads into a staging
+/// directory and moves the finished file into the cache, so the cache only
+/// ever holds complete audio a prefetch can safely hand to playback.
+fn download_url(url: &str, cancel: &CancelToken) -> Result<PathBuf, String> {
+    let cache = audio_cache_dir();
+    let staging = cache.join("staging");
+    std::fs::create_dir_all(&staging).map_err(|error| format!("cache dir: {error}"))?;
+    let id = url.rsplit('=').next().unwrap_or_default().to_string();
+    if let Some(path) = files_for(&cache, &id).into_iter().next() {
+        return Ok(path);
+    }
+    // A killed download leaves a partial file that makes the next attempt fail
+    // with HTTP 416, so clear leftovers before starting.
+    remove_cached(&staging, &id);
+
+    let program = yt_dlp_path()?;
     let child: Child = std::process::Command::new(program)
         .arg("-f")
         .arg("bestaudio/best")
@@ -1063,13 +1158,13 @@ fn download_url(url: &str, cancel: &CancelToken) -> Result<PathBuf, String> {
         .arg("--no-part")
         .arg("--no-mtime")
         .arg("--match-filter")
-        .arg("duration < 900 & !is_live")
+        .arg("duration < 3600 & !is_live")
         .arg("--max-filesize")
-        .arg("60M")
+        .arg("100M")
         .args(ffmpeg_location())
         .arg("--no-warnings")
         .arg("-o")
-        .arg(output)
+        .arg(staging.join("%(id)s.%(ext)s"))
         .arg(url)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -1081,28 +1176,35 @@ fn download_url(url: &str, cancel: &CancelToken) -> Result<PathBuf, String> {
         .map_err(|error| format!("cannot wait for yt-dlp: {error}"))?;
     cancel.clear();
     if cancel.is_canceled() {
+        remove_cached(&staging, &id);
         return Err("canceled".into());
     }
     if !status.status.success() {
+        remove_cached(&staging, &id);
         let text = String::from_utf8_lossy(&status.stderr);
         return Err(text.lines().last().unwrap_or("download failed").to_string());
     }
-    let mut found: Option<(std::time::SystemTime, PathBuf)> = None;
-    if let Ok(entries) = std::fs::read_dir(&cache) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if let Ok(metadata) = entry.metadata() {
-                if let Ok(modified) = metadata.modified() {
-                    if found.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
-                        found = Some((modified, path));
-                    }
-                }
-            }
-        }
+    let produced = files_for(&staging, &id)
+        .into_iter()
+        .max_by_key(|path| {
+            std::fs::metadata(path)
+                .and_then(|metadata| metadata.modified())
+                .ok()
+        })
+        .ok_or_else(|| "skipped: the video is live or longer than an hour".to_string())?;
+    let name = produced
+        .file_name()
+        .ok_or_else(|| "downloaded file has no name".to_string())?
+        .to_owned();
+    let final_path = cache.join(name);
+    match std::fs::rename(&produced, &final_path) {
+        Ok(()) => Ok(final_path),
+        // A concurrent download of the same track may have won the race.
+        Err(_) => files_for(&cache, &id)
+            .into_iter()
+            .next()
+            .ok_or_else(|| "could not move downloaded audio into the cache".to_string()),
     }
-    found
-        .map(|(_, path)| path)
-        .ok_or_else(|| "no audio file produced".into())
 }
 
 fn search(query: &str) -> Result<Vec<Row>, String> {

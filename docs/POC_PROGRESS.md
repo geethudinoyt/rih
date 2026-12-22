@@ -37,4 +37,6 @@ A checkbox is ticked only when the app does it, not when the engine compiles.
 - `WakeHandle` async path; orphan-proof process containment (verified on Windows).
 - Deterministic PNG snapshots (two runs byte-identical, 480x320).
 - Music app: search, download, play, progress, scrollable list, album art, seek.
+- Prefetch: the next result downloads while the current plays; the cache only
+  holds complete files, so a prefetched track plays instantly (`--cache-test`).
 - CI: cache on all jobs, `rih new` end-to-end on Linux and Windows, benchmark gate.
