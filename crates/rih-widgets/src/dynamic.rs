@@ -147,7 +147,8 @@ mod tests {
         let dynamic = Dynamic::new("dynamic", move || {
             (
                 builder_generation.get(),
-                Box::new(TextField::new("field", "").with_accessible_label("field")) as Box<dyn Widget>,
+                Box::new(TextField::new("field", "").with_accessible_label("field"))
+                    as Box<dyn Widget>,
             )
         });
         let mut app = crate::UiApp::new(Container::new("root").with_child(dynamic));
