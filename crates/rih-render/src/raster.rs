@@ -8,8 +8,8 @@ use rih_core::{Color, Point, Rect};
 use rih_text::{PositionedGlyph, TextLayout};
 
 use crate::{
-    BackdropFilter, BorderRadius, BoxShadow, Brush, DisplayList, DrawCommand, LinearGradient, Path,
-    PathVerb, Transform2D,
+    BackdropFilter, BorderRadius, BoxShadow, Brush, DisplayList, DrawCommand, Image,
+    LinearGradient, Path, PathVerb, Transform2D,
 };
 
 const CURVE_FLATNESS: f32 = 0.25;
@@ -442,6 +442,26 @@ fn rasterize_with_regions(
                     clip_stack.pop();
                 }
             }
+            DrawCommand::DrawImage {
+                rect,
+                image,
+                radius,
+                opacity,
+            } => {
+                if should_skip_layer_paint(&layers) {
+                    continue;
+                }
+                let mut target = active_target(&mut layers, fb, scratch);
+                draw_image(
+                    &mut target,
+                    *rect,
+                    image,
+                    *radius,
+                    *opacity,
+                    transform,
+                    active_clip,
+                );
+            }
             DrawCommand::PushLayer { opacity, transform } => {
                 let parent = *transform_stack.last().unwrap_or(&Transform2D::IDENTITY);
                 transform_stack.push(compose_transform(parent, *transform));
@@ -698,7 +718,8 @@ fn analyze_layer_regions(
             | DrawCommand::FillPath { .. }
             | DrawCommand::StrokePath { .. }
             | DrawCommand::DrawText { .. }
-            | DrawCommand::DrawTextLayout { .. } => {
+            | DrawCommand::DrawTextLayout { .. }
+            | DrawCommand::DrawImage { .. } => {
                 if layer_stack.is_empty() || layer_stack.iter().any(|(_, opacity)| *opacity <= 0.0)
                 {
                     continue;
@@ -843,6 +864,12 @@ fn command_layer_bounds(
             include(
                 bounds
                     .and_then(|bounds| transform_rect_bounds(bounds, transform))
+                    .and_then(|bounds| pixel_bounds_for_rect(bounds, clip.bounds, viewport)),
+            );
+        }
+        DrawCommand::DrawImage { rect, .. } => {
+            include(
+                transform_rect_bounds(*rect, transform)
                     .and_then(|bounds| pixel_bounds_for_rect(bounds, clip.bounds, viewport)),
             );
         }
@@ -1267,6 +1294,67 @@ fn fill_rounded_rect_transformed(
         }
     }
 }
+fn draw_image(
+    fb: &mut RasterTarget<'_>,
+    rect: Rect,
+    image: &Image,
+    radius: BorderRadius,
+    opacity: f32,
+    transform: Transform2D,
+    clip: &ClipState,
+) {
+    if !opacity.is_finite()
+        || opacity <= 0.0
+        || rect.size.width <= 0.0
+        || rect.size.height <= 0.0
+        || image.width() == 0
+        || image.height() == 0
+    {
+        return;
+    }
+    let opacity = opacity.clamp(0.0, 1.0);
+    let (Some(inverse), Some(scale), Some(bounds)) = (
+        inverse_transform(transform),
+        transform_scale(transform),
+        transform_rect_bounds(rect, transform),
+    ) else {
+        return;
+    };
+    let Some((x0, y0, x1, y1)) = pixel_range(fb, bounds, clip.bounds) else {
+        return;
+    };
+
+    let half_w = rect.size.width * 0.5;
+    let half_h = rect.size.height * 0.5;
+    let center_x = rect.origin.x + half_w;
+    let center_y = rect.origin.y + half_h;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let device_point = Point::new(x as f32 + 0.5, y as f32 + 0.5);
+            let local_point = transform_point(inverse, device_point);
+            let u = (local_point.x - rect.origin.x) / rect.size.width;
+            let v = (local_point.y - rect.origin.y) / rect.size.height;
+            if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+                continue;
+            }
+            let distance = rounded_rect_sdf(
+                local_point.x - center_x,
+                local_point.y - center_y,
+                half_w,
+                half_h,
+                radius,
+            ) * scale;
+            let coverage = (0.5 - distance).clamp(0.0, 1.0) * clip.coverage(device_point);
+            if coverage <= 0.0 {
+                continue;
+            }
+            let mut color = image.sample_bilinear(u, v);
+            color.a *= coverage * opacity;
+            fb.blend_pixel(x, y, color);
+        }
+    }
+}
+
 fn draw_box_shadow(
     fb: &mut RasterTarget<'_>,
     rect: Rect,
@@ -4324,5 +4412,143 @@ mod tests {
         assert_eq!(fb.pixel(3, 1), Color::WHITE.to_rgba8());
         assert_eq!(fb.pixel(1, 1), Color::BLACK.to_rgba8());
         assert_eq!(fb.pixel(5, 1), Color::BLACK.to_rgba8());
+    }
+
+    #[test]
+    fn image_copies_exact_texels_at_matching_size() {
+        let red = [255, 0, 0, 255];
+        let green = [0, 255, 0, 255];
+        let blue = [0, 0, 255, 255];
+        let white = [255, 255, 255, 255];
+        let image = Image::from_rgba(
+            2,
+            2,
+            [red, green, blue, white].into_iter().flatten().collect(),
+        )
+        .unwrap();
+
+        let mut fb = Framebuffer::new(4, 4);
+        fb.clear(Color::BLACK);
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::DrawImage {
+            rect: Rect::new(1.0, 1.0, 2.0, 2.0),
+            image: std::sync::Arc::new(image),
+            radius: BorderRadius::ZERO,
+            opacity: 1.0,
+        });
+
+        rasterize(&list, &mut fb);
+
+        assert_eq!(fb.pixel(1, 1), red);
+        assert_eq!(fb.pixel(2, 1), green);
+        assert_eq!(fb.pixel(1, 2), blue);
+        assert_eq!(fb.pixel(2, 2), white);
+        assert_eq!(fb.pixel(0, 1), Color::BLACK.to_rgba8());
+        assert_eq!(fb.pixel(3, 3), Color::BLACK.to_rgba8());
+    }
+
+    #[test]
+    fn image_scales_bilinearly_across_the_rect() {
+        let image = Image::from_rgba(2, 1, vec![0, 0, 0, 255, 255, 255, 255, 255]).unwrap();
+        let mut fb = Framebuffer::new(4, 1);
+        fb.clear(Color::BLACK);
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::DrawImage {
+            rect: Rect::new(0.0, 0.0, 4.0, 1.0),
+            image: std::sync::Arc::new(image),
+            radius: BorderRadius::ZERO,
+            opacity: 1.0,
+        });
+
+        rasterize(&list, &mut fb);
+
+        let row: Vec<u8> = (0..4).map(|x| fb.pixel(x, 0)[0]).collect();
+        assert_eq!(row[0], 0);
+        assert_eq!(row[3], 255);
+        assert!(row.windows(2).all(|pair| pair[0] <= pair[1]), "{row:?}");
+        assert!(row[1] > 0 && row[1] < 255, "{row:?}");
+    }
+
+    #[test]
+    fn image_honors_rounded_corners_clip_and_opacity() {
+        let image = Image::solid(8, 8, Color::WHITE).unwrap();
+        let mut fb = Framebuffer::new(8, 8);
+        fb.clear(Color::BLACK);
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::PushClip {
+            rect: Rect::new(0.0, 0.0, 6.0, 8.0),
+            radius: BorderRadius::ZERO,
+        });
+        list.push(DrawCommand::DrawImage {
+            rect: Rect::new(0.0, 0.0, 8.0, 8.0),
+            image: std::sync::Arc::new(image),
+            radius: BorderRadius::all(4.0),
+            opacity: 0.5,
+        });
+        list.push(DrawCommand::PopClip);
+
+        rasterize(&list, &mut fb);
+
+        // Corner is cut by the radius, the right edge by the clip.
+        assert_eq!(fb.pixel(0, 0), Color::BLACK.to_rgba8());
+        assert_eq!(fb.pixel(7, 4), Color::BLACK.to_rgba8());
+        // Interior blends white at half opacity over black.
+        let interior = fb.pixel(2, 4);
+        assert!(interior[0] >= 127 && interior[0] <= 128, "{interior:?}");
+    }
+
+    #[test]
+    fn image_respects_layer_transform() {
+        let image = Image::solid(1, 1, Color::WHITE).unwrap();
+        let mut fb = Framebuffer::new(4, 4);
+        fb.clear(Color::BLACK);
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::PushLayer {
+            opacity: 1.0,
+            transform: Transform2D::scale(2.0, 2.0),
+        });
+        list.push(DrawCommand::DrawImage {
+            rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+            image: std::sync::Arc::new(image),
+            radius: BorderRadius::ZERO,
+            opacity: 1.0,
+        });
+        list.push(DrawCommand::PopLayer);
+
+        rasterize(&list, &mut fb);
+
+        assert_eq!(fb.pixel(0, 0), Color::WHITE.to_rgba8());
+        assert_eq!(fb.pixel(1, 1), Color::WHITE.to_rgba8());
+        assert_eq!(fb.pixel(2, 2), Color::BLACK.to_rgba8());
+    }
+
+    #[test]
+    fn non_finite_image_commands_do_not_paint_or_panic() {
+        let image = Image::solid(2, 2, Color::WHITE).unwrap();
+        let mut fb = Framebuffer::new(4, 4);
+        fb.clear(Color::BLACK);
+        let mut list = DisplayList::new();
+        for (rect, opacity) in [
+            (Rect::new(f32::NAN, 0.0, 2.0, 2.0), 1.0),
+            (Rect::new(0.0, 0.0, 2.0, 2.0), f32::NAN),
+            (Rect::new(0.0, 0.0, 2.0, 2.0), 0.0),
+            (Rect::new(0.0, 0.0, 0.0, 2.0), 1.0),
+        ] {
+            list.push(DrawCommand::DrawImage {
+                rect,
+                image: std::sync::Arc::new(image.clone()),
+                radius: BorderRadius::all(f32::NAN),
+                opacity,
+            });
+        }
+
+        rasterize(&list, &mut fb);
+
+        assert!(fb
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [0, 0, 0, 255]));
     }
 }
