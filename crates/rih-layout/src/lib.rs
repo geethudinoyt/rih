@@ -172,6 +172,22 @@ pub struct LayoutStyle {
     pub absolute: bool,
     /// Wraps children onto new lines when they overflow the main axis.
     pub wrap: bool,
+    /// Overrides the parent's `align_items` for this child.
+    pub align_self: Option<AlignItems>,
+    /// Distributes wrapped lines across the cross axis (ignored without `wrap`).
+    pub align_content: AlignContent,
+}
+
+/// Distribution of wrapped lines along the cross axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlignContent {
+    #[default]
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+    SpaceAround,
+    Stretch,
 }
 
 impl LayoutStyle {
@@ -715,10 +731,79 @@ impl LayoutTree {
                 vec![(0..count).collect()]
             };
 
-            let mut pending_children = Vec::with_capacity(children.len());
-            let mut cursor_cross = 0.0_f32;
+            // Cross extent per line: its tallest item in wrap mode, else the container.
+            let mut line_crosses: Vec<f32> = line_sets
+                .iter()
+                .map(|line| {
+                    if style.wrap {
+                        line.iter()
+                            .map(|index| {
+                                let cs = child_styles[*index];
+                                let measured = child_measured[*index];
+                                if is_row {
+                                    layout_add(
+                                        cs.clamp_height(cs.height.unwrap_or(if cs.auto_size {
+                                            measured.height
+                                        } else {
+                                            cs.min_height
+                                        })),
+                                        cs.margin.vertical(),
+                                    )
+                                } else {
+                                    layout_add(
+                                        cs.clamp_width(cs.width.unwrap_or(if cs.auto_size {
+                                            measured.width
+                                        } else {
+                                            cs.min_width
+                                        })),
+                                        cs.margin.horizontal(),
+                                    )
+                                }
+                            })
+                            .fold(0.0_f32, f32::max)
+                    } else {
+                        cross_available
+                    }
+                })
+                .collect();
 
-            for line in &line_sets {
+            // Distribute wrapped lines across the cross axis.
+            let mut cursor_cross = 0.0_f32;
+            let mut cross_line_gap = style.gap;
+            if style.wrap && !line_crosses.is_empty() {
+                let lines = line_crosses.len();
+                let total = layout_add(
+                    line_crosses.iter().sum::<f32>(),
+                    layout_mul(style.gap, lines.saturating_sub(1) as f32),
+                );
+                let remaining = layout_sub(cross_available, total).max(0.0);
+                match style.align_content {
+                    AlignContent::Start => {}
+                    AlignContent::Center => cursor_cross = layout_mul(remaining, 0.5),
+                    AlignContent::End => cursor_cross = remaining,
+                    AlignContent::SpaceBetween if lines > 1 => {
+                        cross_line_gap =
+                            layout_add(style.gap, layout_div(remaining, (lines - 1) as f32));
+                    }
+                    AlignContent::SpaceAround => {
+                        let step = layout_div(remaining, lines as f32);
+                        cursor_cross = layout_mul(step, 0.5);
+                        cross_line_gap = layout_add(style.gap, step);
+                    }
+                    AlignContent::Stretch => {
+                        let share = layout_div(remaining, lines as f32);
+                        for cross in &mut line_crosses {
+                            *cross = layout_add(*cross, share);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            let mut pending_children = Vec::with_capacity(children.len());
+
+            for (line_number, line) in line_sets.iter().enumerate() {
+                let line_cross = line_crosses[line_number];
                 let line_styles: Vec<_> = line.iter().map(|index| child_styles[*index]).collect();
                 let line_measured: Vec<_> =
                     line.iter().map(|index| child_measured[*index]).collect();
@@ -733,42 +818,11 @@ impl LayoutTree {
                 let (leading_offset, extra_gap) =
                     justify_offsets(style.justify_content, remaining_after_grow, line.len());
 
-                // In wrap mode each line's cross extent is its tallest item; otherwise
-                // the whole container is the cross extent (unchanged behavior).
-                let line_cross = if style.wrap {
-                    line_styles
-                        .iter()
-                        .zip(&line_measured)
-                        .map(|(cs, measured)| {
-                            if is_row {
-                                layout_add(
-                                    cs.clamp_height(cs.height.unwrap_or(if cs.auto_size {
-                                        measured.height
-                                    } else {
-                                        cs.min_height
-                                    })),
-                                    cs.margin.vertical(),
-                                )
-                            } else {
-                                layout_add(
-                                    cs.clamp_width(cs.width.unwrap_or(if cs.auto_size {
-                                        measured.width
-                                    } else {
-                                        cs.min_width
-                                    })),
-                                    cs.margin.horizontal(),
-                                )
-                            }
-                        })
-                        .fold(0.0_f32, f32::max)
-                } else {
-                    cross_available
-                };
-
                 let mut cursor_main = leading_offset;
                 for (line_index, flow_index) in line.iter().copied().enumerate() {
                     let child_id = children[flow[flow_index]];
                     let cs = line_styles[line_index];
+                    let align = cs.align_self.unwrap_or(style.align_items);
                     if line_index > 0 {
                         cursor_main = layout_add(cursor_main, layout_add(style.gap, extra_gap));
                     }
@@ -776,7 +830,7 @@ impl LayoutTree {
                     let (child_w, child_h, child_x, child_y) = if is_row {
                         let w = main_sizes[line_index];
                         let cross_margin = cs.margin.vertical();
-                        let h = match (cs.height, style.align_items) {
+                        let h = match (cs.height, align) {
                             (Some(explicit), _) => cs.clamp_height(explicit),
                             (None, AlignItems::Stretch) => {
                                 cs.clamp_height(layout_sub(line_cross, cross_margin).max(0.0))
@@ -787,7 +841,7 @@ impl LayoutTree {
                                 cs.min_height
                             }),
                         };
-                        let y_offset = match style.align_items {
+                        let y_offset = match align {
                             AlignItems::Start | AlignItems::Stretch => cs.margin.top,
                             AlignItems::Center => layout_mul(
                                 layout_add(
@@ -808,7 +862,7 @@ impl LayoutTree {
                     } else {
                         let h = main_sizes[line_index];
                         let cross_margin = cs.margin.horizontal();
-                        let w = match (cs.width, style.align_items) {
+                        let w = match (cs.width, align) {
                             (Some(explicit), _) => cs.clamp_width(explicit),
                             (None, AlignItems::Stretch) => {
                                 cs.clamp_width(layout_sub(line_cross, cross_margin).max(0.0))
@@ -819,7 +873,7 @@ impl LayoutTree {
                                 cs.min_width
                             }),
                         };
-                        let x_offset = match style.align_items {
+                        let x_offset = match align {
                             AlignItems::Start | AlignItems::Stretch => cs.margin.left,
                             AlignItems::Center => layout_mul(
                                 layout_add(
@@ -843,7 +897,7 @@ impl LayoutTree {
                 }
 
                 if style.wrap {
-                    cursor_cross = layout_add(cursor_cross, layout_add(line_cross, style.gap));
+                    cursor_cross = layout_add(cursor_cross, layout_add(line_cross, cross_line_gap));
                 }
             }
 
@@ -2046,5 +2100,100 @@ mod wrap_tests {
         tree.compute(root, Size::new(100.0, 100.0));
         // Without wrap the children overflow on one line.
         assert!(tree.layout(children[2]).origin.x > 100.0);
+    }
+}
+
+#[cfg(test)]
+mod alignment_tests {
+    use super::*;
+
+    #[test]
+    fn align_self_overrides_the_container_alignment() {
+        let mut tree = LayoutTree::new();
+        let centered = tree.new_leaf(LayoutStyle {
+            width: Some(20.0),
+            height: Some(10.0),
+            align_self: Some(AlignItems::Center),
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                align_items: AlignItems::Start,
+                width: Some(100.0),
+                height: Some(50.0),
+                ..Default::default()
+            },
+            vec![centered],
+        );
+
+        tree.compute(root, Size::new(100.0, 50.0));
+
+        assert_eq!(tree.layout(centered).origin.y, 20.0);
+    }
+
+    #[test]
+    fn align_content_centers_wrapped_lines() {
+        let mut tree = LayoutTree::new();
+        let a = tree.new_leaf(LayoutStyle {
+            width: Some(60.0),
+            height: Some(10.0),
+            ..Default::default()
+        });
+        let b = tree.new_leaf(LayoutStyle {
+            width: Some(60.0),
+            height: Some(10.0),
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                wrap: true,
+                align_content: AlignContent::Center,
+                gap: 10.0,
+                width: Some(100.0),
+                height: Some(100.0),
+                ..Default::default()
+            },
+            vec![a, b],
+        );
+
+        tree.compute(root, Size::new(100.0, 100.0));
+
+        // Two 10 px lines + 10 gap = 30; 70 remaining is centered at 35.
+        assert_eq!(tree.layout(a).origin.y, 35.0);
+        assert_eq!(tree.layout(b).origin.y, 55.0);
+    }
+
+    #[test]
+    fn align_content_stretch_grows_lines_and_stretched_items() {
+        let mut tree = LayoutTree::new();
+        let a = tree.new_leaf(LayoutStyle {
+            width: Some(60.0),
+            ..Default::default()
+        });
+        let b = tree.new_leaf(LayoutStyle {
+            width: Some(60.0),
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                wrap: true,
+                align_content: AlignContent::Stretch,
+                align_items: AlignItems::Stretch,
+                width: Some(100.0),
+                height: Some(100.0),
+                ..Default::default()
+            },
+            vec![a, b],
+        );
+
+        tree.compute(root, Size::new(100.0, 100.0));
+
+        // Two zero-height lines share all 100 px equally, and unsized items stretch.
+        assert_eq!(tree.layout(a).size.height, 50.0);
+        assert_eq!(tree.layout(b).origin.y, 50.0);
+        assert_eq!(tree.layout(b).size.height, 50.0);
     }
 }
