@@ -8,15 +8,25 @@ cargo build --release -p rih --example ytdlp_app
 # target\release\examples\ytdlp_app.exe
 ```
 
-## UI
+## What it does
 
-- Sidebar navigation with four screens: **Home** (now playing + up next),
-  **Search**, **Library** and **Queue**.
-  Screens rebuild through `Dynamic`; lists rebuild on their own revision so the
-  search field keeps its text while results arrive.
-- Player bar: album art, title and time, click/drag seek bar, previous/pause/next,
-  volume slider.
-- Styling comes from `Tokens`; layout uses auto sizing, percentages and scrolling.
+- **Five screens** (sidebar): Home, Search, Library, Artists, Queue, plus a
+  full-screen Now Playing opened from the album art.
+- **Search**: query field with debounced search-as-you-type, result rows with
+  artist, duration and add-to-playlist strip; grouping by artist, a ≤ 10 min
+  filter, sorting by relevance/artist/duration, and persisted recent searches.
+- **Playback**: player bar with album art, title/artist/time, click-and-drag
+  seek, previous/pause/next, shuffle, repeat, volume, like, and save-to-playlist.
+  Tracks auto-advance through the queue when they finish.
+- **Library**: named playlists (create, rename, remove, reorder, per-track
+  reorder/removal) and the saved-tracks list with drag-reorder.
+- **Artists**: the library grouped by uploader; click a group to play it.
+- **Queue**: drag-reorder, Delete to remove, Ctrl+arrow from the keyboard, add to
+  a playlist.
+- **Persistence** in `%APPDATA%\rih-music`: library, playlists, likes, recent
+  searches, volume and the last track.
+- Styling from `Tokens`; scrolling, auto sizing and percentages from
+  `rih-layout`; presentation through the wgpu presenter with a software fallback.
 
 ## Commands
 
@@ -31,25 +41,25 @@ cargo build --release -p rih --example ytdlp_app
 | `ytdlp_app.exe --seek-test` | Checks the seek/skip mechanism without audio output |
 
 Committed snapshots: `docs/music-home.png`, `music-search.png`, `music-library.png`,
-`music-queue.png`, and `ytdlp-app.png`.
+`music-artists.png`, `music-queue.png`, `music-now.png`, and `ytdlp-app.png`.
 
-## Verified working (Windows, 2026-12-22)
+## Verified working (Windows, 2026-12-23)
 
-- Search through yt-dlp, results rendered with real system typography.
+- Search through yt-dlp, rendered with real system typography.
 - Background threads for search/download/audio; results arrive through `WakeHandle`.
 - Album art decoded from the yt-dlp thumbnail with ffmpeg and drawn by `DrawImage`.
 - Cancel kills the whole `yt-dlp`/`ffmpeg` tree (0 processes left).
-- Cache only holds complete files; a prefetched track plays from cache instantly.
+- The cache only holds complete files; a prefetched track plays from cache instantly.
 - Seek rebuilds the source and skips; the remaining duration moves by the target.
-- Multi-screen shell renders all four screens; region-probe tests keep them distinct.
+- 37 app tests: screen rendering, semantic probes, drag/reorder, filters, playlist
+  and session persistence round trips.
 
 ## Known broken / unverified
 
 | Item | State | Cause |
 |---|---|---|
-| Seek heard on real audio | unverified | needs a listener; mechanism is tested |
+| Playback heard on real audio | **unverified - needs a listener** | the app runs and positions advance, but only a person can judge the sound |
 | Playing CPU | unmeasured | idle window measures 0.000 % of one core |
-| Persistent library | not implemented | the queue is in-memory only |
 | HTTP 403 on retry | intermittent | YouTube rate-limits rapid repeated downloads from one IP |
 
 ## Rules this app follows
