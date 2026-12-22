@@ -1,20 +1,24 @@
 //! GPU (wgpu) backend for RIH.
 //!
-//! This renders the subset of the display list implemented on the GPU:
+//! This renders the display list on the GPU:
 //!
-//! - `FillRect` with solid or two-stop gradient brushes, per-corner radii and no
-//!   border/shadow/backdrop,
+//! - `FillRect` with solid or two-stop gradient brushes, per-corner radii,
+//!   inward borders, soft box shadows and backdrop blur,
 //! - positioned glyph masks from `DrawTextLayout`, packed into a per-frame glyph
 //!   atlas (the bitmap `DrawText` fallback is skipped),
+//! - `DrawImage` with rounded-corner masking and opacity,
+//! - even-odd path fills (`FillPath`) through a stencil-then-cover pass,
 //! - rect clips (`PushClip`/`PopClip`), scissored (the clip corner radius is not
 //!   yet applied),
 //! - layers with axis-aligned (scale/translate) transforms; translucent layers are
 //!   rendered into offscreen targets and composited as a group, matching the
 //!   software rasterizer's group-opacity semantics.
 //!
-//! Everything else is skipped, not approximated. The software rasterizer in
-//! `rih-render` remains the reference implementation, and the tests here compare
-//! GPU output against it pixel by pixel for the supported subset.
+//! Not yet supported: `StrokePath`, borders' per-corner shapes beyond the SDF,
+//! multi-stop gradients (only two stops reach the GPU), and clip corner radii.
+//! Everything unsupported is skipped, not approximated. The software rasterizer
+//! in `rih-render` remains the reference implementation, and the tests here
+//! compare GPU output against it pixel by pixel.
 
 use rih_core::{Color, Point, Rect};
 use rih_render::{BorderRadius, Brush, DisplayList, DrawCommand, Transform2D};
@@ -67,6 +71,16 @@ struct PathQuad {
     triangles: Vec<[Point; 3]>,
 }
 
+/// A masked copy of the blurred backdrop under a panel.
+#[derive(Debug, Clone, PartialEq)]
+struct BackdropQuad {
+    rect: Rect,
+    radii: [f32; 4],
+    /// Blur sigma in device pixels (already scaled).
+    sigma: f32,
+    scissor: Option<Rect>,
+}
+
 /// Flattened drawing plan: quads, text, images, paths and translucent layer groups in paint order.
 #[derive(Debug, Clone, PartialEq)]
 enum Plan {
@@ -74,6 +88,7 @@ enum Plan {
     Text(Vec<GlyphQuad>),
     Image(ImageQuad),
     Path(PathQuad),
+    Backdrop(BackdropQuad),
     Layer {
         opacity: f32,
         /// Conservative device-space bounds; `None` when the layer painted nothing.
@@ -189,6 +204,7 @@ impl GpuContext {
         self.encode_plan(
             &mut encoder,
             view,
+            None,
             &plan,
             &quads,
             &glyphs,
@@ -207,6 +223,7 @@ impl GpuContext {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
+        target_texture: Option<&wgpu::Texture>,
         plan: &[Plan],
         quads: &[&Quad],
         glyphs: &[&GlyphQuad],
@@ -236,6 +253,7 @@ impl GpuContext {
             self.render_plans(
                 encoder,
                 view,
+                target_texture,
                 &stencil,
                 (width, height),
                 Point::ZERO,
@@ -284,6 +302,7 @@ impl GpuContext {
         self.encode_plan(
             &mut encoder,
             &view,
+            Some(&target),
             plan,
             quads,
             glyphs,
@@ -352,6 +371,7 @@ impl GpuContext {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        target_texture: Option<&wgpu::Texture>,
         stencil: &wgpu::TextureView,
         target_size: (u32, u32),
         origin: Point,
@@ -509,6 +529,107 @@ impl GpuContext {
                     }
                     pass.draw(0..6, 0..1);
                 }
+                Plan::Backdrop(backdrop) => {
+                    index += 1;
+                    let Some(target_texture) = target_texture else {
+                        // The external-view path cannot copy its target back.
+                        continue;
+                    };
+                    let size = (target_size.0.max(1), target_size.1.max(1));
+                    // 1. Copy the target so it can be sampled.
+                    let copy = self.device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("rih-gpu backdrop copy"),
+                        size: wgpu::Extent3d {
+                            width: size.0,
+                            height: size.1,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                        texture_binding_view_dimension: None,
+                    });
+                    encoder.copy_texture_to_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: target_texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &copy,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::Extent3d {
+                            width: size.0,
+                            height: size.1,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    let copy_view = copy.create_view(&wgpu::TextureViewDescriptor::default());
+
+                    // 2. Two box-blur passes, matching the software approximation.
+                    let radius = (backdrop.sigma * 1.732_050_8).ceil().min(128.0);
+                    let horizontal = self.blur(
+                        encoder,
+                        &copy_view,
+                        size,
+                        (1.0, 0.0),
+                        radius.min(size.0.saturating_sub(1) as f32),
+                        stencil,
+                        resources,
+                    );
+                    let vertical = self.blur(
+                        encoder,
+                        &horizontal,
+                        size,
+                        (0.0, 1.0),
+                        radius.min(size.1.saturating_sub(1) as f32),
+                        stencil,
+                        resources,
+                    );
+
+                    // 3. Paint the blurred backdrop through the rounded-rect mask.
+                    let panel = Quad {
+                        rect: backdrop.rect,
+                        radii: backdrop.radii,
+                        brush: QuadBrush::Solid(Color::WHITE),
+                        border: None,
+                        scissor: None,
+                    };
+                    let data = quad_instance_data(&panel);
+                    let buffer = wgpu::util::DeviceExt::create_buffer_init(
+                        &self.device,
+                        &wgpu::util::BufferInitDescriptor {
+                            label: Some("rih-gpu backdrop panel"),
+                            contents: cast_f32_slice(&data),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        },
+                    );
+                    let screen = self.screen_buffer(target_size, origin);
+                    let bind = composite_bind_group(
+                        &self.device,
+                        &resources.composite_bind_layout,
+                        &screen,
+                        &vertical,
+                        &resources.sampler,
+                    );
+                    let mut pass = begin_pass(encoder, target, stencil, clear.take(), false);
+                    if let Some(clip) = backdrop.scissor {
+                        if let Some((x, y, w, h)) = scissor_pixels(clip, origin, target_size) {
+                            pass.set_scissor_rect(x, y, w, h);
+                        }
+                    }
+                    pass.set_pipeline(&resources.backdrop_pipeline);
+                    pass.set_bind_group(0, &bind, &[]);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..6, 0..1);
+                }
                 Plan::Layer {
                     opacity,
                     bounds,
@@ -543,7 +664,8 @@ impl GpuContext {
                         dimension: wgpu::TextureDimension::D2,
                         format: wgpu::TextureFormat::Rgba8Unorm,
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                            | wgpu::TextureUsages::TEXTURE_BINDING
+                            | wgpu::TextureUsages::COPY_SRC,
                         view_formats: &[],
                         texture_binding_view_dimension: None,
                     });
@@ -552,6 +674,7 @@ impl GpuContext {
                     self.render_plans(
                         encoder,
                         &layer_view,
+                        Some(&texture),
                         &layer_stencil,
                         (layer_width, layer_height),
                         snapped.origin,
@@ -634,7 +757,7 @@ impl GpuContext {
                 entries: &[
                     wgpu::BindGroupLayoutEntry {
                         binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
                             has_dynamic_offset: false,
@@ -1080,6 +1203,74 @@ impl GpuContext {
             cache: None,
         });
 
+        // Backdrop blur: copy, separable box blur, then a masked panel.
+        let blur_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rih-gpu blur shader"),
+            source: wgpu::ShaderSource::Wgsl(BLUR_SHADER.into()),
+        });
+        let blur_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rih-gpu blur pipeline"),
+            layout: Some(&composite_layout),
+            vertex: wgpu::VertexState {
+                module: &blur_shader,
+                entry_point: Some("vs_blur"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &blur_shader,
+                entry_point: Some("fs_blur"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let backdrop_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rih-gpu backdrop shader"),
+            source: wgpu::ShaderSource::Wgsl(BACKDROP_SHADER.into()),
+        });
+        let backdrop_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rih-gpu backdrop pipeline"),
+            layout: Some(&composite_layout),
+            vertex: wgpu::VertexState {
+                module: &backdrop_shader,
+                entry_point: Some("vs_backdrop"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: (28 * 4) as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
+                        3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
+                        6 => Float32x4
+                    ],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &backdrop_shader,
+                entry_point: Some("fs_backdrop"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         FrameResources {
             quad_pipeline,
             composite_pipeline,
@@ -1087,6 +1278,8 @@ impl GpuContext {
             image_pipeline,
             path_stencil_pipeline,
             path_cover_pipeline,
+            blur_pipeline,
+            backdrop_pipeline,
             quad_bind_layout,
             composite_bind_layout,
             quad_instances,
@@ -1108,6 +1301,71 @@ impl GpuContext {
                 usage: wgpu::BufferUsages::UNIFORM,
             },
         )
+    }
+
+    /// One separable box-blur pass from `source` into a fresh texture, returned as a view.
+    #[allow(clippy::too_many_arguments)]
+    fn blur(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::TextureView,
+        size: (u32, u32),
+        direction: (f32, f32),
+        radius: f32,
+        stencil: &wgpu::TextureView,
+        resources: &FrameResources,
+    ) -> wgpu::TextureView {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rih-gpu blur"),
+            size: wgpu::Extent3d {
+                width: size.0.max(1),
+                height: size.1.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let params = [
+            direction.0,
+            direction.1,
+            radius,
+            0.0,
+            size.0 as f32,
+            size.1 as f32,
+        ];
+        let params_buffer = wgpu::util::DeviceExt::create_buffer_init(
+            &self.device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("rih-gpu blur params"),
+                contents: cast_f32_slice(&params),
+                usage: wgpu::BufferUsages::UNIFORM,
+            },
+        );
+        let bind = composite_bind_group(
+            &self.device,
+            &resources.composite_bind_layout,
+            &params_buffer,
+            source,
+            &resources.sampler,
+        );
+        let mut pass = begin_pass(
+            encoder,
+            &view,
+            stencil,
+            Some(wgpu::Color::TRANSPARENT),
+            false,
+        );
+        pass.set_pipeline(&resources.blur_pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..6, 0..1);
+        drop(pass);
+        view
     }
 
     /// A stencil attachment matching a render target.
@@ -1177,6 +1435,8 @@ struct FrameResources {
     image_pipeline: wgpu::RenderPipeline,
     path_stencil_pipeline: wgpu::RenderPipeline,
     path_cover_pipeline: wgpu::RenderPipeline,
+    blur_pipeline: wgpu::RenderPipeline,
+    backdrop_pipeline: wgpu::RenderPipeline,
     quad_bind_layout: wgpu::BindGroupLayout,
     composite_bind_layout: wgpu::BindGroupLayout,
     quad_instances: wgpu::Buffer,
@@ -1330,7 +1590,7 @@ fn flatten(list: &DisplayList) -> Vec<Plan> {
                 radius,
                 border,
                 shadows,
-                backdrop: None,
+                backdrop,
             } => {
                 let scissor = current_clip(&clips);
                 let Some(device_rect) = transform_rect(*rect, transform) else {
@@ -1381,6 +1641,29 @@ fn flatten(list: &DisplayList) -> Vec<Plan> {
                             border: None,
                             scissor,
                         }));
+                }
+
+                // Backdrop blur reads the content painted so far, before the fill.
+                if let Some(filter) = backdrop {
+                    if filter.blur_radius.is_finite() && filter.blur_radius > 0.0 {
+                        let sigma = filter.blur_radius * 0.5 * scale;
+                        let visible = match scissor {
+                            Some(clip) => device_rect.intersect(&clip),
+                            None => Some(device_rect),
+                        };
+                        if sigma.is_finite() && sigma > 0.0 && visible.is_some() {
+                            frames
+                                .last_mut()
+                                .expect("root frame is always present")
+                                .plans
+                                .push(Plan::Backdrop(BackdropQuad {
+                                    rect: device_rect,
+                                    radii: radii(*radius),
+                                    sigma,
+                                    scissor,
+                                }));
+                        }
+                    }
                 }
 
                 let Some(brush) = quad_brush(brush) else {
@@ -1601,6 +1884,7 @@ fn plan_bounds(plans: &[Plan]) -> Option<Rect> {
             }
             Plan::Image(image) => include(image.rect),
             Plan::Path(path) => include(path.bounds),
+            Plan::Backdrop(backdrop) => include(backdrop.rect),
             Plan::Layer { bounds, .. } => {
                 if let Some(rect) = bounds {
                     include(*rect);
@@ -1615,7 +1899,7 @@ fn collect_quads<'a>(plans: &'a [Plan], quads: &mut Vec<&'a Quad>) {
     for plan in plans {
         match plan {
             Plan::Quad(quad) => quads.push(quad),
-            Plan::Text(_) | Plan::Image(_) | Plan::Path(_) => {}
+            Plan::Text(_) | Plan::Image(_) | Plan::Path(_) | Plan::Backdrop(_) => {}
             Plan::Layer { children, .. } => collect_quads(children, quads),
         }
     }
@@ -1624,7 +1908,7 @@ fn collect_quads<'a>(plans: &'a [Plan], quads: &mut Vec<&'a Quad>) {
 fn collect_glyphs<'a>(plans: &'a [Plan], glyphs: &mut Vec<&'a GlyphQuad>) {
     for plan in plans {
         match plan {
-            Plan::Quad(_) | Plan::Image(_) | Plan::Path(_) => {}
+            Plan::Quad(_) | Plan::Image(_) | Plan::Path(_) | Plan::Backdrop(_) => {}
             Plan::Text(group) => glyphs.extend(group.iter()),
             Plan::Layer { children, .. } => collect_glyphs(children, glyphs),
         }
@@ -1634,7 +1918,7 @@ fn collect_glyphs<'a>(plans: &'a [Plan], glyphs: &mut Vec<&'a GlyphQuad>) {
 fn collect_images<'a>(plans: &'a [Plan], images: &mut Vec<&'a ImageQuad>) {
     for plan in plans {
         match plan {
-            Plan::Quad(_) | Plan::Text(_) | Plan::Path(_) => {}
+            Plan::Quad(_) | Plan::Text(_) | Plan::Path(_) | Plan::Backdrop(_) => {}
             Plan::Image(image) => images.push(image),
             Plan::Layer { children, .. } => collect_images(children, images),
         }
@@ -2021,6 +2305,145 @@ fn vs_path(@location(0) position: vec2<f32>) -> @builtin(position) vec4<f32> {
 fn fs_path() -> @location(0) vec4<f32> {
     // The color target is write-masked off; only the stencil operation matters.
     return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+}
+"#;
+
+const BLUR_SHADER: &str = r#"
+struct BlurParams {
+    direction: vec2<f32>,
+    radius: f32,
+    _pad: f32,
+    size: vec2<f32>,
+};
+@group(0) @binding(0) var<uniform> params: BlurParams;
+@group(0) @binding(1) var blur_sampler: sampler;
+@group(0) @binding(2) var blur_source: texture_2d<f32>;
+
+struct BlurOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_blur(@builtin(vertex_index) vertex_index: u32) -> BlurOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, 1.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(1.0, -1.0),
+    );
+    let c = corners[vertex_index];
+    var out: BlurOut;
+    out.position = vec4<f32>(c, 0.0, 1.0);
+    out.uv = vec2<f32>((c.x + 1.0) * 0.5, (1.0 - c.y) * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_blur(in: BlurOut) -> @location(0) vec4<f32> {
+    // Box average along one axis with edge clamping, like the software blur.
+    let pixel = floor(in.uv * params.size);
+    let radius = i32(params.radius);
+    var sum = vec4<f32>(0.0);
+    var count = 0.0;
+    for (var offset = -radius; offset <= radius; offset = offset + 1) {
+        var sample_pixel = pixel + vec2<f32>(0.5);
+        if (params.direction.x > 0.5) {
+            sample_pixel.x = clamp(pixel.x + f32(offset), 0.0, params.size.x - 1.0) + 0.5;
+        } else {
+            sample_pixel.y = clamp(pixel.y + f32(offset), 0.0, params.size.y - 1.0) + 0.5;
+        }
+        sum += textureSample(blur_source, blur_sampler, sample_pixel / params.size);
+        count += 1.0;
+    }
+    return sum / count;
+}
+"#;
+
+const BACKDROP_SHADER: &str = r#"
+struct Screen {
+    size: vec2<f32>,
+    origin: vec2<f32>,
+};
+@group(0) @binding(0) var<uniform> screen: Screen;
+@group(0) @binding(1) var backdrop_sampler: sampler;
+@group(0) @binding(2) var backdrop_texture: texture_2d<f32>;
+
+fn corner(index: u32) -> vec2<f32> {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(1.0, 1.0),
+    );
+    return corners[index];
+}
+
+struct Instance {
+    @location(0) rect: vec4<f32>,
+    @location(1) radii: vec4<f32>,
+    @location(2) color_a: vec4<f32>,
+    @location(3) color_b: vec4<f32>,
+    @location(4) geometry: vec4<f32>,
+    @location(5) params: vec4<f32>,
+    @location(6) border_color: vec4<f32>,
+};
+
+struct Out {
+    @builtin(position) position: vec4<f32>,
+    @location(0) local: vec2<f32>,
+    @location(1) half_size: vec2<f32>,
+    @location(2) radii: vec4<f32>,
+    @location(3) rect_origin: vec2<f32>,
+};
+
+@vertex
+fn vs_backdrop(@builtin(vertex_index) vertex_index: u32, instance: Instance) -> Out {
+    let c = corner(vertex_index);
+    let size = instance.rect.zw - instance.rect.xy;
+    let position = instance.rect.xy + c * size;
+    let local_position = position - screen.origin;
+    var out: Out;
+    out.position = vec4<f32>(
+        local_position.x / screen.size.x * 2.0 - 1.0,
+        1.0 - local_position.y / screen.size.y * 2.0,
+        0.0,
+        1.0,
+    );
+    out.local = c * size;
+    out.half_size = size * 0.5;
+    out.radii = instance.radii;
+    out.rect_origin = instance.rect.xy;
+    return out;
+}
+
+@fragment
+fn fs_backdrop(in: Out) -> @location(0) vec4<f32> {
+    let p = in.local - in.half_size;
+    var radius = in.radii.x;
+    if (p.x > 0.0 && p.y > 0.0) {
+        radius = in.radii.z;
+    } else if (p.x < 0.0 && p.y > 0.0) {
+        radius = in.radii.w;
+    } else if (p.x > 0.0 && p.y < 0.0) {
+        radius = in.radii.y;
+    }
+    let d = abs(p) - in.half_size + vec2<f32>(radius);
+    let distance = min(max(d.x, d.y), 0.0) + length(max(d, vec2<f32>(0.0))) - radius;
+    let coverage = clamp(0.5 - distance, 0.0, 1.0);
+
+    let absolute = in.rect_origin + in.local;
+    let uv = (absolute - screen.origin) / screen.size;
+    let blurred = textureSample(backdrop_texture, backdrop_sampler, uv);
+    let alpha = blurred.a * coverage;
+    if (alpha <= 0.0) {
+        discard;
+    }
+    return vec4<f32>(blurred.rgb, alpha);
 }
 "#;
 
@@ -2730,6 +3153,38 @@ mod tests {
             "budget is 12 ms; gpu under budget: {}",
             gpu.as_secs_f64() < 0.012
         );
+    }
+
+    #[test]
+    fn backdrop_blur_matches_the_software_rasterizer() {
+        let mut list = DisplayList::new();
+        // Colourful background to blur.
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(0.0, 0.0, 64.0, 48.0),
+            brush: Brush::LinearGradient(LinearGradient {
+                start: Point::new(0.0, 0.0),
+                end: Point::new(1.0, 1.0),
+                stops: vec![
+                    GradientStop::new(0.0, Color::from_hex(0xFF3355)),
+                    GradientStop::new(1.0, Color::from_hex(0x2255FF)),
+                ],
+            }),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        // A frosted-glass panel: blurred backdrop plus a translucent fill.
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(12.0, 10.0, 40.0, 28.0),
+            brush: Brush::Solid(Color::rgba(1.0, 1.0, 1.0, 0.15)),
+            radius: BorderRadius::all(8.0),
+            border: None,
+            shadows: Vec::new(),
+            backdrop: Some(rih_render::BackdropFilter { blur_radius: 6.0 }),
+        });
+        // Box-blur averaging is float on the GPU and integer-rounded in software.
+        compare_with_tolerance(&list, 64, 48, 10);
     }
 
     #[test]
