@@ -369,10 +369,8 @@ fn flatten(list: &DisplayList) -> Vec<Quad> {
                     Transform2D { m: [f32::NAN; 6] }
                 });
             }
-            DrawCommand::PopLayer => {
-                if transforms.len() > 1 {
-                    transforms.pop();
-                }
+            DrawCommand::PopLayer if transforms.len() > 1 => {
+                transforms.pop();
             }
             _ => {}
         }
