@@ -3,7 +3,7 @@
 Updated by hand, one line per merged commit that proves something.
 A checkbox is ticked only when the app does it, not when the engine compiles.
 
-**Overall:** `[########------------------] 35%`
+**Overall:** `[##########--------------] 45%`
 
 | # | Requirement | State | Proof |
 |---|---|---|---|
@@ -11,11 +11,11 @@ A checkbox is ticked only when the app does it, not when the engine compiles.
 | 2 | Search shows results in < 3 s without blocking | **done** | worker thread + `WakeHandle`; results render in `docs/ytdlp-app.png` |
 | 3 | Play starts audio; progress bar advances | **done** | d176773 mp3 playback via ffmpeg; positions advance |
 | 4 | Seek by click and by arrow key | **code done, unverified** | click/arrow seek queue a `try_seek` on the audio thread; not yet heard |
-| 5 | Cancel leaves no `yt-dlp` process | not started | no cancel control in the app yet |
+| 5 | Cancel leaves no `yt-dlp` process | **done** | `--cancel-test`: real download canceled; `tasklist` shows 0 leftover yt-dlp/ffmpeg |
 | 6 | Album art clips correctly inside a rounded rect | **engine done** | `DrawImage` + rounded clip (8e455d0); real thumbnail decode unverified |
 | 7 | Keyboard-only operation, semantic names everywhere | partial | Tab focus, scroll keys, seek arrows; no full keyboard pass |
 | 8 | Idle CPU < 2 % playing, < 1 % paused | not measured | - |
-| 9 | Committed headless snapshot of now-playing | **done** | `docs/ytdlp-app.png` from `ytdlp_app --headless` |
+| 9 | Committed headless snapshot of now-playing | **done** | `docs/ytdlp-app.png` from `ytdlp_app --headless`: art, list, player |
 | 10 | This file lists every step with its commit | in progress | - |
 
 ## Engine prerequisites

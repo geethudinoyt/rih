@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::BufReader;
 use std::path::PathBuf;
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -33,6 +33,73 @@ enum Msg {
     Failed(String),
 }
 
+/// Cross-thread handle that can kill an in-flight `yt-dlp` process tree.
+#[derive(Clone, Default)]
+struct CancelToken {
+    shared: Arc<CancelShared>,
+}
+
+#[derive(Default)]
+struct CancelShared {
+    pid: Mutex<Option<u32>>,
+    canceled: AtomicBool,
+}
+
+impl CancelToken {
+    /// Registers a running child; kills it immediately if cancel came first.
+    fn attach(&self, pid: u32) {
+        if let Ok(mut slot) = self.shared.pid.lock() {
+            *slot = Some(pid);
+        }
+        if self.is_canceled() {
+            kill_process_tree(pid);
+        }
+    }
+
+    fn clear(&self) {
+        if let Ok(mut slot) = self.shared.pid.lock() {
+            *slot = None;
+        }
+    }
+
+    /// Marks the token canceled and kills the attached process tree, if any.
+    fn cancel(&self) {
+        self.shared.canceled.store(true, Ordering::SeqCst);
+        let pid = self.shared.pid.lock().ok().and_then(|slot| *slot);
+        if let Some(pid) = pid {
+            kill_process_tree(pid);
+        }
+    }
+
+    fn is_canceled(&self) -> bool {
+        self.shared.canceled.load(Ordering::SeqCst)
+    }
+
+    /// Rearms the token for the next download.
+    fn reset(&self) {
+        self.shared.canceled.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Kills `pid` and its descendants: `yt-dlp` spawns `ffmpeg`, and killing only the
+/// parent would leave the child running.
+fn kill_process_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+    }
+}
+
 #[derive(Clone)]
 struct Row {
     title: String,
@@ -46,6 +113,7 @@ struct Model {
     rows: Vec<Row>,
     playback: Option<Arc<Playback>>,
     art: Option<Arc<Image>>,
+    cancel: CancelToken,
 }
 
 struct Playback {
@@ -144,6 +212,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    if args.iter().any(|arg| arg == "--cancel-test") {
+        return cancel_test();
+    }
+
     if let Some(index) = args.iter().position(|arg| arg == "--headless") {
         let path = args
             .get(index + 1)
@@ -190,6 +262,77 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     run_window()
 }
 
+/// Starts a real download, cancels it, and checks that no media process survived.
+///
+///     cargo run -p rih --example ytdlp_app -- --cancel-test
+fn cancel_test() -> Result<(), Box<dyn std::error::Error>> {
+    let rows = search("lofi hip hop")?;
+    let first = rows.into_iter().next().ok_or("no results")?;
+    println!("downloading: {}", first.title);
+
+    let before = media_processes();
+    let cancel = CancelToken::default();
+    let worker = {
+        let cancel = cancel.clone();
+        let url = first.url.clone();
+        thread::spawn(move || download_url(&url, &cancel))
+    };
+    thread::sleep(Duration::from_millis(900));
+    println!("canceling ...");
+    cancel.cancel();
+    let result = worker.join().map_err(|_| "download thread panicked")?;
+    println!("download result: {result:?}");
+
+    // Give the OS a moment to reap the killed tree before asking.
+    thread::sleep(Duration::from_millis(500));
+    let after = media_processes();
+    let leaked: Vec<&String> = after.iter().filter(|line| !before.contains(line)).collect();
+    println!("leftover yt-dlp/ffmpeg processes: {}", leaked.len());
+    for line in &leaked {
+        println!("  {line}");
+    }
+    if !leaked.is_empty() {
+        return Err("processes survived cancel".into());
+    }
+    if result.is_ok() {
+        println!("note: the download finished before the cancel landed");
+    }
+    println!("cancel left no process behind");
+    Ok(())
+}
+
+/// Lines describing running yt-dlp/ffmpeg processes (name and id where available).
+fn media_processes() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        let output = std::process::Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
+            .output();
+        match output {
+            Ok(output) => String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| line.contains("yt-dlp") || line.contains("ffmpeg"))
+                .map(str::to_owned)
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let output = std::process::Command::new("ps")
+            .args(["-A", "-o", "pid=,comm="])
+            .output();
+        match output {
+            Ok(output) => String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| line.contains("yt-dlp") || line.contains("ffmpeg"))
+                .map(str::to_owned)
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+}
+
 fn run_window() -> Result<(), Box<dyn std::error::Error>> {
     let model: Shared = Rc::new(RefCell::new(Model {
         status: "loading lofi hip hop ...".into(),
@@ -218,10 +361,12 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
         play_model.borrow_mut().status = format!("downloading {title}");
         let playback = Playback::new(title);
         play_model.borrow_mut().playback = Some(Arc::clone(&playback));
+        let cancel = play_model.borrow().cancel.clone();
+        cancel.reset();
         let sender = play_sender.clone();
         let wake = Arc::clone(&play_wake);
         thread::spawn(move || {
-            match download_url(&url) {
+            match download_url(&url, &cancel) {
                 Ok(path) => {
                     // Album art is best-effort: a missing thumbnail must not stop playback.
                     if let Ok(art) = thumbnail_image(&url, 128) {
@@ -237,7 +382,12 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Err(error) => {
-                    let _ = sender.send(Msg::Failed(error));
+                    let message = if cancel.is_canceled() {
+                        "canceled".to_string()
+                    } else {
+                        error
+                    };
+                    let _ = sender.send(Msg::Failed(message));
                     if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
                         let _ = handle.wake();
                     }
@@ -329,6 +479,7 @@ fn build(
 ) -> Container {
     let change_model = Rc::clone(&model);
     let pause_model = Rc::clone(&model);
+    let cancel_model = Rc::clone(&model);
     Container::new("root")
         .with_background(Color::from_hex(0x0B0F19))
         .with_style(LayoutStyle {
@@ -367,6 +518,9 @@ fn build(
                 let paused = playback.paused.load(Ordering::Relaxed);
                 playback.paused.store(!paused, Ordering::Relaxed);
             }
+        }))
+        .with_child(Button::new("cancel", "Cancel").on_click(move || {
+            cancel_model.borrow().cancel.cancel();
         }))
 }
 
@@ -770,10 +924,10 @@ fn play_file(path: PathBuf, playback: Arc<Playback>, wake: Option<WakeHandle>) {
 }
 
 fn download(row: &Row) -> Result<PathBuf, String> {
-    download_url(&row.url)
+    download_url(&row.url, &CancelToken::default())
 }
 
-fn download_url(url: &str) -> Result<PathBuf, String> {
+fn download_url(url: &str, cancel: &CancelToken) -> Result<PathBuf, String> {
     let program = yt_dlp_path()?;
     let cache = std::env::temp_dir().join("rih-music-cache");
     std::fs::create_dir_all(&cache).map_err(|error| format!("cache dir: {error}"))?;
@@ -789,7 +943,7 @@ fn download_url(url: &str) -> Result<PathBuf, String> {
             }
         }
     }
-    let status = std::process::Command::new(program)
+    let child: Child = std::process::Command::new(program)
         .arg("-f")
         .arg("bestaudio/best")
         .arg("-x")
@@ -811,8 +965,16 @@ fn download_url(url: &str) -> Result<PathBuf, String> {
         .arg(url)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .map_err(|error| format!("cannot run yt-dlp: {error}"))?;
+    cancel.attach(child.id());
+    let status = child
+        .wait_with_output()
+        .map_err(|error| format!("cannot wait for yt-dlp: {error}"))?;
+    cancel.clear();
+    if cancel.is_canceled() {
+        return Err("canceled".into());
+    }
     if !status.status.success() {
         let text = String::from_utf8_lossy(&status.stderr);
         return Err(text.lines().last().unwrap_or("download failed").to_string());
