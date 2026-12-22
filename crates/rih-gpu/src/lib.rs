@@ -81,13 +81,24 @@ struct BackdropQuad {
     scissor: Option<Rect>,
 }
 
-/// Flattened drawing plan: quads, text, images, paths and translucent layer groups in paint order.
+/// One stroked path segment: a capsule from `from` to `to`.
+#[derive(Debug, Clone, PartialEq)]
+struct StrokeSegment {
+    from: Point,
+    to: Point,
+    half_width: f32,
+    color: Color,
+    scissor: Option<Rect>,
+}
+
+/// Flattened drawing plan: quads, text, images, paths, strokes and translucent layer groups.
 #[derive(Debug, Clone, PartialEq)]
 enum Plan {
     Quad(Quad),
     Text(Vec<GlyphQuad>),
     Image(ImageQuad),
     Path(PathQuad),
+    Stroke(Vec<StrokeSegment>),
     Backdrop(BackdropQuad),
     Layer {
         opacity: f32,
@@ -157,6 +168,8 @@ impl GpuContext {
         collect_glyphs(&plan, &mut glyphs);
         let mut images = Vec::new();
         collect_images(&plan, &mut images);
+        let mut strokes = Vec::new();
+        collect_strokes(&plan, &mut strokes);
         if plan.is_empty() {
             return Some(
                 background
@@ -168,7 +181,9 @@ impl GpuContext {
                     .collect(),
             );
         }
-        self.render_plan(&plan, &quads, &glyphs, &images, width, height, background)
+        self.render_plan(
+            &plan, &quads, &glyphs, &images, &strokes, width, height, background,
+        )
     }
 
     /// Wraps an existing device and queue, for a surface-based presenter.
@@ -196,6 +211,8 @@ impl GpuContext {
         collect_glyphs(&plan, &mut glyphs);
         let mut images = Vec::new();
         collect_images(&plan, &mut images);
+        let mut strokes = Vec::new();
+        collect_strokes(&plan, &mut strokes);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -209,6 +226,7 @@ impl GpuContext {
             &quads,
             &glyphs,
             &images,
+            &strokes,
             width,
             height,
             background,
@@ -228,15 +246,17 @@ impl GpuContext {
         quads: &[&Quad],
         glyphs: &[&GlyphQuad],
         images: &[&ImageQuad],
+        strokes: &[&StrokeSegment],
         width: u32,
         height: u32,
         background: Color,
     ) {
-        let resources = self.create_resources(quads, glyphs, images);
+        let resources = self.create_resources(quads, glyphs, images, strokes);
         let mut cursors = Cursors {
             quad: 0,
             text: 0,
             image: 0,
+            stroke: 0,
         };
         let stencil = self.stencil_view(width, height);
         let clear = background.to_rgba8();
@@ -272,6 +292,7 @@ impl GpuContext {
         quads: &[&Quad],
         glyphs: &[&GlyphQuad],
         images: &[&ImageQuad],
+        strokes: &[&StrokeSegment],
         width: u32,
         height: u32,
         background: Color,
@@ -307,6 +328,7 @@ impl GpuContext {
             quads,
             glyphs,
             images,
+            strokes,
             width,
             height,
             background,
@@ -630,6 +652,24 @@ impl GpuContext {
                     pass.set_vertex_buffer(0, buffer.slice(..));
                     pass.draw(0..6, 0..1);
                 }
+                Plan::Stroke(group) => {
+                    index += 1;
+                    let screen = self.screen_buffer(target_size, origin);
+                    let bind = quad_bind_group(&self.device, &resources.quad_bind_layout, &screen);
+                    let mut pass = begin_pass(encoder, target, stencil, clear.take(), false);
+                    if let Some((x, y, w, h)) = group
+                        .first()
+                        .and_then(|segment| segment.scissor)
+                        .and_then(|clip| scissor_pixels(clip, origin, target_size))
+                    {
+                        pass.set_scissor_rect(x, y, w, h);
+                    }
+                    pass.set_pipeline(&resources.stroke_pipeline);
+                    pass.set_bind_group(0, &bind, &[]);
+                    pass.set_vertex_buffer(0, resources.stroke_instances.slice(..));
+                    pass.draw(0..6, cursors.stroke..cursors.stroke + group.len() as u32);
+                    cursors.stroke += group.len() as u32;
+                }
                 Plan::Layer {
                     opacity,
                     bounds,
@@ -726,6 +766,7 @@ impl GpuContext {
         quads: &[&Quad],
         glyphs: &[&GlyphQuad],
         images: &[&ImageQuad],
+        strokes: &[&StrokeSegment],
     ) -> FrameResources {
         let device = &self.device;
 
@@ -1271,6 +1312,74 @@ impl GpuContext {
             cache: None,
         });
 
+        // Strokes: one capsule instance per path segment.
+        let stroke_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rih-gpu stroke shader"),
+            source: wgpu::ShaderSource::Wgsl(STROKE_SHADER.into()),
+        });
+        let stroke_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rih-gpu stroke pipeline"),
+            layout: Some(&quad_layout),
+            vertex: wgpu::VertexState {
+                module: &stroke_shader,
+                entry_point: Some("vs_stroke"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: (12 * 4) as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x4, 1 => Float32x4, 2 => Float32x4
+                    ],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &stroke_shader,
+                entry_point: Some("fs_stroke"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let stroke_data = strokes
+            .iter()
+            .flat_map(|segment| {
+                [
+                    segment.from.x,
+                    segment.from.y,
+                    segment.to.x,
+                    segment.to.y,
+                    segment.half_width,
+                    0.0,
+                    0.0,
+                    0.0,
+                    segment.color.r,
+                    segment.color.g,
+                    segment.color.b,
+                    segment.color.a,
+                ]
+            })
+            .collect::<Vec<f32>>();
+        let stroke_instances = wgpu::util::DeviceExt::create_buffer_init(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("rih-gpu strokes"),
+                contents: if stroke_data.is_empty() {
+                    &[0_u8; 4]
+                } else {
+                    cast_f32_slice(&stroke_data)
+                },
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        );
+
         FrameResources {
             quad_pipeline,
             composite_pipeline,
@@ -1280,6 +1389,8 @@ impl GpuContext {
             path_cover_pipeline,
             blur_pipeline,
             backdrop_pipeline,
+            stroke_pipeline,
+            stroke_instances,
             quad_bind_layout,
             composite_bind_layout,
             quad_instances,
@@ -1425,6 +1536,7 @@ struct Cursors {
     quad: u32,
     text: u32,
     image: u32,
+    stroke: u32,
 }
 
 /// Per-frame GPU resources shared by every pass.
@@ -1437,6 +1549,8 @@ struct FrameResources {
     path_cover_pipeline: wgpu::RenderPipeline,
     blur_pipeline: wgpu::RenderPipeline,
     backdrop_pipeline: wgpu::RenderPipeline,
+    stroke_pipeline: wgpu::RenderPipeline,
+    stroke_instances: wgpu::Buffer,
     quad_bind_layout: wgpu::BindGroupLayout,
     composite_bind_layout: wgpu::BindGroupLayout,
     quad_instances: wgpu::Buffer,
@@ -1782,6 +1896,61 @@ fn flatten(list: &DisplayList) -> Vec<Plan> {
                         triangles,
                     }));
             }
+            DrawCommand::StrokePath { path, color, width } => {
+                if !width.is_finite() || *width <= 0.0 || !color.a.is_finite() || color.a <= 0.0 {
+                    continue;
+                }
+                let scale = transform.m[0].min(transform.m[3]).max(0.0);
+                let half_width = width * 0.5 * scale;
+                if half_width <= 0.0 {
+                    continue;
+                }
+                let scissor = current_clip(&clips);
+                let mut segments = Vec::new();
+                for contour in rih_render::flattened_contours_with_closure(path) {
+                    let points: Vec<Point> = contour
+                        .points
+                        .iter()
+                        .filter_map(|point| transform_point(transform, *point))
+                        .collect();
+                    if points.len() < 2 {
+                        continue;
+                    }
+                    let mut push = |from: Point, to: Point| {
+                        if let Some(clip) = scissor {
+                            let bounds = Rect::new(
+                                from.x.min(to.x) - half_width - 1.0,
+                                from.y.min(to.y) - half_width - 1.0,
+                                (from.x - to.x).abs() + (half_width + 1.0) * 2.0,
+                                (from.y - to.y).abs() + (half_width + 1.0) * 2.0,
+                            );
+                            if bounds.intersect(&clip).is_none() {
+                                return;
+                            }
+                        }
+                        segments.push(StrokeSegment {
+                            from,
+                            to,
+                            half_width,
+                            color: *color,
+                            scissor,
+                        });
+                    };
+                    for pair in points.windows(2) {
+                        push(pair[0], pair[1]);
+                    }
+                    if contour.closed {
+                        push(points[points.len() - 1], points[0]);
+                    }
+                }
+                if !segments.is_empty() {
+                    frames
+                        .last_mut()
+                        .expect("root frame is always present")
+                        .plans
+                        .push(Plan::Stroke(segments));
+                }
+            }
             DrawCommand::PushClip { rect, .. } => {
                 let rect = transform_rect(*rect, transform).unwrap_or(Rect::ZERO);
                 clips.push(match current_clip(&clips) {
@@ -1885,6 +2054,16 @@ fn plan_bounds(plans: &[Plan]) -> Option<Rect> {
             Plan::Image(image) => include(image.rect),
             Plan::Path(path) => include(path.bounds),
             Plan::Backdrop(backdrop) => include(backdrop.rect),
+            Plan::Stroke(segments) => {
+                for segment in segments {
+                    include(Rect::new(
+                        segment.from.x.min(segment.to.x) - segment.half_width,
+                        segment.from.y.min(segment.to.y) - segment.half_width,
+                        (segment.from.x - segment.to.x).abs() + segment.half_width * 2.0,
+                        (segment.from.y - segment.to.y).abs() + segment.half_width * 2.0,
+                    ));
+                }
+            }
             Plan::Layer { bounds, .. } => {
                 if let Some(rect) = bounds {
                     include(*rect);
@@ -1899,7 +2078,11 @@ fn collect_quads<'a>(plans: &'a [Plan], quads: &mut Vec<&'a Quad>) {
     for plan in plans {
         match plan {
             Plan::Quad(quad) => quads.push(quad),
-            Plan::Text(_) | Plan::Image(_) | Plan::Path(_) | Plan::Backdrop(_) => {}
+            Plan::Text(_)
+            | Plan::Image(_)
+            | Plan::Path(_)
+            | Plan::Backdrop(_)
+            | Plan::Stroke(_) => {}
             Plan::Layer { children, .. } => collect_quads(children, quads),
         }
     }
@@ -1908,7 +2091,11 @@ fn collect_quads<'a>(plans: &'a [Plan], quads: &mut Vec<&'a Quad>) {
 fn collect_glyphs<'a>(plans: &'a [Plan], glyphs: &mut Vec<&'a GlyphQuad>) {
     for plan in plans {
         match plan {
-            Plan::Quad(_) | Plan::Image(_) | Plan::Path(_) | Plan::Backdrop(_) => {}
+            Plan::Quad(_)
+            | Plan::Image(_)
+            | Plan::Path(_)
+            | Plan::Backdrop(_)
+            | Plan::Stroke(_) => {}
             Plan::Text(group) => glyphs.extend(group.iter()),
             Plan::Layer { children, .. } => collect_glyphs(children, glyphs),
         }
@@ -1918,9 +2105,20 @@ fn collect_glyphs<'a>(plans: &'a [Plan], glyphs: &mut Vec<&'a GlyphQuad>) {
 fn collect_images<'a>(plans: &'a [Plan], images: &mut Vec<&'a ImageQuad>) {
     for plan in plans {
         match plan {
-            Plan::Quad(_) | Plan::Text(_) | Plan::Path(_) | Plan::Backdrop(_) => {}
+            Plan::Quad(_) | Plan::Text(_) | Plan::Path(_) | Plan::Backdrop(_) | Plan::Stroke(_) => {
+            }
             Plan::Image(image) => images.push(image),
             Plan::Layer { children, .. } => collect_images(children, images),
+        }
+    }
+}
+
+fn collect_strokes<'a>(plans: &'a [Plan], segments: &mut Vec<&'a StrokeSegment>) {
+    for plan in plans {
+        match plan {
+            Plan::Stroke(group) => segments.extend(group.iter()),
+            Plan::Layer { children, .. } => collect_strokes(children, segments),
+            _ => {}
         }
     }
 }
@@ -2308,8 +2506,88 @@ fn fs_path() -> @location(0) vec4<f32> {
 }
 "#;
 
-const BLUR_SHADER: &str = r#"
-struct BlurParams {
+const STROKE_SHADER: &str = r#"
+struct Screen {
+    size: vec2<f32>,
+    origin: vec2<f32>,
+};
+@group(0) @binding(0) var<uniform> screen: Screen;
+
+fn corner(index: u32) -> vec2<f32> {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(1.0, 1.0),
+    );
+    return corners[index];
+}
+
+struct StrokeInstance {
+    @location(0) segment: vec4<f32>,
+    @location(1) params: vec4<f32>,
+    @location(2) color: vec4<f32>,
+};
+
+struct StrokeOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) local: vec2<f32>,
+    @location(1) segment: vec4<f32>,
+    @location(2) half_width: f32,
+    @location(3) color: vec4<f32>,
+};
+
+@vertex
+fn vs_stroke(@builtin(vertex_index) vertex_index: u32, instance: StrokeInstance) -> StrokeOut {
+    let start = instance.segment.xy;
+    let to = instance.segment.zw;
+    let half_width = instance.params.x;
+    let padding = half_width + 1.0;
+    let min_corner = min(start, to) - vec2<f32>(padding);
+    let max_corner = max(start, to) + vec2<f32>(padding);
+    let c = corner(vertex_index);
+    let position = min_corner + c * (max_corner - min_corner);
+    let local_position = position - screen.origin;
+    var out: StrokeOut;
+    out.position = vec4<f32>(
+        local_position.x / screen.size.x * 2.0 - 1.0,
+        1.0 - local_position.y / screen.size.y * 2.0,
+        0.0,
+        1.0,
+    );
+    out.local = position;
+    out.segment = instance.segment;
+    out.half_width = half_width;
+    out.color = instance.color;
+    return out;
+}
+
+@fragment
+fn fs_stroke(in: StrokeOut) -> @location(0) vec4<f32> {
+    // Distance to the segment gives round caps and joins for free.
+    let start = in.segment.xy;
+    let to = in.segment.zw;
+    let direction = to - start;
+    let length_squared = dot(direction, direction);
+    var t = 0.0;
+    if (length_squared > 0.0) {
+        t = clamp(dot(in.local - start, direction) / length_squared, 0.0, 1.0);
+    }
+    let closest = start + direction * t;
+    let distance = length(in.local - closest);
+    let coverage = clamp(in.half_width + 0.5 - distance, 0.0, 1.0);
+    var color = in.color;
+    color.a = color.a * coverage;
+    if (color.a <= 0.0) {
+        discard;
+    }
+    return color;
+}
+"#;
+
+const BLUR_SHADER: &str = r#"struct BlurParams {
     direction: vec2<f32>,
     radius: f32,
     _pad: f32,
@@ -3185,6 +3463,37 @@ mod tests {
         });
         // Box-blur averaging is float on the GPU and integer-rounded in software.
         compare_with_tolerance(&list, 64, 48, 10);
+    }
+
+    #[test]
+    fn strokes_match_the_software_rasterizer() {
+        let mut list = DisplayList::new();
+        // An open polyline: round caps and joins, no closing segment.
+        let mut builder = rih_render::PathBuilder::new();
+        builder
+            .move_to(8.0, 8.0)
+            .line_to(40.0, 12.0)
+            .line_to(20.0, 36.0);
+        list.push(DrawCommand::StrokePath {
+            path: builder.build(),
+            color: Color::from_hex(0xFF8844),
+            width: 4.0,
+        });
+        // A closed contour: the closing segment is drawn too.
+        let mut builder = rih_render::PathBuilder::new();
+        builder
+            .move_to(8.0, 40.0)
+            .line_to(40.0, 40.0)
+            .line_to(40.0, 20.0)
+            .close();
+        list.push(DrawCommand::StrokePath {
+            path: builder.build(),
+            color: Color::from_hex(0x44AAFF),
+            width: 3.0,
+        });
+        // Segment AA edges double-blend where capsules overlap at joins; the
+        // interior (where a union pass would be exact) must still match.
+        compare_interior(&list, 64, 48, 3);
     }
 
     #[test]

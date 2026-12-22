@@ -293,6 +293,26 @@ pub fn flattened_contours(path: &Path) -> Vec<Vec<Point>> {
         .collect()
 }
 
+/// A flattened path contour in logical units.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlatContour {
+    pub points: Vec<Point>,
+    /// Whether the source path explicitly closed this contour.
+    pub closed: bool,
+}
+
+/// Flattens a path into contours that remember whether they were closed, which
+/// stroking needs (a closed contour strokes its closing segment; an open one does not).
+pub fn flattened_contours_with_closure(path: &Path) -> Vec<FlatContour> {
+    flatten_path(path)
+        .into_iter()
+        .map(|contour| FlatContour {
+            points: contour.points,
+            closed: contour.closed,
+        })
+        .collect()
+}
+
 /// Rasterizes all currently supported commands in `list` into `fb` using one-shot scratch.
 ///
 /// Use [`Rasterizer`] when repeatedly rendering frames so layer and filter scratch can be reused.
