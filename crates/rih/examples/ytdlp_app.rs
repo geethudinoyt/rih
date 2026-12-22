@@ -113,6 +113,8 @@ enum Screen {
     Search,
     Library,
     Queue,
+    /// Full-screen player, opened from the album art.
+    NowPlaying,
 }
 
 impl Screen {
@@ -124,6 +126,7 @@ impl Screen {
             Screen::Search => "Search",
             Screen::Library => "Library",
             Screen::Queue => "Queue",
+            Screen::NowPlaying => "Now",
         }
     }
 
@@ -132,6 +135,7 @@ impl Screen {
             "home" => Screen::Home,
             "library" => Screen::Library,
             "queue" => Screen::Queue,
+            "now" | "now-playing" => Screen::NowPlaying,
             _ => Screen::Search,
         }
     }
@@ -924,40 +928,7 @@ fn transport_button(id: &str, label: &str, tokens: Tokens) -> Button {
 }
 
 fn player_bar(model: Shared, runtime: Option<Runtime>, tokens: Tokens) -> Container {
-    let toggle_model = Rc::clone(&model);
-    let toggle = transport_button("toggle", "Pause", tokens).on_click(move || {
-        if let Some(playback) = toggle_model.borrow().playback.clone() {
-            let paused = playback.paused.load(Ordering::Relaxed);
-            playback.paused.store(!paused, Ordering::Relaxed);
-        }
-    });
-
-    let previous_model = Rc::clone(&model);
-    let previous_runtime = runtime.clone();
-    let previous = transport_button("previous", "<", tokens).on_click(move || {
-        let target = {
-            let model = previous_model.borrow();
-            model.current.and_then(|current| current.checked_sub(1))
-        };
-        if let Some(target) = target {
-            start_play(&previous_model, target, &previous_runtime);
-        }
-    });
-
-    let next_model = Rc::clone(&model);
-    let next_runtime = runtime.clone();
-    let next = transport_button("next", ">", tokens).on_click(move || {
-        let target = {
-            let model = next_model.borrow();
-            model
-                .current
-                .map(|current| current + 1)
-                .filter(|next| *next < model.queue.len())
-        };
-        if let Some(target) = target {
-            start_play(&next_model, target, &next_runtime);
-        }
-    });
+    let transport = transport_row("bar-", Rc::clone(&model), runtime, tokens);
 
     let volume_model = Rc::clone(&model);
     let mix_model = Rc::clone(&model);
@@ -1041,16 +1012,73 @@ fn player_bar(model: Shared, runtime: Option<Runtime>, tokens: Tokens) -> Contai
                 )),
         )
         .with_child(SeekBar {
+            id: "seek".to_string(),
             model: Rc::clone(&model),
             drag: None,
             focused: false,
         })
-        .with_child(previous)
-        .with_child(toggle)
-        .with_child(next)
+        .with_child(transport)
         .with_child(mix)
         .with_child(repeat)
         .with_child(volume)
+}
+
+/// Previous / play-pause / next controls. `prefix` keeps the widget IDs unique
+/// when two transport rows are on screen in different places.
+fn transport_row(
+    prefix: &str,
+    model: Shared,
+    runtime: Option<Runtime>,
+    tokens: Tokens,
+) -> Container {
+    let toggle_model = Rc::clone(&model);
+    let toggle =
+        transport_button(&format!("{prefix}toggle"), "Pause", tokens).on_click(move || {
+            if let Some(playback) = toggle_model.borrow().playback.clone() {
+                let paused = playback.paused.load(Ordering::Relaxed);
+                playback.paused.store(!paused, Ordering::Relaxed);
+            }
+        });
+
+    let previous_model = Rc::clone(&model);
+    let previous_runtime = runtime.clone();
+    let previous =
+        transport_button(&format!("{prefix}previous"), "<", tokens).on_click(move || {
+            let target = {
+                let model = previous_model.borrow();
+                model.current.and_then(|current| current.checked_sub(1))
+            };
+            if let Some(target) = target {
+                start_play(&previous_model, target, &previous_runtime);
+            }
+        });
+
+    let next_model = Rc::clone(&model);
+    let next_runtime = runtime;
+    let next = transport_button(&format!("{prefix}next"), ">", tokens).on_click(move || {
+        let target = {
+            let model = next_model.borrow();
+            model
+                .current
+                .map(|current| current + 1)
+                .filter(|next| *next < model.queue.len())
+        };
+        if let Some(target) = target {
+            start_play(&next_model, target, &next_runtime);
+        }
+    });
+
+    let mut row = Container::new(format!("{prefix}transport")).with_style(LayoutStyle {
+        direction: FlexDirection::Row,
+        align_items: AlignItems::Center,
+        gap: 4.0,
+        auto_size: true,
+        ..LayoutStyle::default()
+    });
+    row.children.push(Box::new(previous));
+    row.children.push(Box::new(toggle));
+    row.children.push(Box::new(next));
+    row
 }
 
 fn screen_widget(model: Shared, screen: Screen, runtime: Option<Runtime>) -> Box<dyn Widget> {
@@ -1059,7 +1087,88 @@ fn screen_widget(model: Shared, screen: Screen, runtime: Option<Runtime>) -> Box
         Screen::Search => Box::new(search_screen(model, runtime)),
         Screen::Library => Box::new(library_screen(model, runtime)),
         Screen::Queue => Box::new(queue_screen(model, runtime)),
+        Screen::NowPlaying => Box::new(now_playing_screen(model, runtime)),
     }
+}
+
+/// Full-screen player: large art, title, seek and transport.
+fn now_playing_screen(model: Shared, runtime: Option<Runtime>) -> Container {
+    let tokens = Tokens::dark();
+    let transport = transport_row("now-", Rc::clone(&model), runtime, tokens);
+    let back_model = Rc::clone(&model);
+
+    screen_column("now-screen")
+        .with_child(
+            Container::new("now-header")
+                .with_style(LayoutStyle {
+                    direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    gap: tokens.space_s,
+                    auto_size: true,
+                    ..LayoutStyle::default()
+                })
+                .with_child(
+                    Button::new("now-back", "Back")
+                        .with_tokens(tokens)
+                        .on_click(move || back_model.borrow_mut().screen = Screen::Home),
+                )
+                .with_child(
+                    Text::new("now-heading", "Now playing")
+                        .with_size(tokens.text_title)
+                        .with_tokens(tokens),
+                ),
+        )
+        .with_child(
+            Container::new("now-center")
+                .with_style(LayoutStyle {
+                    direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    gap: tokens.space_m,
+                    flex_grow: 1.0,
+                    ..LayoutStyle::default()
+                })
+                .with_child(ArtView {
+                    id: "now-art".to_string(),
+                    model: Rc::clone(&model),
+                    size: 272.0,
+                })
+                .with_child(LiveText::new(
+                    "now-title",
+                    Rc::clone(&model),
+                    |model| {
+                        model
+                            .playback
+                            .as_ref()
+                            .map(|playback| playback.title.clone())
+                            .unwrap_or_else(|| "Nothing playing".to_string())
+                    },
+                    tokens.text_display,
+                    tokens.text,
+                ))
+                .with_child(LiveText::new(
+                    "now-status",
+                    Rc::clone(&model),
+                    |model| model.status.clone(),
+                    tokens.text_body,
+                    tokens.text_muted,
+                ))
+                .with_child(
+                    Container::new("now-seek-holder")
+                        .with_style(LayoutStyle {
+                            width: Some(420.0),
+                            height: Some(28.0),
+                            ..LayoutStyle::default()
+                        })
+                        .with_child(SeekBar {
+                            id: "now-seek".to_string(),
+                            model: Rc::clone(&model),
+                            drag: None,
+                            focused: false,
+                        }),
+                )
+                .with_child(transport),
+        )
 }
 
 fn screen_column(id: &str) -> Container {
@@ -1856,8 +1965,21 @@ impl Widget for ArtView {
         }
     }
 
-    fn on_event(&mut self, _event: &Event, _bounds: Rect) -> bool {
+    fn on_event(&mut self, event: &Event, bounds: Rect) -> bool {
+        if let Event::PointerDown(pointer) = event {
+            if pointer.button == Some(rih_core::PointerButton::Primary)
+                && bounds.contains(pointer.position)
+            {
+                // Clicking the art opens the full-screen player.
+                self.model.borrow_mut().screen = Screen::NowPlaying;
+                return true;
+            }
+        }
         false
+    }
+
+    fn cursor(&self) -> rih_core::Cursor {
+        rih_core::Cursor::Pointer
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
@@ -1869,6 +1991,7 @@ impl Widget for ArtView {
 
 /// Progress track with click-and-drag seeking.
 struct SeekBar {
+    id: String,
     model: Shared,
     drag: Option<u64>,
     focused: bool,
@@ -1885,7 +2008,7 @@ fn progress_track(bounds: Rect) -> Rect {
 
 impl Widget for SeekBar {
     fn id(&self) -> &str {
-        "seek"
+        &self.id
     }
 
     fn layout_style(&self) -> LayoutStyle {
@@ -2007,7 +2130,7 @@ impl Widget for SeekBar {
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
-        let mut node = SemanticNode::new("seek", SemanticRole::Container, bounds);
+        let mut node = SemanticNode::new(&self.id, SemanticRole::Container, bounds);
         node.label = Some("Progress".to_string());
         node.value = self
             .model
@@ -2740,6 +2863,26 @@ mod tests {
             .finished
             .store(true, Ordering::Relaxed);
         assert!(next_after_finish(&model_ref).is_none());
+    }
+
+    #[test]
+    fn now_playing_screen_renders_big_art_title_seek_and_transport() {
+        let model = demo_model();
+        model.borrow_mut().screen = Screen::NowPlaying;
+        let (framebuffer, semantics) = render_with_semantics(&model);
+        let background = Color::from_hex(0x0B0F19).to_rgba8();
+
+        for id in ["now-art", "now-title", "now-seek", "now-transport"] {
+            let bounds = bounds_of(&semantics, id).unwrap_or_else(|| panic!("{id} is missing"));
+            assert!(
+                painted(&framebuffer, bounds, background),
+                "{id} painted nothing"
+            );
+        }
+        // The full-screen art is bigger than the player-bar art.
+        let big = bounds_of(&semantics, "now-art").unwrap();
+        let small = bounds_of(&semantics, "player-art").unwrap();
+        assert!(big.size.width > small.size.width);
     }
 
     #[test]
