@@ -59,6 +59,9 @@ pub enum Event {
         id: u64,
         kind: PointerKind,
     },
+    /// Wheel or trackpad scroll. Positive deltas move toward the end of the content
+    /// (down or right), matching browser wheel deltas; backends with the opposite
+    /// sign convention normalize here.
     Scroll {
         delta_x: f32,
         delta_y: f32,

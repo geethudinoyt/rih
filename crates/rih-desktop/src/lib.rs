@@ -806,7 +806,13 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
                         physical_to_logical_scroll_delta(position, self.scale_factor)
                     }
                 };
-                self.handle_input(Event::Scroll { delta_x, delta_y });
+                // winit reports positive deltas when the content should move down/right;
+                // `Event::Scroll` uses the browser convention where positive deltas move
+                // toward the end of the content, so flip the sign at this boundary.
+                self.handle_input(Event::Scroll {
+                    delta_x: -delta_x,
+                    delta_y: -delta_y,
+                });
             }
             WindowEvent::Touch(touch) => {
                 let pointer = PointerEvent {
@@ -915,6 +921,10 @@ fn logical_key_name(key: &Key) -> String {
         Key::Named(NamedKey::Delete) => "Delete".to_string(),
         Key::Named(NamedKey::ArrowLeft) => "ArrowLeft".to_string(),
         Key::Named(NamedKey::ArrowRight) => "ArrowRight".to_string(),
+        Key::Named(NamedKey::ArrowUp) => "ArrowUp".to_string(),
+        Key::Named(NamedKey::ArrowDown) => "ArrowDown".to_string(),
+        Key::Named(NamedKey::PageUp) => "PageUp".to_string(),
+        Key::Named(NamedKey::PageDown) => "PageDown".to_string(),
         Key::Named(NamedKey::Home) => "Home".to_string(),
         Key::Named(NamedKey::End) => "End".to_string(),
         _ => format!("{key:?}"),
