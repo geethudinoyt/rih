@@ -25,6 +25,14 @@ use rih_desktop::{run_with_wake, DesktopOptions, WakeHandle};
 
 type Shared = Rc<RefCell<Model>>;
 
+/// Messages from worker threads back to the UI thread, delivered through the wake handle.
+enum Msg {
+    Rows(Vec<Row>),
+    Art(Arc<Image>),
+    Started,
+    Failed(String),
+}
+
 #[derive(Clone)]
 struct Row {
     title: String,
@@ -37,6 +45,7 @@ struct Model {
     status: String,
     rows: Vec<Row>,
     playback: Option<Arc<Playback>>,
+    art: Option<Arc<Image>>,
 }
 
 struct Playback {
@@ -152,7 +161,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let playback = Playback::new("Nujabes - Feather".to_string());
             playback.duration_ms.store(175_000, Ordering::Relaxed);
             playback.position_ms.store(68_000, Ordering::Relaxed);
-            model.borrow_mut().playback = Some(playback);
+            let mut state = model.borrow_mut();
+            state.playback = Some(playback);
+            // No network fetch in a snapshot, so preview the art slot with a synthetic cover.
+            state.art = Some(sample_art(128));
         }
         let mut app = UiApp::new(build(Rc::clone(&model), || {}, |_, _| {}));
         let size = Size::new(760.0, 580.0);
@@ -201,17 +213,26 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
         let sender = play_sender.clone();
         let wake = Arc::clone(&play_wake);
         thread::spawn(move || {
-            let result = download_url(&url);
-            match result {
+            match download_url(&url) {
                 Ok(path) => {
-                    let _ = sender.send(Ok(Vec::new()));
+                    // Album art is best-effort: a missing thumbnail must not stop playback.
+                    if let Ok(art) = thumbnail_image(&url, 128) {
+                        let _ = sender.send(Msg::Art(art));
+                        if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
+                            let _ = handle.wake();
+                        }
+                    }
+                    let _ = sender.send(Msg::Started);
                     if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
                         let _ = handle.wake();
                         play_file(path, playback, Some(handle));
                     }
                 }
                 Err(error) => {
-                    let _ = sender.send(Err(error));
+                    let _ = sender.send(Msg::Failed(error));
+                    if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
+                        let _ = handle.wake();
+                    }
                 }
             }
         });
@@ -238,7 +259,14 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
             let sender = boot_sender.clone();
             let wake = Arc::clone(&boot_wake);
             thread::spawn(move || {
-                let _ = sender.send(search("lofi hip hop"));
+                match search("lofi hip hop") {
+                    Ok(rows) => {
+                        let _ = sender.send(Msg::Rows(rows));
+                    }
+                    Err(error) => {
+                        let _ = sender.send(Msg::Failed(error));
+                    }
+                }
                 if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
                     let _ = handle.wake();
                 }
@@ -247,15 +275,15 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
         move |_app| {
             // Progress repaints arrive here; the audio thread wakes us every 100 ms.
             let mut model = wake_model.borrow_mut();
-            while let Ok(result) = receiver.try_recv() {
-                match result {
-                    Ok(rows) => {
-                        if !rows.is_empty() {
-                            model.status = format!("{} results", rows.len());
-                            model.rows = rows;
-                        }
+            while let Ok(message) = receiver.try_recv() {
+                match message {
+                    Msg::Rows(rows) => {
+                        model.status = format!("{} results", rows.len());
+                        model.rows = rows;
                     }
-                    Err(error) => model.status = format!("failed: {error}"),
+                    Msg::Art(art) => model.art = Some(art),
+                    Msg::Started => {}
+                    Msg::Failed(error) => model.status = format!("failed: {error}"),
                 }
             }
             if let Some(playback) = &model.playback {
@@ -273,13 +301,13 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn spawn_search(
-    query: String,
-    sender: Sender<Result<Vec<Row>, String>>,
-    wake: Arc<Mutex<Option<WakeHandle>>>,
-) {
+fn spawn_search(query: String, sender: Sender<Msg>, wake: Arc<Mutex<Option<WakeHandle>>>) {
     thread::spawn(move || {
-        let _ = sender.send(search(&query));
+        let message = match search(&query) {
+            Ok(rows) => Msg::Rows(rows),
+            Err(error) => Msg::Failed(error),
+        };
+        let _ = sender.send(message);
         if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
             let _ = handle.wake();
         }
@@ -297,6 +325,7 @@ fn build(
         .with_background(Color::from_hex(0x0B0F19))
         .with_style(LayoutStyle {
             direction: FlexDirection::Column,
+            align_items: AlignItems::Stretch,
             padding: Edges::all(18.0),
             gap: 10.0,
             ..LayoutStyle::default()
@@ -314,7 +343,13 @@ fn build(
         .with_child(Status {
             model: Rc::clone(&model),
         })
-        .with_child(Rows::new(model.clone(), on_play))
+        .with_child(
+            Scrollable::new("results")
+                .with_scrollbar_width(6.0)
+                .with_radius(BorderRadius::all(8.0))
+                .with_accessible_label("Search results")
+                .with_child(Rows::new(model.clone(), on_play)),
+        )
         .with_child(Player {
             model: Rc::clone(&model),
         })
@@ -380,8 +415,9 @@ impl Widget for Rows {
     }
 
     fn layout_style(&self) -> LayoutStyle {
+        let rows = self.model.borrow().rows.len();
         LayoutStyle {
-            flex_grow: 1.0,
+            height: Some(rows.max(1) as f32 * 30.0 + 12.0),
             ..LayoutStyle::default()
         }
     }
@@ -389,7 +425,7 @@ impl Widget for Rows {
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
         let model = self.model.borrow();
         let mut y = bounds.origin.y + 6.0;
-        for (index, row) in model.rows.iter().take(9).enumerate() {
+        for (index, row) in model.rows.iter().enumerate() {
             list.push(DrawCommand::FillRect {
                 rect: Rect::new(bounds.origin.x, y - 4.0, bounds.size.width, 30.0),
                 brush: Brush::Solid(Color::from_hex(if index % 2 == 0 {
@@ -495,7 +531,7 @@ impl Widget for Player {
 
     fn layout_style(&self) -> LayoutStyle {
         LayoutStyle {
-            height: Some(34.0),
+            height: Some(86.0),
             width: Some(680.0),
             ..LayoutStyle::default()
         }
@@ -503,10 +539,35 @@ impl Widget for Player {
 
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
         let model = self.model.borrow();
+        let art = Rect::new(bounds.origin.x, bounds.origin.y + 4.0, 76.0, 76.0);
+        match &model.art {
+            Some(image) => list.push(DrawCommand::DrawImage {
+                rect: art,
+                image: Arc::clone(image),
+                radius: BorderRadius::all(12.0),
+                opacity: 1.0,
+            }),
+            None => list.push(DrawCommand::FillRect {
+                rect: art,
+                brush: Brush::LinearGradient(LinearGradient {
+                    start: Point::new(0.0, 0.0),
+                    end: Point::new(1.0, 1.0),
+                    stops: vec![
+                        GradientStop::new(0.0, Color::from_hex(0x2A3145)),
+                        GradientStop::new(1.0, Color::from_hex(0x141A28)),
+                    ],
+                }),
+                radius: BorderRadius::all(12.0),
+                border: None,
+                shadows: Vec::new(),
+                backdrop: None,
+            }),
+        }
+
         let track = Rect::new(
-            bounds.origin.x,
-            bounds.origin.y + 12.0,
-            bounds.size.width,
+            art.max_x() + 12.0,
+            bounds.origin.y + 44.0,
+            bounds.size.width - art.size.width - 20.0,
             6.0,
         );
         list.push(DrawCommand::FillRect {
@@ -520,6 +581,12 @@ impl Widget for Player {
         let Some(playback) = &model.playback else {
             return;
         };
+        list.push(DrawCommand::DrawText {
+            origin: Point::new(art.max_x() + 12.0, bounds.origin.y + 16.0),
+            text: playback.title.clone(),
+            color: Color::from_hex(0xDCE3F0),
+            font_size: 14.0,
+        });
         let progress = playback.progress();
         if progress > 0.0 {
             list.push(DrawCommand::FillRect {
@@ -732,6 +799,16 @@ fn search(query: &str) -> Result<Vec<Row>, String> {
 /// yt-dlp needs ffmpeg on PATH to extract audio. Locate it and pass it explicitly,
 /// so the app works even when the shell that started it has a stale PATH.
 fn ffmpeg_location() -> Vec<String> {
+    match ffmpeg_program().as_deref().and_then(|path| path.parent()) {
+        Some(dir) if !dir.as_os_str().is_empty() => {
+            vec!["--ffmpeg-location".to_string(), dir.display().to_string()]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Finds an ffmpeg executable: PATH first, then a WinGet install (versioned folder).
+fn ffmpeg_program() -> Option<PathBuf> {
     if std::process::Command::new("ffmpeg")
         .arg("-version")
         .stdout(Stdio::null())
@@ -739,15 +816,14 @@ fn ffmpeg_location() -> Vec<String> {
         .status()
         .is_ok()
     {
-        return Vec::new();
+        return Some(PathBuf::from("ffmpeg"));
     }
-    // WinGet installs ffmpeg into a versioned folder, so scan for it.
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
-    let packages = std::path::PathBuf::from(local)
+    let packages = PathBuf::from(local)
         .join("Microsoft")
         .join("WinGet")
         .join("Packages");
-    let mut found: Option<std::path::PathBuf> = None;
+    let mut found: Option<PathBuf> = None;
     if let Ok(entries) = std::fs::read_dir(&packages) {
         for entry in entries.flatten() {
             if !entry
@@ -767,11 +843,91 @@ fn ffmpeg_location() -> Vec<String> {
             }
         }
     }
-    match found.and_then(|path| path.parent().map(|dir| dir.display().to_string())) {
-        Some(dir) => vec!["--ffmpeg-location".to_string(), dir],
-        None => Vec::new(),
-    }
+    found
 }
+
+/// Downloads the thumbnail for `url` and converts it to a square RGBA image with ffmpeg.
+fn thumbnail_image(url: &str, size: u32) -> Result<Arc<Image>, String> {
+    let program = yt_dlp_path()?;
+    let cache = std::env::temp_dir().join("rih-music-cache");
+    std::fs::create_dir_all(&cache).map_err(|error| format!("cache dir: {error}"))?;
+    let id = url.rsplit('=').next().unwrap_or_default().to_string();
+    let is_thumb = |name: &str| {
+        name.starts_with(&format!("{id}.")) && !name.ends_with(".mp3") && !name.ends_with(".part")
+    };
+
+    let cached = std::fs::read_dir(&cache).ok().and_then(|entries| {
+        entries.flatten().map(|entry| entry.path()).find(|path| {
+            path.file_name()
+                .is_some_and(|name| is_thumb(&name.to_string_lossy()))
+        })
+    });
+    let thumb = match cached {
+        Some(path) => path,
+        None => {
+            let status = std::process::Command::new(program)
+                .arg("--skip-download")
+                .arg("--write-thumbnail")
+                .arg("--no-playlist")
+                .args(ffmpeg_location())
+                .arg("-o")
+                .arg(cache.join("%(id)s.%(ext)s"))
+                .arg(url)
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .output()
+                .map_err(|error| format!("cannot run yt-dlp: {error}"))?;
+            if !status.status.success() {
+                let text = String::from_utf8_lossy(&status.stderr);
+                return Err(text
+                    .lines()
+                    .last()
+                    .unwrap_or("thumbnail download failed")
+                    .to_string());
+            }
+            std::fs::read_dir(&cache)
+                .map_err(|error| format!("cache dir: {error}"))?
+                .flatten()
+                .map(|entry| entry.path())
+                .find(|path| {
+                    path.file_name()
+                        .is_some_and(|name| is_thumb(&name.to_string_lossy()))
+                })
+                .ok_or_else(|| "yt-dlp wrote no thumbnail".to_string())?
+        }
+    };
+
+    let ffmpeg =
+        ffmpeg_program().ok_or("ffmpeg not found; install it with: winget install Gyan.FFmpeg")?;
+    let filter =
+        format!("scale={size}:{size}:force_original_aspect_ratio=increase,crop={size}:{size}");
+    let output = std::process::Command::new(ffmpeg)
+        .args(["-v", "error", "-y", "-i"])
+        .arg(&thumb)
+        .args([
+            "-vf",
+            &filter,
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("cannot run ffmpeg: {error}"))?;
+    if !output.status.success() {
+        let text = String::from_utf8_lossy(&output.stderr);
+        return Err(text.lines().last().unwrap_or("ffmpeg failed").to_string());
+    }
+    Image::from_rgba(size, size, output.stdout)
+        .map(Arc::new)
+        .ok_or_else(|| "thumbnail decode produced unexpected bytes".to_string())
+}
+
 fn yt_dlp_path() -> Result<String, String> {
     let candidates = [
         "yt-dlp".to_string(),
@@ -826,6 +982,32 @@ fn field(line: &str, name: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Synthetic album cover for headless previews, which cannot fetch a thumbnail.
+fn sample_art(size: u32) -> Arc<Image> {
+    let mut pixels = Vec::with_capacity((size * size * 4) as usize);
+    let last = (size - 1).max(1) as f32;
+    for y in 0..size {
+        for x in 0..size {
+            let fx = x as f32 / last;
+            let fy = y as f32 / last;
+            let dx = fx - 0.5;
+            let dy = fy - 0.5;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let ring = ((distance * 14.0).sin() * 0.5 + 0.5) * (1.0 - distance * 1.6).max(0.0);
+            let red = 0.22 + ring * 0.62 + fy * 0.12;
+            let green = 0.12 + fx * 0.32 + ring * 0.24;
+            let blue = 0.55 - fy * 0.22 + ring * 0.4;
+            pixels.extend_from_slice(&[
+                (red.clamp(0.0, 1.0) * 255.0) as u8,
+                (green.clamp(0.0, 1.0) * 255.0) as u8,
+                (blue.clamp(0.0, 1.0) * 255.0) as u8,
+                255,
+            ]);
+        }
+    }
+    Arc::new(Image::from_rgba(size, size, pixels).expect("sample art is well formed"))
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
