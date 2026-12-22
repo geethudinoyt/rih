@@ -16,7 +16,7 @@ use std::process::{Child, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -106,16 +106,71 @@ struct Row {
     url: String,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum Screen {
+    #[default]
+    Home,
+    Search,
+    Library,
+    Queue,
+}
+
+impl Screen {
+    const ALL: [Screen; 4] = [Screen::Home, Screen::Search, Screen::Library, Screen::Queue];
+
+    fn label(self) -> &'static str {
+        match self {
+            Screen::Home => "Home",
+            Screen::Search => "Search",
+            Screen::Library => "Library",
+            Screen::Queue => "Queue",
+        }
+    }
+
+    fn from_name(name: &str) -> Screen {
+        match name {
+            "home" => Screen::Home,
+            "library" => Screen::Library,
+            "queue" => Screen::Queue,
+            _ => Screen::Search,
+        }
+    }
+}
+
 struct Model {
+    screen: Screen,
     query: String,
     status: String,
     rows: Vec<Row>,
+    queue: Vec<Row>,
+    current: Option<usize>,
     playback: Option<Arc<Playback>>,
     art: Option<Arc<Image>>,
+    volume: f32,
+    /// Bumped whenever a screen's content changes structurally.
+    revision: u64,
     cancel: CancelToken,
     /// Cancels the in-flight next-track prefetch.
     prefetch: CancelToken,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        Self {
+            screen: Screen::default(),
+            query: String::new(),
+            status: String::new(),
+            rows: Vec::new(),
+            queue: Vec::new(),
+            current: None,
+            playback: None,
+            art: None,
+            volume: 0.8,
+            revision: 0,
+            cancel: CancelToken::default(),
+            prefetch: CancelToken::default(),
+        }
+    }
 }
 
 struct Playback {
@@ -126,6 +181,8 @@ struct Playback {
     stop: AtomicBool,
     /// Pending seek target in milliseconds; `u64::MAX` means none.
     seek_request_ms: AtomicU64,
+    /// Output volume as `f32` bits, in `[0, 1]`.
+    volume: std::sync::atomic::AtomicU32,
 }
 
 impl Playback {
@@ -137,7 +194,19 @@ impl Playback {
             paused: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             seek_request_ms: AtomicU64::new(u64::MAX),
+            volume: std::sync::atomic::AtomicU32::new(1.0_f32.to_bits()),
         })
+    }
+
+    fn set_volume(&self, value: f32) {
+        if value.is_finite() {
+            self.volume
+                .store(value.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    fn volume(&self) -> f32 {
+        f32::from_bits(self.volume.load(Ordering::Relaxed))
     }
 
     /// Queues a seek; the audio thread applies it on its next tick.
@@ -237,17 +306,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .and_then(|i| args.get(i + 1))
             .cloned()
             .unwrap_or_else(|| "lofi hip hop".to_string());
-        let model: Shared = Rc::new(RefCell::new(Model::default()));
-        match search(&query) {
-            Ok(rows) => {
-                let mut state = model.borrow_mut();
-                state.status = format!("{} results for {query}", rows.len());
-                state.rows = rows;
+        let model: Shared = if args.iter().any(|arg| arg == "--demo") {
+            // Offline, deterministic content for every screen.
+            demo_model()
+        } else {
+            let model: Shared = Rc::new(RefCell::new(Model::default()));
+            match search(&query) {
+                Ok(rows) => {
+                    let mut state = model.borrow_mut();
+                    state.status = format!("{} results for {query}", rows.len());
+                    state.rows = rows;
+                }
+                Err(error) => model.borrow_mut().status = format!("failed: {error}"),
             }
-            Err(error) => model.borrow_mut().status = format!("failed: {error}"),
-        }
-        // A sample position so the static preview shows the player bar.
-        {
+            // A sample position so the static preview shows the player bar.
             let playback = Playback::new("Nujabes - Feather".to_string());
             playback.duration_ms.store(175_000, Ordering::Relaxed);
             playback.position_ms.store(68_000, Ordering::Relaxed);
@@ -267,6 +339,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 });
             state.art = Some(art.unwrap_or_else(|| sample_art(128)));
+            drop(state);
+            model
+        };
+        if let Some(name) = args
+            .iter()
+            .position(|arg| arg == "--screen")
+            .and_then(|index| args.get(index + 1))
+        {
+            model.borrow_mut().screen = Screen::from_name(name);
         }
         let framebuffer = render_app(&model);
         let png = encode_png(framebuffer.width, framebuffer.height, &framebuffer.pixels);
@@ -279,7 +360,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Fixed app state for offline snapshots and render tests: no network, no clock.
-#[cfg(test)]
 fn demo_model() -> Shared {
     let rows = [
         (
@@ -317,13 +397,15 @@ fn demo_model() -> Shared {
     playback.position_ms.store(84_000, Ordering::Relaxed);
     model.playback = Some(playback);
     model.art = Some(sample_art(128));
+    model.queue = model.rows.clone();
+    model.current = Some(0);
     Rc::new(RefCell::new(model))
 }
 
 /// Renders the app UI into a framebuffer without a window.
 fn render_app(model: &Shared) -> Framebuffer {
-    let mut app = UiApp::new(build(Rc::clone(model), || {}, |_, _| {}));
-    let size = Size::new(760.0, 580.0);
+    let mut app = UiApp::new(build(Rc::clone(model), None));
+    let size = Size::new(960.0, 640.0);
     let frame = app.render_frame(size);
     let mut framebuffer = Framebuffer::new(size.width as u32, size.height as u32);
     framebuffer.clear(Color::from_hex(0x0B0F19));
@@ -480,84 +562,12 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
     }));
     let (sender, receiver) = mpsc::channel();
     let wake: Arc<Mutex<Option<WakeHandle>>> = Arc::new(Mutex::new(None));
-
-    let search_model = Rc::clone(&model);
-    let search_sender = sender.clone();
-    let search_wake = Arc::clone(&wake);
-    let on_search = move || {
-        let query = search_model.borrow().query.trim().to_string();
-        if query.is_empty() {
-            search_model.borrow_mut().status = "type something first".into();
-            return;
-        }
-        search_model.borrow_mut().status = format!("searching {query} ...");
-        spawn_search(query, search_sender.clone(), Arc::clone(&search_wake));
+    let runtime = Runtime {
+        sender: sender.clone(),
+        wake: Arc::clone(&wake),
     };
 
-    let play_model = Rc::clone(&model);
-    let play_wake = Arc::clone(&wake);
-    let play_sender = sender.clone();
-    let play_row = move |title: String, url: String| {
-        play_model.borrow_mut().status = format!("downloading {title}");
-        let playback = Playback::new(title);
-        play_model.borrow_mut().playback = Some(Arc::clone(&playback));
-        let cancel = play_model.borrow().cancel.clone();
-        cancel.reset();
-
-        // Prefetch the next result so playing it is instant; a new selection cancels it.
-        let next = {
-            let model = play_model.borrow();
-            model
-                .rows
-                .iter()
-                .position(|row| row.url == url)
-                .and_then(|index| model.rows.get(index + 1))
-                .cloned()
-        };
-        if let Some(next) = next {
-            let prefetch = CancelToken::default();
-            let previous =
-                std::mem::replace(&mut play_model.borrow_mut().prefetch, prefetch.clone());
-            previous.cancel();
-            thread::spawn(move || {
-                let _ = download_url(&next.url, &prefetch);
-            });
-        }
-
-        let sender = play_sender.clone();
-        let wake = Arc::clone(&play_wake);
-        thread::spawn(move || {
-            match download_url(&url, &cancel) {
-                Ok(path) => {
-                    // Album art is best-effort: a missing thumbnail must not stop playback.
-                    if let Ok(art) = thumbnail_image(&url, 128) {
-                        let _ = sender.send(Msg::Art(art));
-                        if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
-                            let _ = handle.wake();
-                        }
-                    }
-                    let _ = sender.send(Msg::Started);
-                    if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
-                        let _ = handle.wake();
-                        play_file(path, playback, Some(handle));
-                    }
-                }
-                Err(error) => {
-                    let message = if cancel.is_canceled() {
-                        "canceled".to_string()
-                    } else {
-                        error
-                    };
-                    let _ = sender.send(Msg::Failed(message));
-                    if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
-                        let _ = handle.wake();
-                    }
-                }
-            }
-        });
-    };
-
-    let root = build(Rc::clone(&model), on_search, play_row);
+    let root = build(Rc::clone(&model), Some(runtime));
 
     let wake_slot = Arc::clone(&wake);
     let wake_model = Rc::clone(&model);
@@ -569,8 +579,8 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
         UiApp::new(root),
         DesktopOptions {
             title: "RIH Music".to_string(),
-            width: 760,
-            height: 580,
+            width: 960,
+            height: 640,
         },
         move |handle| {
             if let Ok(mut slot) = wake_slot.lock() {
@@ -604,17 +614,23 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
                     Msg::Rows(rows) => {
                         model.status = format!("{} results", rows.len());
                         model.rows = rows;
+                        model.revision += 1;
                     }
-                    Msg::Art(art) => model.art = Some(art),
+                    Msg::Art(art) => {
+                        model.art = Some(art);
+                        model.revision += 1;
+                    }
                     Msg::Started => {}
-                    Msg::Failed(error) => model.status = format!("failed: {error}"),
+                    Msg::Failed(error) => {
+                        model.status = format!("failed: {error}");
+                        model.revision += 1;
+                    }
                 }
             }
             if let Some(playback) = &model.playback {
                 let paused = playback.paused.load(Ordering::Relaxed);
                 model.status = format!(
-                    "{}  {:.1}s / {:.1}s  {}",
-                    playback.title,
+                    "{:.0}s / {:.0}s  {}",
                     playback.position(),
                     playback.duration(),
                     if paused { "paused" } else { "playing" }
@@ -623,6 +639,95 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     Ok(())
+}
+
+/// Handles the UI thread can use to start background work and wake the loop.
+#[derive(Clone)]
+struct Runtime {
+    sender: Sender<Msg>,
+    wake: Arc<Mutex<Option<WakeHandle>>>,
+}
+
+/// Adds `row` to the queue (deduplicated by URL) and returns its index.
+fn enqueue(model: &Shared, row: &Row) -> usize {
+    let mut model = model.borrow_mut();
+    if let Some(index) = model.queue.iter().position(|queued| queued.url == row.url) {
+        return index;
+    }
+    model.queue.push(row.clone());
+    model.queue.len() - 1
+}
+
+/// Starts playback of the queue entry at `index`, downloading it in the background.
+fn start_play(model: &Shared, index: usize, runtime: &Option<Runtime>) {
+    let Some(runtime) = runtime else {
+        return;
+    };
+    let (row, playback, cancel) = {
+        let mut model = model.borrow_mut();
+        let Some(row) = model.queue.get(index).cloned() else {
+            return;
+        };
+        let playback = Playback::new(row.title.clone());
+        playback.set_volume(model.volume);
+        model.current = Some(index);
+        model.status = format!("loading {}", row.title);
+        model.playback = Some(Arc::clone(&playback));
+        model.revision += 1;
+        let cancel = model.cancel.clone();
+        cancel.reset();
+        (row, playback, cancel)
+    };
+
+    // Prefetch the next queue entry so playing it is instant; a new selection cancels it.
+    let next = model.borrow().queue.get(index + 1).cloned();
+    if let Some(next) = next {
+        let prefetch = CancelToken::default();
+        let previous = std::mem::replace(&mut model.borrow_mut().prefetch, prefetch.clone());
+        previous.cancel();
+        thread::spawn(move || {
+            let _ = download_url(&next.url, &prefetch);
+        });
+    }
+
+    let sender = runtime.sender.clone();
+    let wake = Arc::clone(&runtime.wake);
+    let url = row.url;
+    thread::spawn(move || {
+        match download_url(&url, &cancel) {
+            Ok(path) => {
+                // Album art is best-effort: a missing thumbnail must not stop playback.
+                if let Ok(art) = thumbnail_image(&url, 128) {
+                    let _ = sender.send(Msg::Art(art));
+                    if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
+                        let _ = handle.wake();
+                    }
+                }
+                let _ = sender.send(Msg::Started);
+                if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
+                    let _ = handle.wake();
+                    play_file(path, playback, Some(handle));
+                }
+            }
+            Err(error) => {
+                let message = if cancel.is_canceled() {
+                    "canceled".to_string()
+                } else {
+                    error
+                };
+                let _ = sender.send(Msg::Failed(message));
+                if let Some(handle) = wake.lock().ok().and_then(|guard| guard.clone()) {
+                    let _ = handle.wake();
+                }
+            }
+        }
+    });
+}
+
+/// Queues a result row and plays it.
+fn play_now(model: &Shared, row: &Row, runtime: &Option<Runtime>) {
+    let index = enqueue(model, row);
+    start_play(model, index, runtime);
 }
 
 fn spawn_search(query: String, sender: Sender<Msg>, wake: Arc<Mutex<Option<WakeHandle>>>) {
@@ -638,59 +743,487 @@ fn spawn_search(query: String, sender: Sender<Msg>, wake: Arc<Mutex<Option<WakeH
     });
 }
 
-fn build(
-    model: Shared,
-    on_search: impl FnMut() + 'static,
-    on_play: impl FnMut(String, String) + 'static,
-) -> Container {
-    let change_model = Rc::clone(&model);
-    let pause_model = Rc::clone(&model);
-    let cancel_model = Rc::clone(&model);
+fn build(model: Shared, runtime: Option<Runtime>) -> Container {
+    let tokens = Tokens::dark();
+
+    // The screen shell rebuilds when the selected screen changes; each screen's
+    // lists rebuild separately on their own revision, so the search field keeps
+    // its text while results arrive.
+    let screen_model = Rc::clone(&model);
+    let screen_runtime = runtime.clone();
+    let content = Dynamic::new("screen", move || {
+        let screen = screen_model.borrow().screen;
+        (
+            screen as u64,
+            screen_widget(Rc::clone(&screen_model), screen, screen_runtime.clone()),
+        )
+    })
+    .with_style(LayoutStyle {
+        direction: FlexDirection::Column,
+        align_items: AlignItems::Stretch,
+        height_percent: Some(1.0),
+        ..LayoutStyle::default()
+    });
+
+    let body = Container::new("body")
+        .with_style(LayoutStyle {
+            direction: FlexDirection::Row,
+            align_items: AlignItems::Stretch,
+            gap: tokens.space_m,
+            flex_grow: 1.0,
+            ..LayoutStyle::default()
+        })
+        .with_child(Sidebar {
+            model: Rc::clone(&model),
+        })
+        .with_child(
+            Container::new("content")
+                .with_style(LayoutStyle {
+                    direction: FlexDirection::Column,
+                    align_items: AlignItems::Stretch,
+                    flex_grow: 1.0,
+                    ..LayoutStyle::default()
+                })
+                .with_child(content),
+        );
+
     Container::new("root")
-        .with_background(Color::from_hex(0x0B0F19))
+        .with_background(tokens.background)
         .with_style(LayoutStyle {
             direction: FlexDirection::Column,
             align_items: AlignItems::Stretch,
-            padding: Edges::all(18.0),
-            gap: 10.0,
+            padding: Edges::all(tokens.space_m),
+            gap: tokens.space_s,
             ..LayoutStyle::default()
         })
-        .with_child(Text::new("title", "RIH Music").with_size(22.0))
         .with_child(
-            TextField::new("query", "")
-                .with_placeholder("search songs")
-                .with_accessible_label("Search query")
-                .on_change(move |value| {
-                    change_model.borrow_mut().query = value.to_string();
-                }),
+            Container::new("header")
+                .with_style(LayoutStyle {
+                    direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    gap: tokens.space_m,
+                    auto_size: true,
+                    ..LayoutStyle::default()
+                })
+                .with_child(
+                    Text::new("title", "RIH Music")
+                        .with_size(tokens.text_title)
+                        .with_tokens(tokens),
+                )
+                .with_child(LiveText::new(
+                    "status",
+                    Rc::clone(&model),
+                    |model| model.status.clone(),
+                    tokens.text_caption,
+                    tokens.text_muted,
+                )),
         )
-        .with_child(Button::new("search", "Search").on_click(on_search))
-        .with_child(Status {
-            model: Rc::clone(&model),
-        })
-        .with_child(
-            Scrollable::new("results")
-                .with_scrollbar_width(6.0)
-                .with_radius(BorderRadius::all(8.0))
-                .with_accessible_label("Search results")
-                .with_child(Rows::new(model.clone(), on_play)),
-        )
-        .with_child(Player {
-            model: Rc::clone(&model),
-            focused: false,
-            drag: None,
-        })
-        .with_child(Button::new("pause", "Play / Pause").on_click(move || {
-            if let Some(playback) = pause_model.borrow().playback.clone() {
-                let paused = playback.paused.load(Ordering::Relaxed);
-                playback.paused.store(!paused, Ordering::Relaxed);
+        .with_child(body)
+        .with_child(player_bar(model, runtime, tokens))
+}
+
+fn clock(seconds: f32) -> String {
+    let total = seconds.max(0.0) as u64;
+    format!("{}:{:02}", total / 60, total % 60)
+}
+
+fn transport_button(id: &str, label: &str, tokens: Tokens) -> Button {
+    let mut button = Button::new(id, label).with_tokens(tokens);
+    button.style.width = Some(52.0);
+    button.style.height = Some(32.0);
+    button
+}
+
+fn player_bar(model: Shared, runtime: Option<Runtime>, tokens: Tokens) -> Container {
+    let toggle_model = Rc::clone(&model);
+    let toggle = transport_button("toggle", "Pause", tokens).on_click(move || {
+        if let Some(playback) = toggle_model.borrow().playback.clone() {
+            let paused = playback.paused.load(Ordering::Relaxed);
+            playback.paused.store(!paused, Ordering::Relaxed);
+        }
+    });
+
+    let previous_model = Rc::clone(&model);
+    let previous_runtime = runtime.clone();
+    let previous = transport_button("previous", "<", tokens).on_click(move || {
+        let target = {
+            let model = previous_model.borrow();
+            model.current.and_then(|current| current.checked_sub(1))
+        };
+        if let Some(target) = target {
+            start_play(&previous_model, target, &previous_runtime);
+        }
+    });
+
+    let next_model = Rc::clone(&model);
+    let next_runtime = runtime.clone();
+    let next = transport_button("next", ">", tokens).on_click(move || {
+        let target = {
+            let model = next_model.borrow();
+            model
+                .current
+                .map(|current| current + 1)
+                .filter(|next| *next < model.queue.len())
+        };
+        if let Some(target) = target {
+            start_play(&next_model, target, &next_runtime);
+        }
+    });
+
+    let volume_model = Rc::clone(&model);
+    let volume_value = model.borrow().volume;
+    let mut volume = Slider::new("volume", volume_value)
+        .with_tokens(tokens)
+        .on_change(move |value| {
+            let mut model = volume_model.borrow_mut();
+            model.volume = value.clamp(0.0, 1.0);
+            if let Some(playback) = &model.playback {
+                playback.set_volume(value);
             }
-        }))
-        .with_child(Button::new("cancel", "Cancel").on_click(move || {
-            let model = cancel_model.borrow();
-            model.cancel.cancel();
-            model.prefetch.cancel();
-        }))
+        });
+    volume.style.width = Some(110.0);
+
+    Container::new("player-bar")
+        .with_background(tokens.surface)
+        .with_style(LayoutStyle {
+            direction: FlexDirection::Row,
+            align_items: AlignItems::Center,
+            gap: tokens.space_s,
+            height: Some(84.0),
+            padding: Edges::symmetric(tokens.space_m, tokens.space_s),
+            ..LayoutStyle::default()
+        })
+        .with_child(ArtView {
+            id: "player-art".to_string(),
+            model: Rc::clone(&model),
+            size: 56.0,
+        })
+        .with_child(
+            Container::new("track-meta")
+                .with_style(LayoutStyle {
+                    direction: FlexDirection::Column,
+                    width: Some(260.0),
+                    gap: 2.0,
+                    ..LayoutStyle::default()
+                })
+                .with_child(LiveText::new(
+                    "track-title",
+                    Rc::clone(&model),
+                    |model| {
+                        model
+                            .playback
+                            .as_ref()
+                            .map(|playback| playback.title.clone())
+                            .unwrap_or_else(|| "Nothing playing".to_string())
+                    },
+                    tokens.text_body,
+                    tokens.text,
+                ))
+                .with_child(LiveText::new(
+                    "track-time",
+                    Rc::clone(&model),
+                    |model| {
+                        model
+                            .playback
+                            .as_ref()
+                            .map(|playback| {
+                                format!(
+                                    "{} / {}",
+                                    clock(playback.position()),
+                                    clock(playback.duration())
+                                )
+                            })
+                            .unwrap_or_default()
+                    },
+                    tokens.text_caption,
+                    tokens.text_muted,
+                )),
+        )
+        .with_child(SeekBar {
+            model: Rc::clone(&model),
+            drag: None,
+            focused: false,
+        })
+        .with_child(previous)
+        .with_child(toggle)
+        .with_child(next)
+        .with_child(volume)
+}
+
+fn screen_widget(model: Shared, screen: Screen, runtime: Option<Runtime>) -> Box<dyn Widget> {
+    match screen {
+        Screen::Home => Box::new(home_screen(model)),
+        Screen::Search => Box::new(search_screen(model, runtime)),
+        Screen::Library => Box::new(library_screen(model, runtime)),
+        Screen::Queue => Box::new(queue_screen(model, runtime)),
+    }
+}
+
+fn screen_column(id: &str) -> Container {
+    let tokens = Tokens::dark();
+    Container::new(id).with_style(LayoutStyle {
+        direction: FlexDirection::Column,
+        align_items: AlignItems::Stretch,
+        gap: tokens.space_m,
+        height_percent: Some(1.0),
+        ..LayoutStyle::default()
+    })
+}
+
+/// A `Dynamic` column rebuilt whenever the model revision changes.
+fn revision_list(
+    model: Shared,
+    id: &'static str,
+    build_items: impl Fn(&Model) -> Vec<Box<dyn Widget>> + 'static,
+) -> Dynamic {
+    let list_model = Rc::clone(&model);
+    Dynamic::new(id, move || {
+        let model = list_model.borrow();
+        let revision = model.revision;
+        let mut column = Container::new(format!("{id}-column")).with_style(LayoutStyle {
+            direction: FlexDirection::Column,
+            align_items: AlignItems::Stretch,
+            gap: Tokens::dark().space_xs,
+            auto_size: true,
+            ..LayoutStyle::default()
+        });
+        column.children = build_items(&model);
+        (revision, Box::new(column) as Box<dyn Widget>)
+    })
+    .with_style(LayoutStyle {
+        direction: FlexDirection::Column,
+        align_items: AlignItems::Stretch,
+        auto_size: true,
+        ..LayoutStyle::default()
+    })
+}
+
+fn home_screen(model: Shared) -> Container {
+    let tokens = Tokens::dark();
+    screen_column("home")
+        .with_child(
+            Text::new("home-title", "Good evening")
+                .with_size(tokens.text_display)
+                .with_tokens(tokens),
+        )
+        .with_child(
+            Text::new(
+                "home-hint",
+                "Search for a song, add it to the queue, or open the library.",
+            )
+            .with_color(tokens.text_muted)
+            .with_size(tokens.text_body),
+        )
+        .with_child(
+            Card::new("now-playing")
+                .with_tokens(tokens)
+                .with_style(LayoutStyle {
+                    direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    gap: tokens.space_m,
+                    padding: Edges::all(tokens.space_l),
+                    auto_size: true,
+                    ..LayoutStyle::default()
+                })
+                .with_child(ArtView {
+                    id: "home-art".to_string(),
+                    model: Rc::clone(&model),
+                    size: 96.0,
+                })
+                .with_child(
+                    Container::new("now-meta")
+                        .with_style(LayoutStyle {
+                            direction: FlexDirection::Column,
+                            gap: 4.0,
+                            auto_size: true,
+                            ..LayoutStyle::default()
+                        })
+                        .with_child(LiveText::new(
+                            "now-title",
+                            Rc::clone(&model),
+                            |model| {
+                                model
+                                    .playback
+                                    .as_ref()
+                                    .map(|playback| playback.title.clone())
+                                    .unwrap_or_else(|| "Nothing playing yet".to_string())
+                            },
+                            tokens.text_title,
+                            tokens.text,
+                        ))
+                        .with_child(LiveText::new(
+                            "now-sub",
+                            Rc::clone(&model),
+                            |model| model.status.clone(),
+                            tokens.text_caption,
+                            tokens.text_muted,
+                        )),
+                ),
+        )
+        .with_child(
+            Text::new("up-next-title", "Up next")
+                .with_tokens(tokens)
+                .with_size(tokens.text_body),
+        )
+        .with_child({
+            let item_model = Rc::clone(&model);
+            revision_list(Rc::clone(&model), "home-list", move |model_ref| {
+                model_ref
+                    .queue
+                    .iter()
+                    .skip(model_ref.current.unwrap_or(0))
+                    .take(4)
+                    .enumerate()
+                    .map(|(index, row)| {
+                        let item = ListItem::new(format!("home-item-{index}"), row.title.clone())
+                            .with_tokens(Tokens::dark());
+                        let _ = &item_model;
+                        Box::new(item) as Box<dyn Widget>
+                    })
+                    .collect()
+            })
+        })
+}
+
+fn search_screen(model: Shared, runtime: Option<Runtime>) -> Container {
+    let tokens = Tokens::dark();
+    let change_model = Rc::clone(&model);
+    let query = model.borrow().query.clone();
+    let field = TextField::new("query", query)
+        .with_tokens(tokens)
+        .with_shaper(CosmicTextShaper::new())
+        .with_placeholder("search songs")
+        .with_accessible_label("Search query")
+        .on_change(move |value| change_model.borrow_mut().query = value.to_string());
+
+    let search_model = Rc::clone(&model);
+    let search_runtime = runtime.clone();
+    let search = Button::new("search", "Search")
+        .with_tokens(tokens)
+        .on_click(move || {
+            let Some(runtime) = &search_runtime else {
+                return;
+            };
+            let query = search_model.borrow().query.trim().to_string();
+            if query.is_empty() {
+                search_model.borrow_mut().status = "type something first".into();
+                return;
+            }
+            search_model.borrow_mut().status = format!("searching {query} ...");
+            spawn_search(query, runtime.sender.clone(), Arc::clone(&runtime.wake));
+        });
+
+    let rows_model = Rc::clone(&model);
+    let click_model = Rc::clone(&model);
+    let rows_runtime = runtime.clone();
+    let results = Scrollable::new("results")
+        .with_scrollbar_width(6.0)
+        .with_radius(BorderRadius::all(8.0))
+        .with_accessible_label("Search results")
+        .with_child(Rows::new(rows_model, move |title, url| {
+            let row = Row { title, url };
+            play_now(&click_model, &row, &rows_runtime);
+        }));
+
+    screen_column("search-screen")
+        .with_child(
+            Container::new("search-row")
+                .with_style(LayoutStyle {
+                    direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    gap: tokens.space_s,
+                    auto_size: true,
+                    ..LayoutStyle::default()
+                })
+                .with_child(field)
+                .with_child(search),
+        )
+        .with_child(results)
+}
+
+fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
+    let tokens = Tokens::dark();
+    let item_model = Rc::clone(&model);
+    let item_runtime = runtime.clone();
+    let list = revision_list(Rc::clone(&model), "library-list", move |model_ref| {
+        model_ref
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let click_model = Rc::clone(&item_model);
+                let click_runtime = item_runtime.clone();
+                let play_row = row.clone();
+                Box::new(
+                    ListItem::new(format!("library-{index}"), row.title.clone())
+                        .with_subtitle("Play now")
+                        .with_tokens(Tokens::dark())
+                        .on_click(move || play_now(&click_model, &play_row, &click_runtime)),
+                ) as Box<dyn Widget>
+            })
+            .collect()
+    });
+
+    screen_column("library")
+        .with_child(
+            Text::new("library-title", "Library")
+                .with_size(tokens.text_title)
+                .with_tokens(tokens),
+        )
+        .with_child(
+            Scrollable::new("library-scroll")
+                .with_scrollbar_width(6.0)
+                .with_accessible_label("Library")
+                .with_child(list),
+        )
+}
+
+fn queue_screen(model: Shared, runtime: Option<Runtime>) -> Container {
+    let tokens = Tokens::dark();
+    let item_model = Rc::clone(&model);
+    let item_runtime = runtime.clone();
+    let list = revision_list(Rc::clone(&model), "queue-list", move |model_ref| {
+        model_ref
+            .queue
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let click_model = Rc::clone(&item_model);
+                let click_runtime = item_runtime.clone();
+                let current = model_ref.current == Some(index);
+                let tokens = Tokens::dark();
+                let item = ListItem::new(format!("queue-{index}"), row.title.clone())
+                    .with_subtitle(if current { "Now playing" } else { "In queue" })
+                    .with_trailing(format!("{}", index + 1))
+                    .with_tokens(tokens)
+                    .on_click(move || start_play(&click_model, index, &click_runtime));
+                let mut wrapper = Container::new(format!("queue-wrap-{index}"))
+                    .with_style(LayoutStyle {
+                        auto_size: true,
+                        ..LayoutStyle::default()
+                    })
+                    .with_child(item);
+
+                if current {
+                    wrapper = wrapper.with_background(tokens.surface_raised);
+                }
+                Box::new(wrapper) as Box<dyn Widget>
+            })
+            .collect()
+    });
+
+    screen_column("queue")
+        .with_child(
+            Text::new("queue-title", "Queue")
+                .with_size(tokens.text_title)
+                .with_tokens(tokens),
+        )
+        .with_child(
+            Scrollable::new("queue-scroll")
+                .with_scrollbar_width(6.0)
+                .with_accessible_label("Queue")
+                .with_child(list),
+        )
 }
 
 struct Rows {
@@ -908,30 +1441,149 @@ impl Widget for Rows {
     }
 }
 
-struct Status {
+/// Navigation rail: one row per screen, highlighting the active one.
+struct Sidebar {
     model: Shared,
 }
 
-impl Widget for Status {
+const NAV_ROW: f32 = 42.0;
+
+impl Widget for Sidebar {
     fn id(&self) -> &str {
-        "status"
+        "sidebar"
     }
 
     fn layout_style(&self) -> LayoutStyle {
         LayoutStyle {
-            height: Some(20.0),
-            width: Some(680.0),
+            width: Some(170.0),
+            direction: FlexDirection::Column,
             ..LayoutStyle::default()
         }
     }
 
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
-        list.push(DrawCommand::DrawText {
-            origin: Point::new(bounds.origin.x, bounds.origin.y + 2.0),
-            text: self.model.borrow().status.clone(),
-            color: Color::from_hex(0x7C869B),
-            font_size: 12.0,
-        });
+        let tokens = Tokens::dark();
+        let active = self.model.borrow().screen;
+        for (index, candidate) in Screen::ALL.iter().enumerate() {
+            let rect = Rect::new(
+                bounds.origin.x,
+                bounds.origin.y + index as f32 * NAV_ROW,
+                bounds.size.width,
+                NAV_ROW - 4.0,
+            );
+            let selected = *candidate == active;
+            if selected {
+                list.push(DrawCommand::FillRect {
+                    rect,
+                    brush: Brush::Solid(tokens.surface),
+                    radius: tokens.radius_m,
+                    border: None,
+                    shadows: Vec::new(),
+                    backdrop: None,
+                });
+                list.push(DrawCommand::FillRect {
+                    rect: Rect::new(
+                        rect.origin.x,
+                        rect.origin.y + 10.0,
+                        3.0,
+                        rect.size.height - 20.0,
+                    ),
+                    brush: Brush::Solid(tokens.accent),
+                    radius: BorderRadius::all(2.0),
+                    border: None,
+                    shadows: Vec::new(),
+                    backdrop: None,
+                });
+            }
+            push_text(
+                list,
+                Point::new(rect.origin.x + 16.0, rect.origin.y + 10.0),
+                candidate.label(),
+                tokens.text_body,
+                if selected {
+                    tokens.text
+                } else {
+                    tokens.text_muted
+                },
+            );
+        }
+    }
+
+    fn on_event(&mut self, event: &Event, bounds: Rect) -> bool {
+        if let Event::PointerDown(pointer) = event {
+            if pointer.button == Some(rih_core::PointerButton::Primary)
+                && bounds.contains(pointer.position)
+            {
+                let index = ((pointer.position.y - bounds.origin.y) / NAV_ROW).floor();
+                if index >= 0.0 {
+                    if let Some(screen) = Screen::ALL.get(index as usize).copied() {
+                        let mut model = self.model.borrow_mut();
+                        if model.screen != screen {
+                            model.screen = screen;
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn cursor(&self) -> rih_core::Cursor {
+        rih_core::Cursor::Pointer
+    }
+
+    fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
+        let mut node = SemanticNode::new("sidebar", SemanticRole::Container, bounds);
+        node.label = Some("Navigation".to_string());
+        node
+    }
+}
+
+/// Text that reads the model at paint time.
+struct LiveText {
+    id: String,
+    model: Shared,
+    text: Box<dyn Fn(&Model) -> String>,
+    size: f32,
+    color: Color,
+}
+
+impl LiveText {
+    fn new(
+        id: impl Into<String>,
+        model: Shared,
+        text: impl Fn(&Model) -> String + 'static,
+        size: f32,
+        color: Color,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            model,
+            text: Box::new(text),
+            size,
+            color,
+        }
+    }
+}
+
+impl Widget for LiveText {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn layout_style(&self) -> LayoutStyle {
+        let content = (self.text)(&self.model.borrow());
+        LayoutStyle {
+            width: Some(shaped_width(&content, self.size).max(1.0)),
+            height: Some((self.size * 1.4).max(1.0)),
+            ..LayoutStyle::default()
+        }
+    }
+
+    fn paint(&self, bounds: Rect, list: &mut DisplayList) {
+        let content = (self.text)(&self.model.borrow());
+        push_text(list, bounds.origin, &content, self.size, self.color);
     }
 
     fn on_event(&mut self, _event: &Event, _bounds: Rect) -> bool {
@@ -939,90 +1591,115 @@ impl Widget for Status {
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
-        SemanticNode::new("status", SemanticRole::Text, bounds)
+        let mut node = SemanticNode::new(&self.id, SemanticRole::Text, bounds);
+        node.label = Some((self.text)(&self.model.borrow()));
+        node
     }
 }
 
-struct Player {
+/// Album art slot that reads the current image from the model.
+struct ArtView {
+    id: String,
     model: Shared,
-    focused: bool,
-    drag: Option<u64>,
+    size: f32,
 }
 
-fn progress_track(bounds: Rect) -> Rect {
-    // Matches the geometry painted in `Player::paint`: right of the 76 px art.
-    Rect::new(
-        bounds.origin.x + 88.0,
-        bounds.origin.y + 44.0,
-        (bounds.size.width - 96.0).max(1.0),
-        6.0,
-    )
-}
-
-fn seek_by(playback: &Playback, seconds: f32) -> bool {
-    let target = (playback.position() + seconds).clamp(0.0, playback.duration());
-    playback.request_seek((target * 1000.0) as u64);
-    true
-}
-
-impl Widget for Player {
+impl Widget for ArtView {
     fn id(&self) -> &str {
-        "player"
+        &self.id
     }
 
     fn layout_style(&self) -> LayoutStyle {
         LayoutStyle {
-            height: Some(86.0),
-            width: Some(680.0),
+            width: Some(self.size),
+            height: Some(self.size),
             ..LayoutStyle::default()
         }
     }
 
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
-        let model = self.model.borrow();
-        let art = Rect::new(bounds.origin.x, bounds.origin.y + 4.0, 76.0, 76.0);
-        match &model.art {
+        let tokens = Tokens::dark();
+        let radius = BorderRadius::all(bounds.size.width.min(bounds.size.height) * 0.18);
+        match self.model.borrow().art.clone() {
             Some(image) => list.push(DrawCommand::DrawImage {
-                rect: art,
-                image: Arc::clone(image),
-                radius: BorderRadius::all(12.0),
+                rect: bounds,
+                image,
+                radius,
                 opacity: 1.0,
             }),
             None => list.push(DrawCommand::FillRect {
-                rect: art,
+                rect: bounds,
                 brush: Brush::LinearGradient(LinearGradient {
                     start: Point::new(0.0, 0.0),
                     end: Point::new(1.0, 1.0),
                     stops: vec![
-                        GradientStop::new(0.0, Color::from_hex(0x2A3145)),
-                        GradientStop::new(1.0, Color::from_hex(0x141A28)),
+                        GradientStop::new(0.0, tokens.surface_raised),
+                        GradientStop::new(1.0, tokens.surface),
                     ],
                 }),
-                radius: BorderRadius::all(12.0),
+                radius,
                 border: None,
                 shadows: Vec::new(),
                 backdrop: None,
             }),
         }
+    }
 
+    fn on_event(&mut self, _event: &Event, _bounds: Rect) -> bool {
+        false
+    }
+
+    fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
+        let mut node = SemanticNode::new(&self.id, SemanticRole::Image, bounds);
+        node.label = Some("Album art".to_string());
+        node
+    }
+}
+
+/// Progress track with click-and-drag seeking.
+struct SeekBar {
+    model: Shared,
+    drag: Option<u64>,
+    focused: bool,
+}
+
+fn progress_track(bounds: Rect) -> Rect {
+    Rect::new(
+        bounds.origin.x,
+        bounds.origin.y + bounds.size.height * 0.5 - 3.0,
+        bounds.size.width.max(1.0),
+        6.0,
+    )
+}
+
+impl Widget for SeekBar {
+    fn id(&self) -> &str {
+        "seek"
+    }
+
+    fn layout_style(&self) -> LayoutStyle {
+        LayoutStyle {
+            height: Some(28.0),
+            flex_grow: 1.0,
+            ..LayoutStyle::default()
+        }
+    }
+
+    fn paint(&self, bounds: Rect, list: &mut DisplayList) {
+        let tokens = Tokens::dark();
         let track = progress_track(bounds);
         list.push(DrawCommand::FillRect {
             rect: track,
-            brush: Brush::Solid(Color::from_hex(0x232838)),
+            brush: Brush::Solid(tokens.surface_raised),
             radius: BorderRadius::all(3.0),
             border: None,
             shadows: Vec::new(),
             backdrop: None,
         });
-        let Some(playback) = &model.playback else {
+        let playback = self.model.borrow().playback.clone();
+        let Some(playback) = playback else {
             return;
         };
-        list.push(DrawCommand::DrawText {
-            origin: Point::new(art.max_x() + 12.0, bounds.origin.y + 16.0),
-            text: playback.title.clone(),
-            color: Color::from_hex(0xDCE3F0),
-            font_size: 14.0,
-        });
         let progress = playback.progress();
         if progress > 0.0 {
             list.push(DrawCommand::FillRect {
@@ -1032,22 +1709,13 @@ impl Widget for Player {
                     track.size.width * progress,
                     track.size.height,
                 ),
-                brush: Brush::LinearGradient(LinearGradient {
-                    start: Point::new(0.0, 0.0),
-                    end: Point::new(1.0, 0.0),
-                    stops: vec![
-                        GradientStop::new(0.0, Color::from_hex(0x7C5CFF)),
-                        GradientStop::new(1.0, Color::from_hex(0x22D3EE)),
-                    ],
-                }),
+                brush: Brush::Solid(tokens.accent),
                 radius: BorderRadius::all(3.0),
                 border: None,
                 shadows: Vec::new(),
                 backdrop: None,
             });
         }
-        let mut knob = Color::from_hex(0xF2F4F8);
-        knob.a = 1.0;
         list.push(DrawCommand::FillRect {
             rect: Rect::new(
                 track.origin.x + track.size.width * progress - 6.0,
@@ -1055,7 +1723,7 @@ impl Widget for Player {
                 12.0,
                 12.0,
             ),
-            brush: Brush::Solid(knob),
+            brush: Brush::Solid(tokens.text),
             radius: BorderRadius::all(6.0),
             border: None,
             shadows: Vec::new(),
@@ -1065,6 +1733,12 @@ impl Widget for Player {
 
     fn on_event(&mut self, event: &Event, bounds: Rect) -> bool {
         let track = progress_track(bounds);
+        let hit = Rect::new(
+            track.origin.x,
+            bounds.origin.y,
+            track.size.width,
+            bounds.size.height,
+        );
         let seek_to = |model: &Shared, x: f32| -> bool {
             let model = model.borrow();
             let Some(playback) = &model.playback else {
@@ -1076,17 +1750,9 @@ impl Widget for Player {
         };
         match event {
             Event::PointerDown(pointer)
-                if pointer.button == Some(rih_core::PointerButton::Primary) =>
+                if pointer.button == Some(rih_core::PointerButton::Primary)
+                    && hit.contains(pointer.position) =>
             {
-                let hit = Rect::new(
-                    track.origin.x,
-                    track.origin.y - 10.0,
-                    track.size.width,
-                    track.size.height + 20.0,
-                );
-                if !hit.contains(pointer.position) {
-                    return false;
-                }
                 self.drag = Some(pointer.id);
                 seek_to(&self.model, pointer.position.x)
             }
@@ -1102,15 +1768,16 @@ impl Widget for Player {
                 true
             }
             Event::Key(key) if self.focused && key.pressed => {
-                let model = self.model.borrow();
-                let Some(playback) = &model.playback else {
+                let Some(playback) = self.model.borrow().playback.clone() else {
                     return false;
                 };
-                match key.key.as_str() {
-                    "ArrowLeft" => seek_by(playback, -5.0),
-                    "ArrowRight" => seek_by(playback, 5.0),
-                    _ => false,
-                }
+                let target = match key.key.as_str() {
+                    "ArrowLeft" => (playback.position() - 5.0).max(0.0),
+                    "ArrowRight" => (playback.position() + 5.0).min(playback.duration()),
+                    _ => return false,
+                };
+                playback.request_seek((target * 1000.0) as u64);
+                true
             }
             _ => false,
         }
@@ -1124,15 +1791,58 @@ impl Widget for Player {
         self.focused = focused;
     }
 
+    fn cursor(&self) -> rih_core::Cursor {
+        rih_core::Cursor::ResizeHorizontal
+    }
+
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
-        let mut node = SemanticNode::new("player", SemanticRole::Container, bounds);
-        node.label = Some("Now playing".to_string());
-        node.focused = self.focused;
-        node.actions.push(SemanticAction::Focus);
+        let mut node = SemanticNode::new("seek", SemanticRole::Container, bounds);
+        node.label = Some("Progress".to_string());
+        node.value = self
+            .model
+            .borrow()
+            .playback
+            .as_ref()
+            .map(|playback| format!("{}%", (playback.progress() * 100.0).round()));
         node
     }
 }
 
+fn shaped_width(content: &str, size: f32) -> f32 {
+    shape_text(content, size)
+        .map(|layout| layout.size.width)
+        .unwrap_or(content.chars().count() as f32 * 0.6 * size)
+}
+
+fn shape_text(content: &str, size: f32) -> Option<TextLayout> {
+    static SHAPER: OnceLock<CosmicTextShaper> = OnceLock::new();
+    let shaper = SHAPER.get_or_init(CosmicTextShaper::new);
+    let style = TextStyle {
+        font_size: size,
+        ..TextStyle::default()
+    };
+    shaper
+        .shape(content, &style, TextConstraints::default())
+        .ok()
+}
+
+fn push_text(list: &mut DisplayList, origin: Point, content: &str, size: f32, color: Color) {
+    match shape_text(content, size) {
+        Some(layout) => list.push(DrawCommand::DrawTextLayout {
+            origin,
+            text: content.to_string(),
+            layout,
+            color,
+            fallback_font_size: size,
+        }),
+        None => list.push(DrawCommand::DrawText {
+            origin,
+            text: content.to_string(),
+            color,
+            font_size: size,
+        }),
+    }
+}
 fn play_file(path: PathBuf, playback: Arc<Playback>, wake: Option<WakeHandle>) {
     let (_stream, handle) = match rodio::OutputStream::try_default() {
         Ok(pair) => pair,
@@ -1206,6 +1916,7 @@ fn play_file(path: PathBuf, playback: Arc<Playback>, wake: Option<WakeHandle>) {
         } else {
             sink.play();
         }
+        sink.set_volume(playback.volume());
         playback.position_ms.store(
             (base + sink.get_pos()).as_millis() as u64,
             Ordering::Relaxed,
@@ -1648,20 +2359,54 @@ mod tests {
 
     #[test]
     fn demo_snapshot_paints_every_region() {
-        let framebuffer = render_app(&demo_model());
+        let model = demo_model();
+        model.borrow_mut().screen = Screen::Search;
+        let framebuffer = render_app(&model);
         let background = Color::from_hex(0x0B0F19).to_rgba8();
 
-        // Search field and Search button.
-        assert_ne!(pixel(&framebuffer, 30, 60), background, "search field");
-        assert_ne!(pixel(&framebuffer, 30, 110), background, "search button");
+        // Sidebar navigation and the header.
+        assert_ne!(pixel(&framebuffer, 60, 62), background, "sidebar home item");
+        // Search field and Search button on the search screen.
+        assert_ne!(pixel(&framebuffer, 210, 60), background, "search field");
+        assert_ne!(pixel(&framebuffer, 500, 60), background, "search button");
         // First results row inside the scrollable viewport.
-        assert_ne!(pixel(&framebuffer, 200, 190), background, "results row");
-        // Album art sits left of the player text.
-        assert_ne!(pixel(&framebuffer, 50, 420), background, "album art");
+        assert_ne!(pixel(&framebuffer, 400, 110), background, "results row");
+        // Album art in the player bar.
+        assert_ne!(pixel(&framebuffer, 40, 580), background, "album art");
         // The progress fill differs from the empty track to its right.
-        let fill = pixel(&framebuffer, 150, 422);
-        let track = pixel(&framebuffer, 650, 422);
+        let fill = pixel(&framebuffer, 400, 585);
+        let track = pixel(&framebuffer, 600, 585);
         assert_ne!(fill, track, "progress fill");
         assert_ne!(track, background, "progress track");
+        // Volume slider on the right of the bar.
+        assert_ne!(pixel(&framebuffer, 900, 585), background, "volume slider");
+    }
+
+    #[test]
+    fn every_screen_renders_distinct_content() {
+        let mut frames = Vec::new();
+        for screen in Screen::ALL {
+            let model = demo_model();
+            model.borrow_mut().screen = screen;
+            frames.push(render_app(&model));
+        }
+        // The content region differs between any two screens.
+        let content_differs = |left: &Framebuffer, right: &Framebuffer| {
+            (190..940).step_by(5).any(|x| {
+                (48..530)
+                    .step_by(5)
+                    .any(|y| left.pixel(x, y) != right.pixel(x, y))
+            })
+        };
+        for left in 0..frames.len() {
+            for right in (left + 1)..frames.len() {
+                assert!(
+                    content_differs(&frames[left], &frames[right]),
+                    "screens {} and {} render the same content",
+                    Screen::ALL[left].label(),
+                    Screen::ALL[right].label()
+                );
+            }
+        }
     }
 }

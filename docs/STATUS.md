@@ -13,8 +13,9 @@
 - **Async wake path** merged: `WakeHandle` + `run_with_wake`, no runtime dependency.
 - **Engine gate closed** (the three primitives `docs/PLAN.md` named): frame tick
   runner (`abd5533`), `DrawImage` (`8e455d0`), `Scrollable` (`8373c4f`).
-- Music app: scrollable results, album art decoded from the yt-dlp thumbnail with
-  ffmpeg, click and arrow-key seek (`7def22e` and after).
+- Music app: multi-screen shell (Home/Search/Library/Queue), scrollable results,
+  album art decoded from the yt-dlp thumbnail with ffmpeg, click and arrow-key seek,
+  cancelable downloads, prefetch (`7def22e`, later commits).
 
 ## Verified on Windows (not just claimed)
 

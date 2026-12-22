@@ -1,47 +1,56 @@
 # RIH Music - status
 
-A working desktop app built only with RIH, driving the Python tool `yt-dlp` as a
-subprocess. Release binary: **5.12 MB**, single file, no runtime.
+A desktop music app built only with RIH, driving the Python tool `yt-dlp` as a
+subprocess. Release binary is single-file with no runtime.
 
 ```
 cargo build --release -p rih --example ytdlp_app
 # target\release\examples\ytdlp_app.exe
 ```
 
-## Modes
+## UI
+
+- Sidebar navigation with four screens: **Home** (now playing + up next),
+  **Search**, **Library** and **Queue**.
+  Screens rebuild through `Dynamic`; lists rebuild on their own revision so the
+  search field keeps its text while results arrive.
+- Player bar: album art, title and time, click/drag seek bar, previous/pause/next,
+  volume slider.
+- Styling comes from `Tokens`; layout uses auto sizing, percentages and scrolling.
+
+## Commands
 
 | Command | What it does |
 |---|---|
-| `ytdlp_app.exe` | Window: search field, results list, player bar |
-| `ytdlp_app.exe --search "query"` | Prints results, no window |
+| `ytdlp_app.exe` | The window |
+| `ytdlp_app.exe --search "query"` | Prints results with URLs, no window |
 | `ytdlp_app.exe --play "query" 6` | Downloads the first result and plays 6 s |
-| `ytdlp_app.exe --headless out.png` | Renders the app UI to a PNG |
+| `ytdlp_app.exe --headless out.png [--query Q] [--art URL] [--demo] [--screen S]` | Renders one screen to a PNG; `--demo` is offline and deterministic |
+| `ytdlp_app.exe --cancel-test` | Cancels a real download; fails if any process survives |
+| `ytdlp_app.exe --cache-test` | Downloads twice; fails unless the second call is a cache hit |
+| `ytdlp_app.exe --seek-test` | Checks the seek/skip mechanism without audio output |
 
-## Verified working (Windows, 2026-12-13)
+Committed snapshots: `docs/music-home.png`, `music-search.png`, `music-library.png`,
+`music-queue.png`, and `ytdlp-app.png`.
 
-- Search through yt-dlp: **8 real results**, parsed from pretty-printed JSON.
-- Results rendered with real system typography, alternating rows, click to play.
-- Background threads: search and download never touch the frame loop; results
-  arrive through `WakeHandle`.
-- Release binary 5.12 MB; `--search` works from it.
-- Orphan containment: a killed process leaves no child behind (verified earlier).
+## Verified working (Windows, 2026-12-22)
+
+- Search through yt-dlp, results rendered with real system typography.
+- Background threads for search/download/audio; results arrive through `WakeHandle`.
+- Album art decoded from the yt-dlp thumbnail with ffmpeg and drawn by `DrawImage`.
+- Cancel kills the whole `yt-dlp`/`ffmpeg` tree (0 processes left).
+- Cache only holds complete files; a prefetched track plays from cache instantly.
+- Seek rebuilds the source and skips; the remaining duration moves by the target.
+- Multi-screen shell renders all four screens; region-probe tests keep them distinct.
 
 ## Known broken / unverified
 
 | Item | State | Cause |
 |---|---|---|
-| Audio decode | **fails** with `cannot decode audio: end of stream` | rodio needed the `symphonia-aac` + `symphonia-isomp4` features; added but not yet re-tested |
-| Audio output | unverified | the decode failure happens before the sink runs |
-| Download of long mixes | aborted | `--match-filter "duration < 900"` + `--max-filesize 60M` now guard it |
+| Seek heard on real audio | unverified | needs a listener; mechanism is tested |
+| Playing CPU | unmeasured | idle window measures 0.000 % of one core |
+| Persistent library | not implemented | the queue is in-memory only |
 | HTTP 403 on retry | intermittent | YouTube rate-limits rapid repeated downloads from one IP |
-
-## Next three fixes, in order
-
-1. Re-test decode with a short track after the feature change; if it still fails,
-   log the first bytes of the file and the decoder error, and fall back to
-   `--extract-audio` when ffmpeg is present.
-2. Back off and retry on HTTP 403 (sleep 2 s, retry once) instead of surfacing it.
-3. Seek by clicking the progress bar; keyboard control (Space, arrows).
 
 ## Rules this app follows
 

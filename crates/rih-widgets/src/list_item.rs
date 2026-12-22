@@ -82,7 +82,24 @@ impl Widget for ListItem {
     }
 
     fn layout_style(&self) -> LayoutStyle {
-        self.style
+        let mut style = self.style;
+        if style.width.is_none() {
+            // Text is painted, not a child, so intrinsic sizing must measure it here.
+            let title = label_width(&self.title, self.tokens.text_body);
+            let subtitle = self
+                .subtitle
+                .as_deref()
+                .map(|text| label_width(text, self.tokens.text_caption))
+                .unwrap_or(0.0);
+            let trailing = self
+                .trailing
+                .as_deref()
+                .map(|text| label_width(text, self.tokens.text_caption) + self.tokens.space_m)
+                .unwrap_or(0.0);
+            style.width =
+                Some((title.max(subtitle).max(trailing) + self.tokens.space_m * 2.0).max(1.0));
+        }
+        style
     }
 
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
