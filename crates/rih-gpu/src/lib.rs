@@ -14,10 +14,11 @@
 //!   rendered into offscreen targets and composited as a group, matching the
 //!   software rasterizer's group-opacity semantics.
 //!
-//! Not yet supported: multi-stop gradients (only two stops reach the GPU).
-//! Everything unsupported is skipped, not approximated. The software rasterizer
-//! in `rih-render` remains the reference implementation, and the tests here
-//! compare GPU output against it pixel by pixel.
+//! Not yet supported: the bitmap `DrawText` fallback (only shaped
+//! `DrawTextLayout` glyphs reach the GPU). Everything unsupported is skipped,
+//! not approximated. The software rasterizer in `rih-render` remains the
+//! reference implementation, and the tests here compare GPU output against it
+//! pixel by pixel.
 
 use rih_core::{Color, Point, Rect};
 use rih_render::{BorderRadius, Brush, DisplayList, DrawCommand, Transform2D};
@@ -36,19 +37,18 @@ struct Quad {
     scissor: Option<Rect>,
 }
 
-/// Paint for one quad. Gradients carry two stops; anything else is skipped.
+/// Paint for one quad. Gradients reference a range in the frame's stop buffer.
 #[derive(Debug, Clone, PartialEq)]
 enum QuadBrush {
     Solid(Color),
     Gradient {
-        color_a: Color,
-        color_b: Color,
-        offset_a: f32,
-        offset_b: f32,
         /// `1` for linear, `2` for radial.
         kind: f32,
         /// Linear: start/end points in rect-normalized space. Radial: center + radius.
         geometry: [f32; 4],
+        /// First stop index in the frame's stop buffer, and how many stops.
+        stop_start: u32,
+        stop_count: u32,
     },
     /// Soft shadow: the quad is the paint bounds; `shape` is the shadow rectangle
     /// the SDF is evaluated against, and `sigma` sets the falloff.
@@ -181,7 +181,7 @@ impl GpuContext {
         if width == 0 || height == 0 {
             return None;
         }
-        let plan = flatten(list);
+        let (plan, stops) = flatten(list);
         let mut quads = Vec::new();
         collect_quads(&plan, &mut quads);
         let mut glyphs = Vec::new();
@@ -202,7 +202,7 @@ impl GpuContext {
             );
         }
         self.render_plan(
-            &plan, &quads, &glyphs, &images, &strokes, width, height, background,
+            &plan, &stops, &quads, &glyphs, &images, &strokes, width, height, background,
         )
     }
 
@@ -284,7 +284,7 @@ impl GpuContext {
         if width == 0 || height == 0 {
             return None;
         }
-        let plan = flatten(list);
+        let (plan, stops) = flatten(list);
         let mut quads = Vec::new();
         collect_quads(&plan, &mut quads);
         let mut glyphs = Vec::new();
@@ -303,6 +303,7 @@ impl GpuContext {
             view,
             None,
             &plan,
+            &stops,
             &quads,
             &glyphs,
             &images,
@@ -323,6 +324,7 @@ impl GpuContext {
         view: &wgpu::TextureView,
         target_texture: Option<&wgpu::Texture>,
         plan: &[Plan],
+        stops: &[(Color, f32)],
         quads: &[&Quad],
         glyphs: &[&GlyphQuad],
         images: &[&ImageQuad],
@@ -331,7 +333,7 @@ impl GpuContext {
         height: u32,
         background: Color,
     ) {
-        let resources = self.create_resources(quads, glyphs, images, strokes);
+        let resources = self.create_resources(quads, glyphs, images, strokes, stops);
         let mut cursors = Cursors {
             quad: 0,
             text: 0,
@@ -371,6 +373,7 @@ impl GpuContext {
     fn render_plan(
         &self,
         plan: &[Plan],
+        stops: &[(Color, f32)],
         quads: &[&Quad],
         glyphs: &[&GlyphQuad],
         images: &[&ImageQuad],
@@ -407,6 +410,7 @@ impl GpuContext {
             &view,
             Some(&target),
             plan,
+            stops,
             quads,
             glyphs,
             images,
@@ -491,7 +495,12 @@ impl GpuContext {
             match &plan[index] {
                 Plan::Quad(_) => {
                     let screen = self.screen_buffer(target_size, origin, active_mask(masks));
-                    let bind = quad_bind_group(&self.device, &resources.quad_bind_layout, &screen);
+                    let bind = quad_bind_group(
+                        &self.device,
+                        &resources.quad_bind_layout,
+                        &screen,
+                        &resources.stop_buffer,
+                    );
                     let mut pass = begin_pass(encoder, target, stencil, clear.take(), false);
                     pass.set_pipeline(&resources.quad_pipeline);
                     pass.set_bind_group(0, &bind, &[]);
@@ -594,7 +603,12 @@ impl GpuContext {
                         },
                     );
                     let screen = self.screen_buffer(target_size, origin, active_mask(masks));
-                    let bind = quad_bind_group(&self.device, &resources.quad_bind_layout, &screen);
+                    let bind = quad_bind_group(
+                        &self.device,
+                        &resources.quad_bind_layout,
+                        &screen,
+                        &resources.stop_buffer,
+                    );
 
                     // 1. Mark the interior in the stencil buffer (even-odd invert).
                     {
@@ -738,7 +752,12 @@ impl GpuContext {
                 Plan::Stroke(group) => {
                     index += 1;
                     let screen = self.screen_buffer(target_size, origin, active_mask(masks));
-                    let bind = quad_bind_group(&self.device, &resources.quad_bind_layout, &screen);
+                    let bind = quad_bind_group(
+                        &self.device,
+                        &resources.quad_bind_layout,
+                        &screen,
+                        &resources.stop_buffer,
+                    );
                     let mut pass = begin_pass(encoder, target, stencil, clear.take(), false);
                     if let Some((x, y, w, h)) = group
                         .first()
@@ -861,6 +880,7 @@ impl GpuContext {
         glyphs: &[&GlyphQuad],
         images: &[&ImageQuad],
         strokes: &[&StrokeSegment],
+        stops: &[(Color, f32)],
     ) -> FrameResources {
         let device = &self.device;
 
@@ -883,16 +903,28 @@ impl GpuContext {
             "quad_bind_layout",
             wgpu::BindGroupLayoutDescriptor {
                 label: Some("rih-gpu quad bind layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
                     },
-                    count: None,
-                }],
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
             },
         );
         let composite_bind_layout =
@@ -1527,6 +1559,24 @@ impl GpuContext {
             },
         );
 
+        let stop_values: Vec<f32> = stops
+            .iter()
+            .flat_map(|(color, offset)| {
+                [color.r, color.g, color.b, color.a, *offset, 0.0, 0.0, 0.0]
+            })
+            .collect();
+        let stop_buffer = wgpu::util::DeviceExt::create_buffer_init(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("rih-gpu gradient stops"),
+                contents: if stop_values.is_empty() {
+                    &[0_u8; 32]
+                } else {
+                    cast_f32_slice(&stop_values)
+                },
+                usage: wgpu::BufferUsages::STORAGE,
+            },
+        );
         FrameResources {
             quad_pipeline,
             composite_pipeline,
@@ -1541,6 +1591,7 @@ impl GpuContext {
             quad_bind_layout,
             composite_bind_layout,
             quad_instances,
+            stop_buffer,
             text_instances,
             image_instances,
             image_views,
@@ -1736,6 +1787,7 @@ struct FrameResources {
     quad_bind_layout: wgpu::BindGroupLayout,
     composite_bind_layout: wgpu::BindGroupLayout,
     quad_instances: wgpu::Buffer,
+    stop_buffer: wgpu::Buffer,
     text_instances: wgpu::Buffer,
     image_instances: wgpu::Buffer,
     image_views: Vec<wgpu::TextureView>,
@@ -1786,14 +1838,21 @@ fn quad_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     screen: &wgpu::Buffer,
+    stops: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("rih-gpu quad bind"),
         layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: screen.as_entire_binding(),
-        }],
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: screen.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: stops.as_entire_binding(),
+            },
+        ],
     })
 }
 
@@ -1833,7 +1892,7 @@ fn cast_f32_slice(values: &[f32]) -> &[u8] {
 
 /// Flattens the supported commands into a plan: quads in paint order, with
 /// translucent layers kept as groups so they composite with group opacity.
-fn flatten(list: &DisplayList) -> Vec<Plan> {
+fn flatten(list: &DisplayList) -> (Vec<Plan>, Vec<(Color, f32)>) {
     struct Frame {
         opacity: f32,
         clip: Option<Rect>,
@@ -1869,6 +1928,7 @@ fn flatten(list: &DisplayList) -> Vec<Plan> {
             .extend(plans);
     }
 
+    let mut stops: Vec<(Color, f32)> = Vec::new();
     let mut frames = vec![Frame {
         opacity: 1.0,
         clip: None,
@@ -1962,7 +2022,7 @@ fn flatten(list: &DisplayList) -> Vec<Plan> {
                     }
                 }
 
-                let Some(brush) = quad_brush(brush) else {
+                let Some(brush) = quad_brush(brush, &mut stops) else {
                     continue;
                 };
                 let visible = match scissor {
@@ -2028,7 +2088,7 @@ fn flatten(list: &DisplayList) -> Vec<Plan> {
                 }
             }
             DrawCommand::FillPath { path, brush } => {
-                let Some(brush) = quad_brush(brush) else {
+                let Some(brush) = quad_brush(brush, &mut stops) else {
                     continue;
                 };
                 let mut triangles: Vec<[Point; 3]> = Vec::new();
@@ -2224,7 +2284,7 @@ fn flatten(list: &DisplayList) -> Vec<Plan> {
     while frames.len() > 1 {
         pop(&mut frames);
     }
-    frames.pop().expect("root frame").plans
+    (frames.pop().expect("root frame").plans, stops)
 }
 
 fn union_rects(a: Rect, b: Rect) -> Rect {
@@ -2360,20 +2420,16 @@ fn active_mask(masks: &[ClipMask]) -> Option<ClipMask> {
         .filter(|mask| mask.radii.iter().any(|radius| *radius > 0.0))
 }
 
-/// Maps a brush onto the GPU subset: solid colors and two-stop gradients.
-/// Anything else returns `None` so the caller skips it instead of approximating.
-fn quad_brush(brush: &Brush) -> Option<QuadBrush> {
+/// Maps a brush onto the GPU subset: solid colors and gradients.
+/// Gradient stops are appended to `stops` and referenced by index.
+fn quad_brush(brush: &Brush, stops: &mut Vec<(Color, f32)>) -> Option<QuadBrush> {
     match brush {
         Brush::Solid(color) => {
             (color.a.is_finite() && color.a > 0.0).then_some(QuadBrush::Solid(*color))
         }
         Brush::LinearGradient(gradient) => {
-            let (color_a, offset_a, color_b, offset_b) = two_stops(&gradient.stops)?;
+            let (stop_start, stop_count) = push_stops(stops, &gradient.stops)?;
             Some(QuadBrush::Gradient {
-                color_a,
-                color_b,
-                offset_a,
-                offset_b,
                 kind: 1.0,
                 geometry: [
                     gradient.start.x,
@@ -2381,28 +2437,35 @@ fn quad_brush(brush: &Brush) -> Option<QuadBrush> {
                     gradient.end.x,
                     gradient.end.y,
                 ],
+                stop_start,
+                stop_count,
             })
         }
         Brush::RadialGradient(gradient) => {
-            let (color_a, offset_a, color_b, offset_b) = two_stops(&gradient.stops)?;
+            let (stop_start, stop_count) = push_stops(stops, &gradient.stops)?;
             Some(QuadBrush::Gradient {
-                color_a,
-                color_b,
-                offset_a,
-                offset_b,
                 kind: 2.0,
                 geometry: [gradient.center.x, gradient.center.y, gradient.radius, 0.0],
+                stop_start,
+                stop_count,
             })
         }
     }
 }
 
-fn two_stops(stops: &[rih_render::GradientStop]) -> Option<(Color, f32, Color, f32)> {
-    match stops {
-        [first, second] => Some((first.color, first.offset, second.color, second.offset)),
-        [only] => Some((only.color, only.offset, only.color, only.offset)),
-        _ => None,
+/// Appends a gradient's stops and returns their (start, count) range.
+/// Empty gradients and ones with more stops than the shader supports are skipped.
+fn push_stops(
+    stops: &mut Vec<(Color, f32)>,
+    source: &[rih_render::GradientStop],
+) -> Option<(u32, u32)> {
+    const MAX_STOPS: usize = 32;
+    if source.is_empty() || source.len() > MAX_STOPS {
+        return None;
     }
+    let start = u32::try_from(stops.len()).ok()?;
+    stops.extend(source.iter().map(|stop| (stop.color, stop.offset)));
+    Some((start, source.len() as u32))
 }
 
 fn radii(radius: BorderRadius) -> [f32; 4] {
@@ -2501,6 +2564,37 @@ fn corner(index: u32) -> vec2<f32> {
         vec2<f32>(1.0, 1.0),
     );
     return corners[index];
+}
+
+struct Stop {
+    color: vec4<f32>,
+    offset: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
+};
+@group(0) @binding(3) var<storage, read> stops: array<Stop>;
+
+/// Interpolates the gradient stops `[start, start + count)` at `t`, clamping at
+/// the ends exactly like the software rasterizer.
+fn sample_stops(t: f32, start: u32, count: u32) -> vec4<f32> {
+    if (count == 0u) {
+        return vec4<f32>(0.0);
+    }
+    if (count == 1u || t <= stops[start].offset) {
+        return stops[start].color;
+    }
+    var color = stops[start].color;
+    for (var index = 1u; index < count; index = index + 1u) {
+        let stop = stops[start + index];
+        if (t <= stop.offset) {
+            let previous = stops[start + index - 1u];
+            let span = max(stop.offset - previous.offset, 1e-6);
+            return mix(previous.color, stop.color, (t - previous.offset) / span);
+        }
+        color = stop.color;
+    }
+    return color;
 }
 
 fn to_ndc(position: vec2<f32>) -> vec4<f32> {
@@ -2612,16 +2706,7 @@ fn fs_quad(in: QuadOut) -> @location(0) vec4<f32> {
                 t = clamp(length(in.uv - center) / gradient_radius, 0.0, 1.0);
             }
         }
-        let offset_a = in.params.y;
-        let offset_b = in.params.z;
-        if (t <= offset_a) {
-            color = in.color_a;
-        } else if (t >= offset_b) {
-            color = in.color_b;
-        } else {
-            let span = max(offset_b - offset_a, 1e-6);
-            color = mix(in.color_a, in.color_b, (t - offset_a) / span);
-        }
+        color = sample_stops(t, u32(in.params.y), u32(in.params.z));
     }
 
     // Border: an inward stroke of `width`, composited over the fill exactly like
@@ -3417,27 +3502,56 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_commands_are_skipped_not_approximated() {
-        let Some(context) = context() else {
-            return;
-        };
+    fn multi_stop_gradients_match_the_software_rasterizer() {
         let mut list = DisplayList::new();
-        // Three stops: the GPU subset only carries two, so this is skipped.
         list.push(DrawCommand::FillRect {
-            rect: Rect::new(0.0, 0.0, 32.0, 32.0),
+            rect: Rect::new(4.0, 4.0, 48.0, 30.0),
             brush: Brush::LinearGradient(LinearGradient {
                 start: Point::new(0.0, 0.0),
-                end: Point::new(1.0, 0.0),
+                end: Point::new(0.0, 1.0),
                 stops: vec![
-                    GradientStop::new(0.0, Color::WHITE),
-                    GradientStop::new(0.5, Color::from_hex(0x808080)),
-                    GradientStop::new(1.0, Color::BLACK),
+                    GradientStop::new(0.0, Color::from_hex(0xFF0000)),
+                    GradientStop::new(0.3, Color::from_hex(0x00FF00)),
+                    GradientStop::new(0.6, Color::from_hex(0x0000FF)),
+                    GradientStop::new(1.0, Color::from_hex(0xFFFF00)),
+                ],
+            }),
+            radius: BorderRadius::all(6.0),
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(20.0, 20.0, 36.0, 24.0),
+            brush: Brush::RadialGradient(RadialGradient {
+                center: Point::new(0.5, 0.5),
+                radius: 0.7,
+                stops: vec![
+                    GradientStop::new(0.0, Color::from_hex(0xFFFFFF)),
+                    GradientStop::new(0.5, Color::from_hex(0x00AAFF)),
+                    GradientStop::new(1.0, Color::from_hex(0x220044)),
                 ],
             }),
             radius: BorderRadius::ZERO,
             border: None,
             shadows: Vec::new(),
             backdrop: None,
+        });
+        compare_with_tolerance(&list, 64, 48, 4);
+    }
+
+    #[test]
+    fn unsupported_commands_are_skipped_not_approximated() {
+        let Some(context) = context() else {
+            return;
+        };
+        let mut list = DisplayList::new();
+        // The bitmap DrawText fallback has no GPU path, so it is skipped.
+        list.push(DrawCommand::DrawText {
+            origin: Point::new(0.0, 0.0),
+            text: "hello".to_string(),
+            color: Color::WHITE,
+            font_size: 14.0,
         });
         let gpu = context.render(&list, 32, 32, Color::BLACK).unwrap();
         assert!(gpu
@@ -4191,13 +4305,16 @@ fn quad_instance_data(quad: &Quad) -> [f32; 28] {
     let (color_a, color_b, geometry, params) = match quad.brush {
         QuadBrush::Solid(color) => (color, color, [0.0; 4], [0.0, 0.0, 0.0, 0.0]),
         QuadBrush::Gradient {
-            color_a,
-            color_b,
-            offset_a,
-            offset_b,
             kind,
             geometry,
-        } => (color_a, color_b, geometry, [kind, offset_a, offset_b, 0.0]),
+            stop_start,
+            stop_count,
+        } => (
+            Color::WHITE,
+            Color::WHITE,
+            geometry,
+            [kind, stop_start as f32, stop_count as f32, 0.0],
+        ),
         QuadBrush::Shadow {
             color,
             shape,
