@@ -1,86 +1,111 @@
-//! RIH starter: design tokens, a retained counter, and a scrollable list.
+//! RIH starter: a small todo app.
 //!
-//! Every string is shaped by `rih-text`, every pixel rasterized by `rih-render`,
-//! and the window presented by `rih-desktop`. Run it with `cargo run`.
+//! It shows the framework's shape: design tokens, a retained widget tree with a
+//! `Dynamic` subtree rebuilt from state, a `Scrollable` list, and a frame tick
+//! that drives animation and one-shot UI updates. Run it with `cargo run`.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::error::Error;
 use std::rc::Rc;
 use std::time::Instant;
 
 use rih::prelude::{
-    AlignItems, Button, Container, DisplayList, Edges, Event, FlexDirection, LayoutStyle, Rect,
-    Scrollable, SemanticNode, Text, Tokens, UiApp, Widget,
+    AlignItems, Button, Checkbox, Container, Dynamic, Edges, FlexDirection, LayoutStyle, Scrollable,
+    Text, TextField, Tokens, UiApp, Widget,
 };
 use rih_desktop::{run_with_tick, DesktopOptions};
 
-// Text has no built-in reactive binding, so this adapter refreshes it from shared counter state.
-struct CounterText {
-    text: Text,
-    counter: Rc<Cell<u32>>,
+struct Todo {
+    text: String,
+    done: bool,
 }
 
-impl CounterText {
-    fn current_text(&self) -> Text {
-        let mut text = self.text.clone();
-        text.content = format!("Clicks: {}", self.counter.get());
-        text
-    }
+#[derive(Default)]
+struct Model {
+    draft: String,
+    todos: Vec<Todo>,
+    /// Bumped whenever the todo list changes; `Dynamic` rebuilds on a new value.
+    revision: u64,
+    /// Set by Add so the next tick can clear the text field.
+    clear_draft: bool,
 }
 
-impl Widget for CounterText {
-    fn id(&self) -> &str {
-        "counter"
-    }
-
-    fn layout_style(&self) -> LayoutStyle {
-        self.current_text().layout_style()
-    }
-
-    fn paint(&self, bounds: Rect, list: &mut DisplayList) {
-        self.current_text().paint(bounds, list);
-    }
-
-    fn on_event(&mut self, _event: &Event, _bounds: Rect) -> bool {
-        false
-    }
-
-    fn semantic(&self, bounds: Rect, children: Vec<SemanticNode>) -> SemanticNode {
-        self.current_text().semantic(bounds, children)
-    }
-}
+type Shared = Rc<RefCell<Model>>;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let tokens = Tokens::dark();
-    let counter = Rc::new(Cell::new(0));
-    let button_counter = Rc::clone(&counter);
+    let model: Shared = Rc::new(RefCell::new(Model::default()));
 
-    // A list longer than its viewport: the Scrollable clips, offsets and handles
-    // wheel, keyboard (when focused) and scrollbar-drag scrolling.
-    let mut list = Scrollable::new("list")
+    // The text field owns its text; the model mirrors it for the Add button.
+    let draft_model = Rc::clone(&model);
+    let field = TextField::new("draft", "")
+        .with_placeholder("What needs doing?")
+        .with_accessible_label("New todo")
+        .on_change(move |value| draft_model.borrow_mut().draft = value.to_string());
+
+    let add_model = Rc::clone(&model);
+    let add = Button::new("add", "Add")
+        .with_tokens(tokens)
+        .on_click(move || {
+            let mut model = add_model.borrow_mut();
+            let draft = model.draft.trim().to_string();
+            if !draft.is_empty() {
+                model.todos.push(Todo { text: draft, done: false });
+                model.revision += 1;
+                model.clear_draft = true;
+            }
+        });
+
+    // A `Dynamic` subtree: the builder runs every frame, but the widgets are only
+    // replaced when the revision changes, so checkbox state is not reset each frame.
+    let list_model = Rc::clone(&model);
+    let list = Dynamic::new("todo-list", move || {
+        let model = list_model.borrow();
+        let revision = model.revision;
+        let mut column = Container::new("todo-column").with_style(LayoutStyle {
+            direction: FlexDirection::Column,
+            gap: Tokens::dark().space_s,
+            auto_size: true,
+            ..LayoutStyle::default()
+        });
+        for (index, todo) in model.todos.iter().enumerate() {
+            let toggle_model = Rc::clone(&list_model);
+            column = column.with_child(
+                Checkbox::new(format!("todo-{index}"), todo.text.clone())
+                    .checked(todo.done)
+                    .on_change(move |checked| {
+                        let mut model = toggle_model.borrow_mut();
+                        if let Some(todo) = model.todos.get_mut(index) {
+                            todo.done = checked;
+                            model.revision += 1;
+                        }
+                    }),
+            );
+        }
+        (revision, Box::new(column) as Box<dyn Widget>)
+    })
+    .with_style(LayoutStyle {
+        auto_size: true,
+        ..LayoutStyle::default()
+    });
+
+    let list_scroll = Scrollable::new("list-scroll")
         .with_scrollbar_width(6.0)
-        .with_radius(tokens.radius_m)
-        .with_accessible_label("Example list");
-    for index in 0..40 {
-        list = list.with_child(
-            Container::new(format!("row-{index}"))
-                .with_style(LayoutStyle {
-                    height: Some(36.0),
-                    align_items: AlignItems::Center,
-                    padding: Edges::symmetric(tokens.space_m, 0.0),
-                    ..LayoutStyle::default()
-                })
-                .with_background(if index % 2 == 0 {
-                    tokens.surface
-                } else {
-                    tokens.background
-                })
-                .with_child(Text::new(
-                    format!("row-text-{index}"),
-                    format!("List item {index}"),
-                )),
-        );
-    }
+        .with_accessible_label("Todos")
+        .with_child(list);
+
+    let footer_model = Rc::clone(&model);
+    let footer = Dynamic::new("footer", move || {
+        let model = footer_model.borrow();
+        let remaining = model.todos.iter().filter(|todo| !todo.done).count();
+        (
+            model.revision,
+            Box::new(
+                Text::new("remaining", format!("{remaining} left"))
+                    .with_color(Tokens::dark().text_muted),
+            ) as Box<dyn Widget>,
+        )
+    });
 
     let root = Container::new("root")
         .with_background(tokens.background)
@@ -92,30 +117,32 @@ fn main() -> Result<(), Box<dyn Error>> {
             ..LayoutStyle::default()
         })
         .with_child(
-            Text::new("title", "RIH Starter")
+            Text::new("title", "Todos")
                 .with_size(tokens.text_title)
                 .with_color(tokens.text),
         )
-        .with_child(CounterText {
-            text: Text::new("counter", "Clicks: 0").with_color(tokens.text_muted),
-            counter: Rc::clone(&counter),
-        })
         .with_child(
-            Button::new("increment", "Increment")
-                .with_tokens(tokens)
-                .on_click(move || {
-                    button_counter.set(button_counter.get().saturating_add(1));
-                }),
+            Container::new("add-row")
+                .with_style(LayoutStyle {
+                    direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    gap: tokens.space_s,
+                    auto_size: true,
+                    ..LayoutStyle::default()
+                })
+                .with_child(field)
+                .with_child(add),
         )
-        .with_child(list);
+        .with_child(list_scroll)
+        .with_child(footer);
 
-    // Ticks drive the button's hover/press springs. Returning `false` when nothing
-    // animates lets the event loop sleep until the next input.
+    // The tick drives button hover/press springs and clears the draft field.
+    let tick_model = Rc::clone(&model);
     let mut last = Instant::now();
     run_with_tick(
         UiApp::new(root),
         DesktopOptions {
-            title: "RIH Starter".to_string(),
+            title: "RIH Todos".to_string(),
             ..DesktopOptions::default()
         },
         16,
@@ -123,7 +150,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             let now = Instant::now();
             let animating = app.tick(now.saturating_duration_since(last));
             last = now;
-            animating
+            let clear = {
+                let mut model = tick_model.borrow_mut();
+                std::mem::take(&mut model.clear_draft)
+            };
+            if clear {
+                app.set_value("draft", "");
+            }
+            animating || clear
         },
     )?;
     Ok(())
