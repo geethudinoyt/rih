@@ -54,6 +54,8 @@ struct Playback {
     duration_ms: AtomicU64,
     paused: AtomicBool,
     stop: AtomicBool,
+    /// Pending seek target in milliseconds; `u64::MAX` means none.
+    seek_request_ms: AtomicU64,
 }
 
 impl Playback {
@@ -64,7 +66,13 @@ impl Playback {
             duration_ms: AtomicU64::new(0),
             paused: AtomicBool::new(false),
             stop: AtomicBool::new(false),
+            seek_request_ms: AtomicU64::new(u64::MAX),
         })
+    }
+
+    /// Queues a seek; the audio thread applies it on its next tick.
+    fn request_seek(&self, position_ms: u64) {
+        self.seek_request_ms.store(position_ms, Ordering::Relaxed);
     }
 
     fn position(&self) -> f32 {
@@ -352,6 +360,7 @@ fn build(
         )
         .with_child(Player {
             model: Rc::clone(&model),
+            focused: false,
         })
         .with_child(Button::new("pause", "Play / Pause").on_click(move || {
             if let Some(playback) = pause_model.borrow().playback.clone() {
@@ -522,6 +531,23 @@ impl Widget for Status {
 
 struct Player {
     model: Shared,
+    focused: bool,
+}
+
+fn progress_track(bounds: Rect) -> Rect {
+    // Matches the geometry painted in `Player::paint`: right of the 76 px art.
+    Rect::new(
+        bounds.origin.x + 88.0,
+        bounds.origin.y + 44.0,
+        (bounds.size.width - 96.0).max(1.0),
+        6.0,
+    )
+}
+
+fn seek_by(playback: &Playback, seconds: f32) -> bool {
+    let target = (playback.position() + seconds).clamp(0.0, playback.duration());
+    playback.request_seek((target * 1000.0) as u64);
+    true
 }
 
 impl Widget for Player {
@@ -564,12 +590,7 @@ impl Widget for Player {
             }),
         }
 
-        let track = Rect::new(
-            art.max_x() + 12.0,
-            bounds.origin.y + 44.0,
-            bounds.size.width - art.size.width - 20.0,
-            6.0,
-        );
+        let track = progress_track(bounds);
         list.push(DrawCommand::FillRect {
             rect: track,
             brush: Brush::Solid(Color::from_hex(0x232838)),
@@ -627,12 +648,59 @@ impl Widget for Player {
         });
     }
 
-    fn on_event(&mut self, _event: &Event, _bounds: Rect) -> bool {
-        false
+    fn on_event(&mut self, event: &Event, bounds: Rect) -> bool {
+        let track = progress_track(bounds);
+        match event {
+            Event::PointerDown(pointer)
+                if pointer.button == Some(rih_core::PointerButton::Primary) =>
+            {
+                let hit = Rect::new(
+                    track.origin.x,
+                    track.origin.y - 10.0,
+                    track.size.width,
+                    track.size.height + 20.0,
+                );
+                if !hit.contains(pointer.position) {
+                    return false;
+                }
+                let model = self.model.borrow();
+                let Some(playback) = &model.playback else {
+                    return false;
+                };
+                let fraction =
+                    ((pointer.position.x - track.origin.x) / track.size.width).clamp(0.0, 1.0);
+                playback.request_seek((fraction * playback.duration() * 1000.0) as u64);
+                true
+            }
+            Event::Key(key) if self.focused && key.pressed => {
+                let model = self.model.borrow();
+                let Some(playback) = &model.playback else {
+                    return false;
+                };
+                match key.key.as_str() {
+                    "ArrowLeft" => seek_by(playback, -5.0),
+                    "ArrowRight" => seek_by(playback, 5.0),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn is_focusable(&self) -> bool {
+        true
+    }
+
+    fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
-        SemanticNode::new("player", SemanticRole::Container, bounds)
+        let mut node = SemanticNode::new("player", SemanticRole::Container, bounds);
+        node.label = Some("Now playing".to_string());
+        node.focused = self.focused;
+        node.actions.push(SemanticAction::Focus);
+        node
     }
 }
 
@@ -675,6 +743,12 @@ fn play_file(path: PathBuf, playback: Arc<Playback>, wake: Option<WakeHandle>) {
         if playback.stop.load(Ordering::Relaxed) {
             sink.stop();
             break;
+        }
+        let requested = playback.seek_request_ms.swap(u64::MAX, Ordering::Relaxed);
+        if requested != u64::MAX {
+            if let Err(error) = sink.try_seek(Duration::from_millis(requested)) {
+                eprintln!("seek unsupported for this stream: {error}");
+            }
         }
         let paused = playback.paused.load(Ordering::Relaxed);
         if paused {
