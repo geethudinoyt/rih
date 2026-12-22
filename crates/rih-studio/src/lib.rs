@@ -11,13 +11,44 @@ pub use persistence::{DesignCodecError, DesignDocument, DesignNodeRecord, DESIGN
 
 /// A node in the visual designer's editable component tree.
 ///
-/// Traversal, cloning, equality comparison, and destruction use iterative walks so deeply nested
-/// documents do not depend on the Rust call stack for those operations.
-#[derive(Debug)]
+/// Traversal, cloning, equality comparison, debug formatting, and destruction use iterative
+/// walks so deeply nested documents do not depend on the Rust call stack for those operations.
 pub struct DesignNode {
     pub id: String,
     pub kind: String,
     pub children: Vec<DesignNode>,
+}
+
+impl fmt::Debug for DesignNode {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Matches the derived compact output: `DesignNode { id: .., kind: .., children: [..] }`.
+        // A work stack emits tokens in order, so depth never touches the call stack.
+        enum Step<'a> {
+            Node(&'a DesignNode),
+            Text(&'static str),
+        }
+        let mut pending = vec![Step::Node(self)];
+        while let Some(step) = pending.pop() {
+            match step {
+                Step::Text(text) => formatter.write_str(text)?,
+                Step::Node(node) => {
+                    write!(
+                        formatter,
+                        "DesignNode {{ id: {:?}, kind: {:?}, children: [",
+                        node.id, node.kind
+                    )?;
+                    pending.push(Step::Text("] }"));
+                    for (index, child) in node.children.iter().enumerate().rev() {
+                        pending.push(Step::Node(child));
+                        if index > 0 {
+                            pending.push(Step::Text(", "));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Clone for DesignNode {
@@ -451,5 +482,41 @@ mod tests {
         assert!(cloned == root);
         cloned.find_mut("node-11999").unwrap().kind = "Different".to_owned();
         assert!(cloned != root);
+    }
+
+    #[test]
+    fn debug_output_matches_the_derived_format() {
+        let mut root = DesignNode::new("root", "Column");
+        root.children.push(DesignNode::new("a", "Button"));
+        root.children.push(DesignNode::new("b", "Text"));
+        assert_eq!(
+            format!("{root:?}"),
+            "DesignNode { id: \"root\", kind: \"Column\", children: [DesignNode { id: \"a\", kind: \"Button\", children: [] }, DesignNode { id: \"b\", kind: \"Text\", children: [] }] }"
+        );
+    }
+
+    #[test]
+    fn hundred_thousand_depth_build_clone_eq_debug_and_drop() {
+        const DEPTH: usize = 100_000;
+        let mut root = DesignNode::new("node-0", "Container");
+        let mut cursor = &mut root;
+        for index in 1..DEPTH {
+            cursor = cursor.push_child(DesignNode::new(format!("node-{index}"), "Container"));
+        }
+
+        let mut cloned = root.clone();
+        assert!(cloned == root);
+
+        // Debug formatting must also survive the depth (the derived impl would recurse).
+        let rendered = format!("{root:?}");
+        assert!(
+            rendered.starts_with("DesignNode { id: \"node-0\", kind: \"Container\", children: [")
+        );
+        assert!(rendered.contains("node-99999"));
+
+        cloned.find_mut("node-99999").unwrap().kind = "Different".to_owned();
+        assert!(cloned != root);
+        drop(cloned);
+        drop(root);
     }
 }
