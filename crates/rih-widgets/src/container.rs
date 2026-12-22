@@ -49,6 +49,13 @@ impl Container {
         self
     }
 
+    /// Uses the token surface as the background unless one is already set.
+    pub fn with_tokens(mut self, tokens: crate::Tokens) -> Self {
+        self.background
+            .get_or_insert(rih_render::Brush::Solid(tokens.surface));
+        self
+    }
+
     pub fn with_radius(mut self, radius: BorderRadius) -> Self {
         self.radius = radius;
         self

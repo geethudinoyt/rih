@@ -130,6 +130,15 @@ impl TextField {
         self
     }
 
+    /// Styles the field from the token set (surface, text, placeholder, caret).
+    pub fn with_tokens(mut self, tokens: crate::Tokens) -> Self {
+        self.background = tokens.surface;
+        self.text_color = tokens.text;
+        self.placeholder_color = tokens.text_muted;
+        self.cursor_color = tokens.accent;
+        self
+    }
+
     /// Uses a backend shaper for glyph rendering and caret/selection geometry.
     /// Invalid or unsupported layouts fall back to deterministic fixed-advance text behavior.
     pub fn with_shaper(mut self, shaper: impl TextShaper + 'static) -> Self {

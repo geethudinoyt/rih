@@ -9,6 +9,7 @@ use rih_text::{CosmicTextShaper, TextConstraints, TextShaper, TextStyle};
 #[cfg(feature = "cosmic-text")]
 use std::sync::OnceLock;
 
+use crate::theme::Tokens;
 use crate::Widget;
 
 /// A simple text label widget.
@@ -56,6 +57,12 @@ impl Text {
 
     pub fn with_color(mut self, color: Color) -> Self {
         self.color = color;
+        self
+    }
+
+    /// Takes its text colour from the token set.
+    pub fn with_tokens(mut self, tokens: Tokens) -> Self {
+        self.color = tokens.text;
         self
     }
 
