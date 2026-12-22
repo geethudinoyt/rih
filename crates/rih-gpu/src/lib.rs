@@ -1,11 +1,14 @@
-//! GPU (wgpu) backend for RIH - first slice.
+//! GPU (wgpu) backend for RIH.
 //!
-//! This renders the subset of the display list that is implemented on the GPU:
+//! This renders the subset of the display list implemented on the GPU:
 //!
-//! - `FillRect` with a solid brush, per-corner radii and no border/shadow/backdrop,
-//! - rect clips (`PushClip`/`PopClip`, scissored; the clip corner radius is not yet
-//!   applied), and
-//! - fully opaque layers with axis-aligned (scale/translate) transforms.
+//! - `FillRect` with solid or two-stop gradient brushes, per-corner radii and no
+//!   border/shadow/backdrop,
+//! - rect clips (`PushClip`/`PopClip`), scissored (the clip corner radius is not
+//!   yet applied),
+//! - layers with axis-aligned (scale/translate) transforms; translucent layers are
+//!   rendered into offscreen targets and composited as a group, matching the
+//!   software rasterizer's group-opacity semantics.
 //!
 //! Everything else is skipped, not approximated. The software rasterizer in
 //! `rih-render` remains the reference implementation, and the tests here compare
@@ -39,6 +42,18 @@ enum QuadBrush {
         kind: f32,
         /// Linear: start/end points in rect-normalized space. Radial: center + radius.
         geometry: [f32; 4],
+    },
+}
+
+/// Flattened drawing plan: quads and translucent layer groups in paint order.
+#[derive(Debug, Clone, PartialEq)]
+enum Plan {
+    Quad(Quad),
+    Layer {
+        opacity: f32,
+        /// Conservative device-space bounds; `None` when the layer painted nothing.
+        bounds: Option<Rect>,
+        children: Vec<Plan>,
     },
 }
 
@@ -77,7 +92,9 @@ impl GpuContext {
         if width == 0 || height == 0 {
             return None;
         }
-        let quads = flatten(list);
+        let plan = flatten(list);
+        let mut quads = Vec::new();
+        collect_quads(&plan, &mut quads);
         if quads.is_empty() {
             return Some(
                 background
@@ -89,12 +106,13 @@ impl GpuContext {
                     .collect(),
             );
         }
-        self.render_quads(&quads, width, height, background)
+        self.render_plan(&plan, &quads, width, height, background)
     }
 
-    fn render_quads(
+    fn render_plan(
         &self,
-        quads: &[Quad],
+        plan: &[Plan],
+        quads: &[&Quad],
         width: u32,
         height: u32,
         background: Color,
@@ -119,132 +137,27 @@ impl GpuContext {
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rih-gpu shader"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
+        let resources = self.create_resources(quads);
 
-        let screen = ScreenUniform {
-            width: width as f32,
-            height: height as f32,
-        };
-        let screen_buffer = wgpu::util::DeviceExt::create_buffer_init(
-            device,
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("rih-gpu screen"),
-                contents: bytemuck_cast(&screen),
-                usage: wgpu::BufferUsages::UNIFORM,
-            },
-        );
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("rih-gpu bind layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("rih-gpu encoder"),
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rih-gpu bind group"),
-            layout: &bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: screen_buffer.as_entire_binding(),
-            }],
-        });
-
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("rih-gpu pipeline layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("rih-gpu pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: (24 * 4) as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
-                        3 => Float32x4, 4 => Float32x4, 5 => Float32x4
-                    ],
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+        let mut quad_cursor = 0_u32;
+        let clear = background.to_rgba8();
+        self.render_plans(
+            &mut encoder,
+            &view,
+            (width, height),
+            Point::ZERO,
+            Some(wgpu::Color {
+                r: f64::from(clear[0]) / 255.0,
+                g: f64::from(clear[1]) / 255.0,
+                b: f64::from(clear[2]) / 255.0,
+                a: f64::from(clear[3]) / 255.0,
             }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let instances = quads
-            .iter()
-            .flat_map(|quad| {
-                let (color_a, color_b, geometry, meta) = match quad.brush {
-                    QuadBrush::Solid(color) => (color, color, [0.0; 4], [0.0, 0.0, 0.0, 0.0]),
-                    QuadBrush::Gradient {
-                        color_a,
-                        color_b,
-                        offset_a,
-                        offset_b,
-                        kind,
-                        geometry,
-                    } => (color_a, color_b, geometry, [kind, offset_a, offset_b, 0.0]),
-                };
-                [
-                    quad.rect.min_x(),
-                    quad.rect.min_y(),
-                    quad.rect.max_x(),
-                    quad.rect.max_y(),
-                    quad.radii[0],
-                    quad.radii[1],
-                    quad.radii[2],
-                    quad.radii[3],
-                    color_a.r,
-                    color_a.g,
-                    color_a.b,
-                    color_a.a,
-                    color_b.r,
-                    color_b.g,
-                    color_b.b,
-                    color_b.a,
-                    geometry[0],
-                    geometry[1],
-                    geometry[2],
-                    geometry[3],
-                    meta[0],
-                    meta[1],
-                    meta[2],
-                    meta[3],
-                ]
-            })
-            .collect::<Vec<f32>>();
-        let instance_buffer = wgpu::util::DeviceExt::create_buffer_init(
-            device,
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("rih-gpu instances"),
-                contents: bytemuck_cast_f32(&instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
+            plan,
+            &mut quad_cursor,
+            &resources,
         );
 
         let bytes_per_row = (width * 4).div_ceil(256) * 256;
@@ -254,48 +167,6 @@ impl GpuContext {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("rih-gpu encoder"),
-        });
-        {
-            let clear = background.to_rgba8();
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("rih-gpu pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: f64::from(clear[0]) / 255.0,
-                            g: f64::from(clear[1]) / 255.0,
-                            b: f64::from(clear[2]) / 255.0,
-                            a: f64::from(clear[3]) / 255.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.set_vertex_buffer(0, instance_buffer.slice(..));
-            // One draw per quad so each keeps its own scissor; batching is a later
-            // optimization. Geometry is never clipped, so gradients stay aligned.
-            for (index, quad) in quads.iter().enumerate() {
-                if let Some(clip) = quad.scissor {
-                    match scissor_pixels(clip, width, height) {
-                        Some((x, y, w, h)) => pass.set_scissor_rect(x, y, w, h),
-                        None => continue,
-                    }
-                }
-                pass.draw(0..6, index as u32..index as u32 + 1);
-            }
-        }
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &target,
@@ -340,31 +211,491 @@ impl GpuContext {
         readback.unmap();
         Some(pixels)
     }
+
+    /// Walks the plan in paint order, drawing quad runs and recursively compositing
+    /// translucent layers.
+    #[allow(clippy::too_many_arguments)]
+    fn render_plans(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        target_size: (u32, u32),
+        origin: Point,
+        clear: Option<wgpu::Color>,
+        plan: &[Plan],
+        quad_cursor: &mut u32,
+        resources: &FrameResources,
+    ) {
+        let mut index = 0;
+        let mut clear = clear;
+        while index < plan.len() {
+            match &plan[index] {
+                Plan::Quad(_) => {
+                    let screen = self.screen_buffer(target_size, origin);
+                    let bind = quad_bind_group(&self.device, &resources.quad_bind_layout, &screen);
+                    let mut pass = begin_pass(encoder, target, clear.take());
+                    pass.set_pipeline(&resources.quad_pipeline);
+                    pass.set_bind_group(0, &bind, &[]);
+                    pass.set_vertex_buffer(0, resources.quad_instances.slice(..));
+                    while index < plan.len() {
+                        let Plan::Quad(quad) = &plan[index] else {
+                            break;
+                        };
+                        if let Some(clip) = quad.scissor {
+                            match scissor_pixels(clip, origin, target_size) {
+                                Some((x, y, w, h)) => pass.set_scissor_rect(x, y, w, h),
+                                None => {
+                                    index += 1;
+                                    *quad_cursor += 1;
+                                    continue;
+                                }
+                            }
+                        }
+                        pass.draw(0..6, *quad_cursor..*quad_cursor + 1);
+                        *quad_cursor += 1;
+                        index += 1;
+                    }
+                }
+                Plan::Layer {
+                    opacity,
+                    bounds,
+                    children,
+                } => {
+                    index += 1;
+                    let Some(bounds) = bounds else {
+                        continue;
+                    };
+                    // Snap to whole pixels so the offscreen target and the
+                    // composite quad line up exactly.
+                    let snapped = Rect::new(
+                        bounds.min_x().floor(),
+                        bounds.min_y().floor(),
+                        bounds.size.width.ceil().max(1.0),
+                        bounds.size.height.ceil().max(1.0),
+                    );
+                    let layer_width = snapped.size.width as u32;
+                    let layer_height = snapped.size.height as u32;
+                    if layer_width == 0 || layer_height == 0 {
+                        continue;
+                    }
+                    let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("rih-gpu layer"),
+                        size: wgpu::Extent3d {
+                            width: layer_width,
+                            height: layer_height,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                        texture_binding_view_dimension: None,
+                    });
+                    let layer_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    self.render_plans(
+                        encoder,
+                        &layer_view,
+                        (layer_width, layer_height),
+                        snapped.origin,
+                        Some(wgpu::Color::TRANSPARENT),
+                        children,
+                        quad_cursor,
+                        resources,
+                    );
+
+                    let screen = self.screen_buffer(target_size, origin);
+                    let bind = composite_bind_group(
+                        &self.device,
+                        &resources.composite_bind_layout,
+                        &screen,
+                        &layer_view,
+                        &resources.sampler,
+                    );
+                    let composite_instance = [
+                        snapped.min_x(),
+                        snapped.min_y(),
+                        snapped.max_x(),
+                        snapped.max_y(),
+                        *opacity,
+                        0.0,
+                        0.0,
+                        0.0,
+                    ];
+                    let composite_buffer = wgpu::util::DeviceExt::create_buffer_init(
+                        &self.device,
+                        &wgpu::util::BufferInitDescriptor {
+                            label: Some("rih-gpu composite"),
+                            contents: cast_f32_slice(&composite_instance),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        },
+                    );
+                    let mut pass = begin_pass(encoder, target, clear.take());
+                    pass.set_pipeline(&resources.composite_pipeline);
+                    pass.set_bind_group(0, &bind, &[]);
+                    pass.set_vertex_buffer(0, composite_buffer.slice(..));
+                    pass.draw(0..6, 0..1);
+                }
+            }
+        }
+    }
+
+    /// Builds the pipelines, layouts and the instance buffer for one frame.
+    fn create_resources(&self, quads: &[&Quad]) -> FrameResources {
+        let device = &self.device;
+
+        let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rih-gpu quad shader"),
+            source: wgpu::ShaderSource::Wgsl(QUAD_SHADER.into()),
+        });
+        let composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rih-gpu composite shader"),
+            source: wgpu::ShaderSource::Wgsl(COMPOSITE_SHADER.into()),
+        });
+
+        let quad_bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rih-gpu quad bind layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let composite_bind_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("rih-gpu composite bind layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                ],
+            });
+
+        let quad_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("rih-gpu quad pipeline layout"),
+            bind_group_layouts: &[Some(&quad_bind_layout)],
+            immediate_size: 0,
+        });
+        let composite_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("rih-gpu composite pipeline layout"),
+            bind_group_layouts: &[Some(&composite_bind_layout)],
+            immediate_size: 0,
+        });
+
+        let quad_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rih-gpu quad pipeline"),
+            layout: Some(&quad_layout),
+            vertex: wgpu::VertexState {
+                module: &quad_shader,
+                entry_point: Some("vs_quad"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: (24 * 4) as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
+                        3 => Float32x4, 4 => Float32x4, 5 => Float32x4
+                    ],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &quad_shader,
+                entry_point: Some("fs_quad"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let composite_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rih-gpu composite pipeline"),
+            layout: Some(&composite_layout),
+            vertex: wgpu::VertexState {
+                module: &composite_shader,
+                entry_point: Some("vs_composite"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: (8 * 4) as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &composite_shader,
+                entry_point: Some("fs_composite"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    // The layer texture holds premultiplied color, so composite
+                    // with premultiplied source-over.
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let quad_data = quads
+            .iter()
+            .flat_map(|quad| {
+                let (color_a, color_b, geometry, params) = match quad.brush {
+                    QuadBrush::Solid(color) => (color, color, [0.0; 4], [0.0, 0.0, 0.0, 0.0]),
+                    QuadBrush::Gradient {
+                        color_a,
+                        color_b,
+                        offset_a,
+                        offset_b,
+                        kind,
+                        geometry,
+                    } => (color_a, color_b, geometry, [kind, offset_a, offset_b, 0.0]),
+                };
+                [
+                    quad.rect.min_x(),
+                    quad.rect.min_y(),
+                    quad.rect.max_x(),
+                    quad.rect.max_y(),
+                    quad.radii[0],
+                    quad.radii[1],
+                    quad.radii[2],
+                    quad.radii[3],
+                    color_a.r,
+                    color_a.g,
+                    color_a.b,
+                    color_a.a,
+                    color_b.r,
+                    color_b.g,
+                    color_b.b,
+                    color_b.a,
+                    geometry[0],
+                    geometry[1],
+                    geometry[2],
+                    geometry[3],
+                    params[0],
+                    params[1],
+                    params[2],
+                    params[3],
+                ]
+            })
+            .collect::<Vec<f32>>();
+        let quad_instances = wgpu::util::DeviceExt::create_buffer_init(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("rih-gpu instances"),
+                contents: cast_f32_slice(&quad_data),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        );
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("rih-gpu sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..wgpu::SamplerDescriptor::default()
+        });
+
+        FrameResources {
+            quad_pipeline,
+            composite_pipeline,
+            quad_bind_layout,
+            composite_bind_layout,
+            quad_instances,
+            sampler,
+        }
+    }
+
+    fn screen_buffer(&self, size: (u32, u32), origin: Point) -> wgpu::Buffer {
+        let data = [size.0 as f32, size.1 as f32, origin.x, origin.y];
+        wgpu::util::DeviceExt::create_buffer_init(
+            &self.device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("rih-gpu screen"),
+                contents: cast_f32_slice(&data),
+                usage: wgpu::BufferUsages::UNIFORM,
+            },
+        )
+    }
 }
 
-/// Per-frame uniform shared by all quads.
-#[repr(C)]
-struct ScreenUniform {
-    width: f32,
-    height: f32,
+/// Per-frame GPU resources shared by every pass.
+struct FrameResources {
+    quad_pipeline: wgpu::RenderPipeline,
+    composite_pipeline: wgpu::RenderPipeline,
+    quad_bind_layout: wgpu::BindGroupLayout,
+    composite_bind_layout: wgpu::BindGroupLayout,
+    quad_instances: wgpu::Buffer,
+    sampler: wgpu::Sampler,
 }
 
-fn bytemuck_cast(uniform: &ScreenUniform) -> &[u8] {
-    // SAFETY: ScreenUniform is repr(C) of two f32s, and any f32 bit pattern is valid.
-    unsafe { std::slice::from_raw_parts((uniform as *const ScreenUniform).cast::<u8>(), 8) }
+fn begin_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    view: &'a wgpu::TextureView,
+    clear: Option<wgpu::Color>,
+) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("rih-gpu pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: match clear {
+                    Some(color) => wgpu::LoadOp::Clear(color),
+                    None => wgpu::LoadOp::Load,
+                },
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
 }
 
-fn bytemuck_cast_f32(values: &[f32]) -> &[u8] {
+fn quad_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    screen: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("rih-gpu quad bind"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: screen.as_entire_binding(),
+        }],
+    })
+}
+
+fn composite_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    screen: &wgpu::Buffer,
+    texture: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("rih-gpu composite bind"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: screen.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(texture),
+            },
+        ],
+    })
+}
+
+fn cast_f32_slice(values: &[f32]) -> &[u8] {
     // SAFETY: f32 has no invalid bit patterns and is 4-byte aligned.
     unsafe {
         std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
     }
 }
 
-/// Flattens the supported commands into device-space quads, applying clips and
-/// axis-aligned layer transforms on the CPU.
-fn flatten(list: &DisplayList) -> Vec<Quad> {
-    let mut quads = Vec::new();
+/// Flattens the supported commands into a plan: quads in paint order, with
+/// translucent layers kept as groups so they composite with group opacity.
+fn flatten(list: &DisplayList) -> Vec<Plan> {
+    struct Frame {
+        opacity: f32,
+        clip: Option<Rect>,
+        plans: Vec<Plan>,
+    }
+
+    /// Pops one frame, folding it into its parent: translucent frames become a
+    /// composited group, opaque frames merge their children directly.
+    fn pop(frames: &mut Vec<Frame>) {
+        let frame = frames.pop().expect("root frame is never popped");
+        let plans = if frame.opacity < 1.0 {
+            let bounds = plan_bounds(&frame.plans).map(|bounds| match frame.clip {
+                Some(clip) => bounds.intersect(&clip).unwrap_or(Rect::ZERO),
+                None => bounds,
+            });
+            match bounds {
+                Some(bounds) if bounds.size.width > 0.0 && bounds.size.height > 0.0 => {
+                    vec![Plan::Layer {
+                        opacity: frame.opacity,
+                        bounds: Some(bounds),
+                        children: frame.plans,
+                    }]
+                }
+                _ => Vec::new(),
+            }
+        } else {
+            frame.plans
+        };
+        frames
+            .last_mut()
+            .expect("caller ensures a parent frame")
+            .plans
+            .extend(plans);
+    }
+
+    let mut frames = vec![Frame {
+        opacity: 1.0,
+        clip: None,
+        plans: Vec::new(),
+    }];
     let mut clips: Vec<Rect> = Vec::new();
     let mut transforms: Vec<Transform2D> = vec![Transform2D::IDENTITY];
 
@@ -393,12 +724,16 @@ fn flatten(list: &DisplayList) -> Vec<Quad> {
                 if visible.is_none() {
                     continue;
                 }
-                quads.push(Quad {
-                    rect,
-                    radii: radii(*radius),
-                    brush,
-                    scissor,
-                });
+                frames
+                    .last_mut()
+                    .expect("root frame is always present")
+                    .plans
+                    .push(Plan::Quad(Quad {
+                        rect,
+                        radii: radii(*radius),
+                        brush,
+                        scissor,
+                    }));
             }
             DrawCommand::PushClip { rect, .. } => {
                 let rect = transform_rect(*rect, transform).unwrap_or(Rect::ZERO);
@@ -414,26 +749,67 @@ fn flatten(list: &DisplayList) -> Vec<Quad> {
                 opacity,
                 transform: local,
             } => {
-                let opaque = (*opacity - 1.0).abs() <= f32::EPSILON;
-                // Translucent layers need real offscreen compositing; mark their
-                // subtree unsupported (non-finite transform) instead of drawing wrong pixels.
-                transforms.push(if opaque {
-                    compose(transform, *local)
+                transforms.push(compose(transform, *local));
+                let opacity = if opacity.is_finite() {
+                    opacity.clamp(0.0, 1.0)
                 } else {
-                    Transform2D { m: [f32::NAN; 6] }
+                    0.0
+                };
+                frames.push(Frame {
+                    opacity,
+                    clip: current_clip(&clips),
+                    plans: Vec::new(),
                 });
             }
-            DrawCommand::PopLayer if transforms.len() > 1 => {
-                transforms.pop();
+            DrawCommand::PopLayer => {
+                if transforms.len() > 1 {
+                    transforms.pop();
+                }
+                pop(&mut frames);
             }
             _ => {}
         }
     }
-    quads
+
+    // Unclosed layers composite while unwinding, like the software rasterizer.
+    while frames.len() > 1 {
+        pop(&mut frames);
+    }
+    frames.pop().expect("root frame").plans
 }
 
-/// Converts a logical clip rectangle to an integer scissor, clamped to the surface.
-fn scissor_pixels(clip: Rect, width: u32, height: u32) -> Option<(u32, u32, u32, u32)> {
+fn plan_bounds(plans: &[Plan]) -> Option<Rect> {
+    let mut bounds: Option<Rect> = None;
+    for plan in plans {
+        let rect = match plan {
+            Plan::Quad(quad) => Some(quad.rect),
+            Plan::Layer { bounds, .. } => *bounds,
+        };
+        if let Some(rect) = rect {
+            bounds = Some(match bounds {
+                Some(current) => Rect::new(
+                    current.min_x().min(rect.min_x()),
+                    current.min_y().min(rect.min_y()),
+                    current.max_x().max(rect.max_x()) - current.min_x().min(rect.min_x()),
+                    current.max_y().max(rect.max_y()) - current.min_y().min(rect.min_y()),
+                ),
+                None => rect,
+            });
+        }
+    }
+    bounds
+}
+
+fn collect_quads<'a>(plans: &'a [Plan], quads: &mut Vec<&'a Quad>) {
+    for plan in plans {
+        match plan {
+            Plan::Quad(quad) => quads.push(quad),
+            Plan::Layer { children, .. } => collect_quads(children, quads),
+        }
+    }
+}
+
+fn scissor_pixels(clip: Rect, origin: Point, size: (u32, u32)) -> Option<(u32, u32, u32, u32)> {
     if !clip.origin.x.is_finite()
         || !clip.origin.y.is_finite()
         || !clip.size.width.is_finite()
@@ -441,10 +817,10 @@ fn scissor_pixels(clip: Rect, width: u32, height: u32) -> Option<(u32, u32, u32,
     {
         return None;
     }
-    let x0 = clip.min_x().floor().max(0.0) as u32;
-    let y0 = clip.min_y().floor().max(0.0) as u32;
-    let x1 = (clip.max_x().ceil().max(0.0) as u32).min(width);
-    let y1 = (clip.max_y().ceil().max(0.0) as u32).min(height);
+    let x0 = (clip.min_x() - origin.x).floor().max(0.0) as u32;
+    let y0 = (clip.min_y() - origin.y).floor().max(0.0) as u32;
+    let x1 = ((clip.max_x() - origin.x).ceil().max(0.0) as u32).min(size.0);
+    let y1 = ((clip.max_y() - origin.y).ceil().max(0.0) as u32).min(size.1);
     (x0 < x1 && y0 < y1).then_some((x0, y0, x1 - x0, y1 - y0))
 }
 
@@ -542,13 +918,36 @@ fn compose(parent: Transform2D, local: Transform2D) -> Transform2D {
     }
 }
 
-const SHADER: &str = r#"
+const QUAD_SHADER: &str = r#"
 struct Screen {
     size: vec2<f32>,
+    origin: vec2<f32>,
 };
 @group(0) @binding(0) var<uniform> screen: Screen;
 
-struct Instance {
+fn corner(index: u32) -> vec2<f32> {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(1.0, 1.0),
+    );
+    return corners[index];
+}
+
+fn to_ndc(position: vec2<f32>) -> vec4<f32> {
+    let local = position - screen.origin;
+    return vec4<f32>(
+        local.x / screen.size.x * 2.0 - 1.0,
+        1.0 - local.y / screen.size.y * 2.0,
+        0.0,
+        1.0,
+    );
+}
+
+struct QuadInstance {
     @location(0) rect: vec4<f32>,
     @location(1) radii: vec4<f32>,
     @location(2) color_a: vec4<f32>,
@@ -557,7 +956,7 @@ struct Instance {
     @location(5) params: vec4<f32>,
 };
 
-struct VsOut {
+struct QuadOut {
     @builtin(position) position: vec4<f32>,
     @location(0) local: vec2<f32>,
     @location(1) uv: vec2<f32>,
@@ -570,24 +969,12 @@ struct VsOut {
 };
 
 @vertex
-fn vs_main(@builtin(vertex_index) vertex_index: u32, instance: Instance) -> VsOut {
-    var corners = array<vec2<f32>, 6>(
-        vec2<f32>(0.0, 0.0),
-        vec2<f32>(1.0, 0.0),
-        vec2<f32>(0.0, 1.0),
-        vec2<f32>(0.0, 1.0),
-        vec2<f32>(1.0, 0.0),
-        vec2<f32>(1.0, 1.0),
-    );
-    let corner = corners[vertex_index];
+fn vs_quad(@builtin(vertex_index) vertex_index: u32, instance: QuadInstance) -> QuadOut {
+    let corner = corner(vertex_index);
     let size = instance.rect.zw - instance.rect.xy;
     let position = instance.rect.xy + corner * size;
-    let ndc = vec2<f32>(
-        position.x / screen.size.x * 2.0 - 1.0,
-        1.0 - position.y / screen.size.y * 2.0,
-    );
-    var out: VsOut;
-    out.position = vec4<f32>(ndc, 0.0, 1.0);
+    var out: QuadOut;
+    out.position = to_ndc(position);
     out.local = corner * size;
     out.uv = corner;
     out.half_size = size * 0.5;
@@ -600,7 +987,7 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32, instance: Instance) -> VsOu
 }
 
 @fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_quad(in: QuadOut) -> @location(0) vec4<f32> {
     let p = in.local - in.half_size;
     var radius = in.radii.x;
     if (p.x > 0.0 && p.y > 0.0) {
@@ -649,6 +1036,63 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
     return color;
+}
+"#;
+
+const COMPOSITE_SHADER: &str = r#"
+struct Screen {
+    size: vec2<f32>,
+    origin: vec2<f32>,
+};
+@group(0) @binding(0) var<uniform> screen: Screen;
+@group(0) @binding(1) var composite_sampler: sampler;
+@group(0) @binding(2) var composite_texture: texture_2d<f32>;
+
+fn corner(index: u32) -> vec2<f32> {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(1.0, 1.0),
+    );
+    return corners[index];
+}
+
+struct CompositeInstance {
+    @location(0) rect: vec4<f32>,
+    @location(1) opacity: vec4<f32>,
+};
+
+struct CompositeOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) opacity: f32,
+};
+
+@vertex
+fn vs_composite(@builtin(vertex_index) vertex_index: u32, instance: CompositeInstance) -> CompositeOut {
+    let c = corner(vertex_index);
+    let position = instance.rect.xy + c * (instance.rect.zw - instance.rect.xy);
+    let local = position - screen.origin;
+    var out: CompositeOut;
+    out.position = vec4<f32>(
+        local.x / screen.size.x * 2.0 - 1.0,
+        1.0 - local.y / screen.size.y * 2.0,
+        0.0,
+        1.0,
+    );
+    out.uv = c;
+    out.opacity = instance.opacity.x;
+    return out;
+}
+
+@fragment
+fn fs_composite(in: CompositeOut) -> @location(0) vec4<f32> {
+    // The layer texture holds premultiplied color; scale it by group opacity.
+    let sampled = textureSample(composite_texture, composite_sampler, in.uv);
+    return sampled * in.opacity;
 }
 "#;
 
@@ -810,8 +1254,8 @@ mod tests {
             shadows: Vec::new(),
             backdrop: None,
         });
-        // Gradient interpolation order and analytic edge coverage differ slightly between
-        // backends, so allow a few units on top of the solid-fill tolerance.
+        // Gradient interpolation order and analytic edge coverage differ slightly
+        // between backends, so allow a few units on top of the solid-fill tolerance.
         compare_with_tolerance(&list, 64, 48, 4);
     }
 
@@ -883,5 +1327,58 @@ mod tests {
         assert!(context
             .render(&DisplayList::new(), 10, 0, Color::BLACK)
             .is_none());
+    }
+
+    #[test]
+    fn translucent_layers_composite_as_a_group() {
+        // Group opacity blends the finished group once; per-quad alpha would
+        // double-blend the overlap and fail this comparison.
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::PushLayer {
+            opacity: 0.5,
+            transform: Transform2D::IDENTITY,
+        });
+        list.push(solid(Rect::new(4.0, 4.0, 24.0, 24.0), 0xFF0000));
+        list.push(solid(Rect::new(16.0, 16.0, 24.0, 24.0), 0x00FF00));
+        list.push(DrawCommand::PopLayer);
+        compare_with_tolerance(&list, 40, 40, 4);
+    }
+
+    #[test]
+    fn nested_translucent_layers_match_the_software_rasterizer() {
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::PushLayer {
+            opacity: 0.6,
+            transform: Transform2D::IDENTITY,
+        });
+        list.push(solid(Rect::new(2.0, 2.0, 20.0, 20.0), 0x3366FF));
+        list.push(DrawCommand::PushLayer {
+            opacity: 0.5,
+            transform: Transform2D::translate(6.0, 6.0),
+        });
+        list.push(solid(Rect::new(0.0, 0.0, 20.0, 20.0), 0xFFAA00));
+        list.push(DrawCommand::PopLayer);
+        list.push(DrawCommand::PopLayer);
+        compare_with_tolerance(&list, 40, 40, 6);
+    }
+
+    #[test]
+    fn fully_transparent_layers_draw_nothing() {
+        let Some(context) = context() else {
+            return;
+        };
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::PushLayer {
+            opacity: 0.0,
+            transform: Transform2D::IDENTITY,
+        });
+        list.push(solid(Rect::new(4.0, 4.0, 24.0, 24.0), 0xFFFFFF));
+        list.push(DrawCommand::PopLayer);
+        let gpu = context.render(&list, 32, 32, Color::BLACK).unwrap();
+        assert!(gpu
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [0, 0, 0, 255]));
     }
 }
