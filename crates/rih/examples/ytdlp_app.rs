@@ -1457,30 +1457,68 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
             .map(|(index, playlist)| {
                 let click_model = Rc::clone(&playlist_model);
                 let click_runtime = playlist_runtime.clone();
-                Box::new(
-                    ListItem::new(format!("playlist-{index}"), playlist.name.clone())
-                        .with_subtitle(format!("{} tracks", playlist.rows.len()))
-                        .with_trailing(format!("{}", index + 1))
-                        .with_tokens(Tokens::dark())
+                let mut item = ListItem::new(format!("playlist-{index}"), playlist.name.clone())
+                    .with_subtitle(format!("{} tracks", playlist.rows.len()))
+                    .with_trailing(format!("{}", index + 1))
+                    .with_tokens(Tokens::dark())
+                    .on_click(move || {
+                        let Some(rows) = click_model
+                            .borrow()
+                            .playlists
+                            .get(index)
+                            .map(|playlist| playlist.rows.clone())
+                        else {
+                            return;
+                        };
+                        let mut first = None;
+                        for row in rows {
+                            let position = enqueue(&click_model, &row);
+                            first.get_or_insert(position);
+                        }
+                        if let Some(first) = first {
+                            start_play(&click_model, first, &click_runtime);
+                        }
+                    });
+                item.style.flex_grow = 1.0;
+
+                let tokens = Tokens::dark();
+                let rename_model = Rc::clone(&playlist_model);
+                let rename =
+                    label_button(format!("playlist-rename-{index}"), "Rename", 64.0, tokens)
                         .on_click(move || {
-                            let Some(rows) = click_model
-                                .borrow()
-                                .playlists
-                                .get(index)
-                                .map(|playlist| playlist.rows.clone())
-                            else {
-                                return;
-                            };
-                            let mut first = None;
-                            for row in rows {
-                                let position = enqueue(&click_model, &row);
-                                first.get_or_insert(position);
+                            let mut model = rename_model.borrow_mut();
+                            let name = model.playlist_draft.trim().to_string();
+                            if rename_playlist(&mut model, index, &name) {
+                                save_playlists(&model.playlists);
+                                model.status = format!("renamed playlist to {name}");
+                            } else {
+                                model.status =
+                                    "rename needs a new, non-empty name in the field".to_string();
                             }
-                            if let Some(first) = first {
-                                start_play(&click_model, first, &click_runtime);
-                            }
-                        }),
-                ) as Box<dyn Widget>
+                        });
+                let remove_model = Rc::clone(&playlist_model);
+                let remove = step_button(format!("playlist-remove-{index}"), "x", tokens).on_click(
+                    move || {
+                        let mut model = remove_model.borrow_mut();
+                        if remove_playlist(&mut model, index) {
+                            save_playlists(&model.playlists);
+                            model.status = "playlist removed".to_string();
+                        }
+                    },
+                );
+
+                let mut wrapper =
+                    Container::new(format!("playlist-wrap-{index}")).with_style(LayoutStyle {
+                        direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        gap: 4.0,
+                        auto_size: true,
+                        ..LayoutStyle::default()
+                    });
+                wrapper.children.push(Box::new(item));
+                wrapper.children.push(Box::new(rename));
+                wrapper.children.push(Box::new(remove));
+                Box::new(wrapper) as Box<dyn Widget>
             })
             .collect()
     });
@@ -1632,6 +1670,13 @@ fn queue_screen(model: Shared, runtime: Option<Runtime>) -> Container {
 fn step_button(id: String, label: &str, tokens: Tokens) -> Button {
     let mut button = Button::new(id, label).with_tokens(tokens);
     button.style.width = Some(28.0);
+    button.style.height = Some(28.0);
+    button
+}
+
+fn label_button(id: String, label: &str, width: f32, tokens: Tokens) -> Button {
+    let mut button = Button::new(id, label).with_tokens(tokens);
+    button.style.width = Some(width);
     button.style.height = Some(28.0);
     button
 }
@@ -2875,6 +2920,35 @@ fn create_playlist(model: &mut Model, name: &str) -> Option<usize> {
     Some(model.playlists.len() - 1)
 }
 
+/// Renames a playlist to a trimmed, unique, non-empty name.
+fn rename_playlist(model: &mut Model, index: usize, name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() || model.playlists.get(index).is_none() {
+        return false;
+    }
+    if model
+        .playlists
+        .iter()
+        .enumerate()
+        .any(|(other, playlist)| other != index && playlist.name == name)
+        || model.playlists[index].name == name
+    {
+        return false;
+    }
+    model.playlists[index].name = name.to_string();
+    model.revision += 1;
+    true
+}
+
+fn remove_playlist(model: &mut Model, index: usize) -> bool {
+    if index >= model.playlists.len() {
+        return false;
+    }
+    model.playlists.remove(index);
+    model.revision += 1;
+    true
+}
+
 /// Adds the currently playing track to the first playlist, creating "Saved" if none
 /// exist. Returns whether a track was saved.
 fn save_current_to_playlist(model: &mut Model) -> bool {
@@ -3182,6 +3256,32 @@ mod tests {
             "duplicate names are rejected"
         );
         assert_eq!(create_playlist(&mut model_ref, "Focus"), Some(1));
+    }
+
+    #[test]
+    fn playlists_can_be_renamed_and_removed() {
+        let model = demo_model();
+        let mut model_ref = model.borrow_mut();
+        assert_eq!(model_ref.playlists.len(), 1);
+
+        assert!(!rename_playlist(&mut model_ref, 0, "   "), "empty name");
+        assert!(rename_playlist(&mut model_ref, 0, "  Road trip  "));
+        assert_eq!(model_ref.playlists[0].name, "Road trip");
+        assert!(
+            !rename_playlist(&mut model_ref, 0, "Road trip"),
+            "unchanged"
+        );
+
+        model_ref.playlists.push(Playlist {
+            name: "Other".to_string(),
+            rows: Vec::new(),
+        });
+        assert!(!rename_playlist(&mut model_ref, 0, "Other"), "duplicate");
+        assert!(!rename_playlist(&mut model_ref, 7, "Nope"), "missing index");
+
+        assert!(remove_playlist(&mut model_ref, 0));
+        assert_eq!(model_ref.playlists.len(), 1);
+        assert!(!remove_playlist(&mut model_ref, 7));
     }
 
     #[test]
