@@ -106,6 +106,8 @@ struct Row {
     url: String,
     /// Uploader/channel name when yt-dlp reports one.
     artist: String,
+    /// Formatted track length, when known.
+    duration: String,
 }
 
 /// A named collection of tracks, persisted with the app.
@@ -168,6 +170,8 @@ struct Model {
     rows: Vec<Row>,
     queue: Vec<Row>,
     playlists: Vec<Playlist>,
+    /// Whether search results are grouped by artist.
+    group_results: bool,
     /// Playlist whose tracks are shown for editing.
     open_playlist: Option<usize>,
     current: Option<usize>,
@@ -196,6 +200,7 @@ impl Default for Model {
             rows: Vec::new(),
             queue: Vec::new(),
             playlists: Vec::new(),
+            group_results: false,
             open_playlist: None,
             current: None,
             playback: None,
@@ -207,6 +212,17 @@ impl Default for Model {
             search_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             cancel: CancelToken::default(),
             prefetch: CancelToken::default(),
+        }
+    }
+}
+
+impl Model {
+    /// Rows as the search list shows them: optionally grouped by artist.
+    fn display_rows(&self) -> Vec<Row> {
+        if self.group_results {
+            grouped_rows(&self.rows)
+        } else {
+            self.rows.clone()
         }
     }
 }
@@ -430,6 +446,7 @@ fn demo_model() -> Shared {
                 title: title.to_string(),
                 url: url.to_string(),
                 artist: "Demo artist".to_string(),
+                duration: "3:30".to_string(),
             })
             .collect(),
         ..Model::default()
@@ -956,6 +973,44 @@ fn clock(seconds: f32) -> String {
     format!("{}:{:02}", total / 60, total % 60)
 }
 
+/// Formats a track length as `m:ss` or `h:mm:ss`; invalid lengths become empty.
+fn format_duration(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return String::new();
+    }
+    let total = seconds.round() as u64;
+    let (hours, minutes, secs) = (total / 3600, (total % 3600) / 60, total % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{secs:02}")
+    } else {
+        format!("{minutes}:{secs:02}")
+    }
+}
+
+/// Stable-groups rows by artist, sorted by artist with unknown artists last.
+fn grouped_rows(rows: &[Row]) -> Vec<Row> {
+    let mut groups: Vec<(String, Vec<Row>)> = Vec::new();
+    for row in rows {
+        let artist = if row.artist.trim().is_empty() {
+            String::new()
+        } else {
+            row.artist.clone()
+        };
+        match groups.iter_mut().find(|(name, _)| *name == artist) {
+            Some((_, tracks)) => tracks.push(row.clone()),
+            None => groups.push((artist, vec![row.clone()])),
+        }
+    }
+    groups.sort_by(
+        |left, right| match (left.0.is_empty(), right.0.is_empty()) {
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            _ => left.0.cmp(&right.0),
+        },
+    );
+    groups.into_iter().flat_map(|(_, tracks)| tracks).collect()
+}
+
 fn transport_button(id: &str, label: &str, tokens: Tokens) -> Button {
     let mut button = Button::new(id, label).with_tokens(tokens);
     button.style.width = Some(52.0);
@@ -1408,6 +1463,14 @@ fn search_screen(model: Shared, runtime: Option<Runtime>) -> Container {
             spawn_search(query, runtime.sender.clone(), Arc::clone(&runtime.wake));
         });
 
+    let group_model = Rc::clone(&model);
+    let group = Button::new("group", "Group")
+        .with_tokens(tokens)
+        .on_click(move || {
+            let mut model = group_model.borrow_mut();
+            model.group_results = !model.group_results;
+        });
+
     let rows_model = Rc::clone(&model);
     let click_model = Rc::clone(&model);
     let rows_runtime = runtime.clone();
@@ -1419,7 +1482,7 @@ fn search_screen(model: Shared, runtime: Option<Runtime>) -> Container {
             let row = Row {
                 title,
                 url,
-                artist: String::new(),
+                ..Row::default()
             };
             play_now(&click_model, &row, &rows_runtime);
         }));
@@ -1435,7 +1498,8 @@ fn search_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                     ..LayoutStyle::default()
                 })
                 .with_child(field)
-                .with_child(search),
+                .with_child(search)
+                .with_child(group),
         )
         .with_child(results)
 }
@@ -2131,7 +2195,7 @@ impl Rows {
     }
 
     fn selected_index(&self) -> usize {
-        let count = self.model.borrow().rows.len();
+        let count = self.rows().len();
         if count == 0 {
             0
         } else {
@@ -2140,7 +2204,7 @@ impl Rows {
     }
 
     fn play(&mut self, index: usize) {
-        let row = self.model.borrow().rows.get(index).cloned();
+        let row = self.rows().get(index).cloned();
         if let Some(row) = row {
             (self.on_play.borrow_mut())(row.title, row.url);
         }
@@ -2149,7 +2213,7 @@ impl Rows {
     /// Moves the selection; returns false at the ends so the enclosing scrollable
     /// can take over the arrow key.
     fn move_selection(&mut self, delta: isize) -> bool {
-        let count = self.model.borrow().rows.len();
+        let count = self.rows().len();
         if count == 0 {
             return false;
         }
@@ -2179,6 +2243,10 @@ impl Rows {
         Some(layout)
     }
 
+    fn rows(&self) -> Vec<Row> {
+        self.model.borrow().display_rows()
+    }
+
     fn row_at(&self, bounds: Rect, point: Point) -> Option<usize> {
         if !bounds.contains(point) {
             return None;
@@ -2188,7 +2256,7 @@ impl Rows {
             return None;
         }
         let index = index as usize;
-        (index < self.model.borrow().rows.len()).then_some(index)
+        (index < self.rows().len()).then_some(index)
     }
 }
 
@@ -2198,7 +2266,7 @@ impl Widget for Rows {
     }
 
     fn layout_style(&self) -> LayoutStyle {
-        let rows = self.model.borrow().rows.len();
+        let rows = self.rows().len();
         LayoutStyle {
             height: Some(rows.max(1) as f32 * 30.0 + 12.0),
             ..LayoutStyle::default()
@@ -2206,10 +2274,10 @@ impl Widget for Rows {
     }
 
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
-        let model = self.model.borrow();
+        let rows = self.rows();
         let selected = self.selected_index();
         let mut y = bounds.origin.y + 6.0;
-        for (index, row) in model.rows.iter().enumerate() {
+        for (index, row) in rows.iter().enumerate() {
             let is_selected = index == selected;
             list.push(DrawCommand::FillRect {
                 rect: Rect::new(bounds.origin.x, y - 4.0, bounds.size.width, 30.0),
@@ -2276,12 +2344,34 @@ impl Widget for Rows {
                     }),
                 }
             }
+            if !row.duration.is_empty() {
+                let width = self
+                    .layout_for(&row.duration, 11.0)
+                    .map(|layout| layout.size.width)
+                    .unwrap_or(0.0);
+                let x = bounds.max_x() - width - 12.0;
+                match self.layout_for(&row.duration, 11.0) {
+                    Some(layout) => list.push(DrawCommand::DrawTextLayout {
+                        origin: Point::new(x, y + 3.0),
+                        text: row.duration.clone(),
+                        layout,
+                        color: Color::from_hex(0x6B7488),
+                        fallback_font_size: 11.0,
+                    }),
+                    None => list.push(DrawCommand::DrawText {
+                        origin: Point::new(x, y + 3.0),
+                        text: row.duration.clone(),
+                        color: Color::from_hex(0x6B7488),
+                        font_size: 11.0,
+                    }),
+                }
+            }
             y += 30.0;
         }
-        if model.rows.is_empty() {
+        if rows.is_empty() {
             list.push(DrawCommand::DrawText {
                 origin: Point::new(bounds.origin.x + 10.0, y + 4.0),
-                text: model.status.clone(),
+                text: self.model.borrow().status.clone(),
                 color: Color::from_hex(0x6B7488),
                 font_size: 14.0,
             });
@@ -2323,7 +2413,7 @@ impl Widget for Rows {
     }
 
     fn reveal_bounds(&self, bounds: Rect) -> Option<Rect> {
-        if self.model.borrow().rows.is_empty() {
+        if self.rows().is_empty() {
             return None;
         }
         Some(Self::row_rect(bounds, self.selected_index()))
@@ -3042,6 +3132,9 @@ fn search(query: &str) -> Result<Vec<Row>, String> {
             artist: field(line, "uploader")
                 .or_else(|| field(line, "channel"))
                 .unwrap_or_default(),
+            duration: number_field(line, "duration")
+                .map(format_duration)
+                .unwrap_or_default(),
         });
     }
     Ok(rows)
@@ -3218,10 +3311,11 @@ fn encode_library(rows: &[Row]) -> String {
     rows.iter()
         .map(|row| {
             format!(
-                "{}\t{}\t{}\n",
+                "{}\t{}\t{}\t{}\n",
                 escape_field(&row.url),
                 escape_field(&row.title),
-                escape_field(&row.artist)
+                escape_field(&row.artist),
+                escape_field(&row.duration)
             )
         })
         .collect()
@@ -3230,7 +3324,7 @@ fn encode_library(rows: &[Row]) -> String {
 fn decode_library(text: &str) -> Vec<Row> {
     text.lines()
         .filter_map(|line| {
-            let mut parts = line.splitn(3, '\t');
+            let mut parts = line.splitn(4, '\t');
             let url = unescape_field(parts.next()?);
             let title = unescape_field(parts.next()?);
             if url.is_empty() {
@@ -3240,6 +3334,7 @@ fn decode_library(text: &str) -> Vec<Row> {
                 url,
                 title,
                 artist: unescape_field(parts.next().unwrap_or_default()),
+                duration: unescape_field(parts.next().unwrap_or_default()),
             })
         })
         .collect()
@@ -3270,10 +3365,11 @@ fn encode_playlists(playlists: &[Playlist]) -> String {
         out.push_str(&format!("P\t{}\n", escape_field(&playlist.name)));
         for row in &playlist.rows {
             out.push_str(&format!(
-                "T\t{}\t{}\t{}\n",
+                "T\t{}\t{}\t{}\t{}\n",
                 escape_field(&row.url),
                 escape_field(&row.title),
-                escape_field(&row.artist)
+                escape_field(&row.artist),
+                escape_field(&row.duration)
             ));
         }
     }
@@ -3298,9 +3394,15 @@ fn decode_playlists(text: &str) -> Vec<Playlist> {
                 let url = unescape_field(parts.next().unwrap_or_default());
                 let title = unescape_field(parts.next().unwrap_or_default());
                 let artist = unescape_field(parts.next().unwrap_or_default());
+                let duration = unescape_field(parts.next().unwrap_or_default());
                 if !url.is_empty() {
                     if let Some(playlist) = playlists.last_mut() {
-                        playlist.rows.push(Row { title, url, artist });
+                        playlist.rows.push(Row {
+                            title,
+                            url,
+                            artist,
+                            duration,
+                        });
                     }
                 }
             }
@@ -3452,6 +3554,17 @@ fn yt_dlp_path() -> Result<String, String> {
         }
     }
     Err("yt-dlp not found; install it with: winget install yt-dlp.yt-dlp".into())
+}
+
+/// Parses a bare JSON number after `"name":`, e.g. `"duration": 221.0`.
+fn number_field(line: &str, name: &str) -> Option<f64> {
+    let key = format!("\"{name}\":");
+    let start = line.find(&key)? + key.len();
+    let rest = line[start..].trim_start();
+    let end = rest
+        .find(|character: char| !character.is_ascii_digit() && character != '.' && character != '-')
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
 }
 
 /// yt-dlp prints `"title": "value"`, so the colon may be followed by spaces.
@@ -3686,6 +3799,7 @@ mod tests {
                     title: "A\nsong".to_string(),
                     url: "u1".to_string(),
                     artist: "The Artist".to_string(),
+                    duration: "2:10".to_string(),
                 }],
             },
             Playlist {
@@ -3757,21 +3871,25 @@ mod tests {
                 title: "A".into(),
                 url: "u1".into(),
                 artist: "Zed".into(),
+                ..Row::default()
             },
             Row {
                 title: "B".into(),
                 url: "u2".into(),
                 artist: String::new(),
+                ..Row::default()
             },
             Row {
                 title: "C".into(),
                 url: "u3".into(),
                 artist: "Zed".into(),
+                ..Row::default()
             },
             Row {
                 title: "D".into(),
                 url: "u4".into(),
                 artist: "Alpha".into(),
+                ..Row::default()
             },
         ];
         let groups = grouped_by_artist(&rows);
@@ -3896,21 +4014,68 @@ mod tests {
     }
 
     #[test]
+    fn durations_format_as_minutes_or_hours() {
+        assert_eq!(format_duration(221.0), "3:41");
+        assert_eq!(format_duration(59.4), "0:59");
+        assert_eq!(format_duration(59.6), "1:00");
+        assert_eq!(format_duration(3671.0), "1:01:11");
+        assert_eq!(format_duration(-3.0), "");
+        assert_eq!(format_duration(f64::NAN), "");
+    }
+
+    #[test]
+    fn grouping_orders_artists_and_puts_unknowns_last() {
+        let rows = vec![
+            Row {
+                title: "a".into(),
+                url: "1".into(),
+                artist: "Zed".into(),
+                ..Row::default()
+            },
+            Row {
+                title: "b".into(),
+                url: "2".into(),
+                artist: String::new(),
+                ..Row::default()
+            },
+            Row {
+                title: "c".into(),
+                url: "3".into(),
+                artist: "Zed".into(),
+                ..Row::default()
+            },
+            Row {
+                title: "d".into(),
+                url: "4".into(),
+                artist: "Alpha".into(),
+                ..Row::default()
+            },
+        ];
+        let grouped = grouped_rows(&rows);
+        let titles: Vec<&str> = grouped.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(titles, ["d", "a", "c", "b"]);
+        assert!(grouped_rows(&[]).is_empty());
+    }
+
+    #[test]
     fn library_round_trips_tricky_titles() {
         let rows = vec![
             Row {
                 title: "Plain".to_string(),
                 url: "https://a".to_string(),
                 artist: "Artist\tOne".to_string(),
+                duration: "3:41".to_string(),
             },
             Row {
                 title: "Tab\there\nand newline \\ backslash".to_string(),
                 url: "https://b?x=1".to_string(),
                 artist: String::new(),
+                duration: String::new(),
             },
             Row {
                 title: "αñ¿αñ«αñ╕αÑìαññαÑç ≡ƒÄº".to_string(),
                 url: "https://c".to_string(),
+                duration: "1:02:03".to_string(),
                 artist: "αñòαñ▓αñ╛αñòαñ╛αñ░".to_string(),
             },
         ];
