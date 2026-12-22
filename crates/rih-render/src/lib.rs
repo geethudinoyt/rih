@@ -9,7 +9,7 @@ pub mod style;
 
 pub use image::Image;
 pub use path::{Path, PathBuilder, PathVerb};
-pub use raster::{rasterize, Framebuffer, FramebufferError, Rasterizer};
+pub use raster::{flattened_contours, rasterize, Framebuffer, FramebufferError, Rasterizer};
 pub use semantic::{SemanticAction, SemanticNode, SemanticRole, SemanticValidationError};
 pub use style::{
     BackdropFilter, Border, BorderRadius, BoxShadow, Brush, GradientStop, LinearGradient,

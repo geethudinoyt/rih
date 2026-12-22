@@ -282,6 +282,17 @@ fn finite_channel(value: f32) -> u8 {
     }
 }
 
+/// Flattens a path into polylines in logical units (one `Vec<Point>` per contour).
+///
+/// Open contours are implicitly closed when filling, so callers that only fill
+/// can treat every returned contour as closed.
+pub fn flattened_contours(path: &Path) -> Vec<Vec<Point>> {
+    flatten_path(path)
+        .into_iter()
+        .map(|contour| contour.points)
+        .collect()
+}
+
 /// Rasterizes all currently supported commands in `list` into `fb` using one-shot scratch.
 ///
 /// Use [`Rasterizer`] when repeatedly rendering frames so layer and filter scratch can be reused.

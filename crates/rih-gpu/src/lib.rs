@@ -56,12 +56,24 @@ enum QuadBrush {
     },
 }
 
-/// Flattened drawing plan: quads, text, images and translucent layer groups in paint order.
+/// One flattened path fill: fan triangles plus the bounding box to cover.
+#[derive(Debug, Clone, PartialEq)]
+struct PathQuad {
+    /// Bounding rectangle of the transformed contours.
+    bounds: Rect,
+    brush: QuadBrush,
+    scissor: Option<Rect>,
+    /// Triangles in device space, as a flat list of three points each.
+    triangles: Vec<[Point; 3]>,
+}
+
+/// Flattened drawing plan: quads, text, images, paths and translucent layer groups in paint order.
 #[derive(Debug, Clone, PartialEq)]
 enum Plan {
     Quad(Quad),
     Text(Vec<GlyphQuad>),
     Image(ImageQuad),
+    Path(PathQuad),
     Layer {
         opacity: f32,
         /// Conservative device-space bounds; `None` when the layer painted nothing.
@@ -130,7 +142,7 @@ impl GpuContext {
         collect_glyphs(&plan, &mut glyphs);
         let mut images = Vec::new();
         collect_images(&plan, &mut images);
-        if quads.is_empty() && glyphs.is_empty() && images.is_empty() {
+        if plan.is_empty() {
             return Some(
                 background
                     .to_rgba8()
@@ -185,10 +197,12 @@ impl GpuContext {
             text: 0,
             image: 0,
         };
+        let stencil = self.stencil_view(width, height);
         let clear = background.to_rgba8();
         self.render_plans(
             &mut encoder,
             &view,
+            &stencil,
             (width, height),
             Point::ZERO,
             Some(wgpu::Color {
@@ -261,6 +275,7 @@ impl GpuContext {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        stencil: &wgpu::TextureView,
         target_size: (u32, u32),
         origin: Point,
         clear: Option<wgpu::Color>,
@@ -275,7 +290,7 @@ impl GpuContext {
                 Plan::Quad(_) => {
                     let screen = self.screen_buffer(target_size, origin);
                     let bind = quad_bind_group(&self.device, &resources.quad_bind_layout, &screen);
-                    let mut pass = begin_pass(encoder, target, clear.take());
+                    let mut pass = begin_pass(encoder, target, stencil, clear.take(), false);
                     pass.set_pipeline(&resources.quad_pipeline);
                     pass.set_bind_group(0, &bind, &[]);
                     pass.set_vertex_buffer(0, resources.quad_instances.slice(..));
@@ -308,7 +323,7 @@ impl GpuContext {
                         &resources.atlas_view,
                         &resources.sampler,
                     );
-                    let mut pass = begin_pass(encoder, target, clear.take());
+                    let mut pass = begin_pass(encoder, target, stencil, clear.take(), false);
                     pass.set_pipeline(&resources.text_pipeline);
                     pass.set_bind_group(0, &bind, &[]);
                     pass.set_vertex_buffer(0, resources.text_instances.slice(..));
@@ -329,7 +344,7 @@ impl GpuContext {
                         view,
                         &resources.sampler,
                     );
-                    let mut pass = begin_pass(encoder, target, clear.take());
+                    let mut pass = begin_pass(encoder, target, stencil, clear.take(), false);
                     if let Some(clip) = image.scissor {
                         match scissor_pixels(clip, origin, target_size) {
                             Some((x, y, w, h)) => pass.set_scissor_rect(x, y, w, h),
@@ -344,6 +359,78 @@ impl GpuContext {
                     pass.set_vertex_buffer(0, resources.image_instances.slice(..));
                     pass.draw(0..6, cursors.image..cursors.image + 1);
                     cursors.image += 1;
+                }
+                Plan::Path(path) => {
+                    index += 1;
+                    let scissor = match path.scissor {
+                        Some(clip) => match scissor_pixels(clip, origin, target_size) {
+                            Some(scissor) => Some(scissor),
+                            None => continue,
+                        },
+                        None => None,
+                    };
+                    let vertex_data: Vec<f32> = path
+                        .triangles
+                        .iter()
+                        .flat_map(|triangle| {
+                            triangle
+                                .iter()
+                                .flat_map(|point| [point.x, point.y])
+                                .collect::<Vec<f32>>()
+                        })
+                        .collect();
+                    let vertex_count = (vertex_data.len() / 2) as u32;
+                    if vertex_count == 0 {
+                        continue;
+                    }
+                    let vertex_buffer = wgpu::util::DeviceExt::create_buffer_init(
+                        &self.device,
+                        &wgpu::util::BufferInitDescriptor {
+                            label: Some("rih-gpu path vertices"),
+                            contents: cast_f32_slice(&vertex_data),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        },
+                    );
+                    let screen = self.screen_buffer(target_size, origin);
+                    let bind = quad_bind_group(&self.device, &resources.quad_bind_layout, &screen);
+
+                    // 1. Mark the interior in the stencil buffer (even-odd invert).
+                    {
+                        let mut pass = begin_pass(encoder, target, stencil, clear.take(), true);
+                        pass.set_pipeline(&resources.path_stencil_pipeline);
+                        pass.set_bind_group(0, &bind, &[]);
+                        pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+                        if let Some((x, y, w, h)) = scissor {
+                            pass.set_scissor_rect(x, y, w, h);
+                        }
+                        pass.draw(0..vertex_count, 0..1);
+                    }
+
+                    // 2. Cover the bounds with the brush wherever the stencil is set.
+                    let cover = Quad {
+                        rect: path.bounds,
+                        radii: [0.0; 4],
+                        brush: path.brush.clone(),
+                        border: None,
+                        scissor: None,
+                    };
+                    let cover_data = quad_instance_data(&cover);
+                    let cover_buffer = wgpu::util::DeviceExt::create_buffer_init(
+                        &self.device,
+                        &wgpu::util::BufferInitDescriptor {
+                            label: Some("rih-gpu path cover"),
+                            contents: cast_f32_slice(&cover_data),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        },
+                    );
+                    let mut pass = begin_pass(encoder, target, stencil, None, false);
+                    pass.set_pipeline(&resources.path_cover_pipeline);
+                    pass.set_bind_group(0, &bind, &[]);
+                    pass.set_vertex_buffer(0, cover_buffer.slice(..));
+                    if let Some((x, y, w, h)) = scissor {
+                        pass.set_scissor_rect(x, y, w, h);
+                    }
+                    pass.draw(0..6, 0..1);
                 }
                 Plan::Layer {
                     opacity,
@@ -384,9 +471,11 @@ impl GpuContext {
                         texture_binding_view_dimension: None,
                     });
                     let layer_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    let layer_stencil = self.stencil_view(layer_width, layer_height);
                     self.render_plans(
                         encoder,
                         &layer_view,
+                        &layer_stencil,
                         (layer_width, layer_height),
                         snapped.origin,
                         Some(wgpu::Color::TRANSPARENT),
@@ -421,7 +510,7 @@ impl GpuContext {
                             usage: wgpu::BufferUsages::VERTEX,
                         },
                     );
-                    let mut pass = begin_pass(encoder, target, clear.take());
+                    let mut pass = begin_pass(encoder, target, stencil, clear.take(), false);
                     pass.set_pipeline(&resources.composite_pipeline);
                     pass.set_bind_group(0, &bind, &[]);
                     pass.set_vertex_buffer(0, composite_buffer.slice(..));
@@ -534,7 +623,7 @@ impl GpuContext {
                 })],
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
+            depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -576,7 +665,7 @@ impl GpuContext {
                 })],
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
+            depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -584,60 +673,7 @@ impl GpuContext {
 
         let quad_data = quads
             .iter()
-            .flat_map(|quad| {
-                let (color_a, color_b, geometry, params) = match quad.brush {
-                    QuadBrush::Solid(color) => (color, color, [0.0; 4], [0.0, 0.0, 0.0, 0.0]),
-                    QuadBrush::Gradient {
-                        color_a,
-                        color_b,
-                        offset_a,
-                        offset_b,
-                        kind,
-                        geometry,
-                    } => (color_a, color_b, geometry, [kind, offset_a, offset_b, 0.0]),
-                    QuadBrush::Shadow {
-                        color,
-                        shape,
-                        sigma,
-                    } => (
-                        color,
-                        color,
-                        [shape.min_x(), shape.min_y(), shape.max_x(), shape.max_y()],
-                        [3.0, sigma, 0.0, 0.0],
-                    ),
-                };
-                let (border_width, border_color) = quad.border.unwrap_or((0.0, Color::TRANSPARENT));
-                [
-                    quad.rect.min_x(),
-                    quad.rect.min_y(),
-                    quad.rect.max_x(),
-                    quad.rect.max_y(),
-                    quad.radii[0],
-                    quad.radii[1],
-                    quad.radii[2],
-                    quad.radii[3],
-                    color_a.r,
-                    color_a.g,
-                    color_a.b,
-                    color_a.a,
-                    color_b.r,
-                    color_b.g,
-                    color_b.b,
-                    color_b.a,
-                    geometry[0],
-                    geometry[1],
-                    geometry[2],
-                    geometry[3],
-                    params[0],
-                    params[1],
-                    params[2],
-                    border_width,
-                    border_color.r,
-                    border_color.g,
-                    border_color.b,
-                    border_color.a,
-                ]
-            })
+            .flat_map(|quad| quad_instance_data(quad))
             .collect::<Vec<f32>>();
         let quad_instances = wgpu::util::DeviceExt::create_buffer_init(
             device,
@@ -787,7 +823,7 @@ impl GpuContext {
                 })],
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
+            depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -824,7 +860,7 @@ impl GpuContext {
                 })],
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
+            depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -897,11 +933,83 @@ impl GpuContext {
             },
         );
 
+        // Paths: mark the interior in the stencil, then cover it with the brush.
+        let path_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rih-gpu path shader"),
+            source: wgpu::ShaderSource::Wgsl(PATH_SHADER.into()),
+        });
+        let path_stencil_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("rih-gpu path stencil"),
+                layout: Some(&quad_layout),
+                vertex: wgpu::VertexState {
+                    module: &path_shader,
+                    entry_point: Some("vs_path"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: 8,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x2],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &path_shader,
+                    entry_point: Some("fs_path"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        // The color is never written; only the stencil changes.
+                        write_mask: wgpu::ColorWrites::empty(),
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(stencil_state(false, true, wgpu::StencilOperation::Invert)),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+        let path_cover_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rih-gpu path cover"),
+            layout: Some(&quad_layout),
+            vertex: wgpu::VertexState {
+                module: &quad_shader,
+                entry_point: Some("vs_quad"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: (28 * 4) as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
+                        3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
+                        6 => Float32x4
+                    ],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &quad_shader,
+                entry_point: Some("fs_quad"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(stencil_state(true, false, wgpu::StencilOperation::Keep)),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         FrameResources {
             quad_pipeline,
             composite_pipeline,
             text_pipeline,
             image_pipeline,
+            path_stencil_pipeline,
+            path_cover_pipeline,
             quad_bind_layout,
             composite_bind_layout,
             quad_instances,
@@ -924,6 +1032,57 @@ impl GpuContext {
             },
         )
     }
+
+    /// A stencil attachment matching a render target.
+    fn stencil_view(&self, width: u32, height: u32) -> wgpu::TextureView {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rih-gpu stencil"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Stencil8,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        texture.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+}
+
+/// Stencil state shared by every pipeline. Inert (`Always`, masks 0) unless the
+/// pipeline reads the stencil (path cover) or writes it (path marking).
+fn stencil_state(
+    read: bool,
+    write: bool,
+    operation: wgpu::StencilOperation,
+) -> wgpu::DepthStencilState {
+    let face = wgpu::StencilFaceState {
+        compare: if read {
+            wgpu::CompareFunction::NotEqual
+        } else {
+            wgpu::CompareFunction::Always
+        },
+        fail_op: wgpu::StencilOperation::Keep,
+        depth_fail_op: wgpu::StencilOperation::Keep,
+        pass_op: operation,
+    };
+    wgpu::DepthStencilState {
+        format: wgpu::TextureFormat::Stencil8,
+        depth_write_enabled: Some(false),
+        depth_compare: Some(wgpu::CompareFunction::Always),
+        stencil: wgpu::StencilState {
+            front: face,
+            back: face,
+            read_mask: if read { 0xFF } else { 0 },
+            write_mask: if write { 0xFF } else { 0 },
+        },
+        bias: wgpu::DepthBiasState::default(),
+    }
 }
 
 /// Draw cursors into the shared instance buffers, advanced in paint order.
@@ -939,6 +1098,8 @@ struct FrameResources {
     composite_pipeline: wgpu::RenderPipeline,
     text_pipeline: wgpu::RenderPipeline,
     image_pipeline: wgpu::RenderPipeline,
+    path_stencil_pipeline: wgpu::RenderPipeline,
+    path_cover_pipeline: wgpu::RenderPipeline,
     quad_bind_layout: wgpu::BindGroupLayout,
     composite_bind_layout: wgpu::BindGroupLayout,
     quad_instances: wgpu::Buffer,
@@ -952,7 +1113,9 @@ struct FrameResources {
 fn begin_pass<'a>(
     encoder: &'a mut wgpu::CommandEncoder,
     view: &'a wgpu::TextureView,
+    stencil: &'a wgpu::TextureView,
     clear: Option<wgpu::Color>,
+    stencil_clear: bool,
 ) -> wgpu::RenderPass<'a> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("rih-gpu pass"),
@@ -968,7 +1131,18 @@ fn begin_pass<'a>(
             },
             depth_slice: None,
         })],
-        depth_stencil_attachment: None,
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: stencil,
+            depth_ops: None,
+            stencil_ops: Some(wgpu::Operations {
+                load: if stencil_clear {
+                    wgpu::LoadOp::Clear(0)
+                } else {
+                    wgpu::LoadOp::Load
+                },
+                store: wgpu::StoreOp::Store,
+            }),
+        }),
         timestamp_writes: None,
         occlusion_query_set: None,
         multiview_mask: None,
@@ -1197,6 +1371,57 @@ fn flatten(list: &DisplayList) -> Vec<Plan> {
                         .push(Plan::Text(glyphs));
                 }
             }
+            DrawCommand::FillPath { path, brush } => {
+                let Some(brush) = quad_brush(brush) else {
+                    continue;
+                };
+                let mut triangles: Vec<[Point; 3]> = Vec::new();
+                let mut bounds: Option<Rect> = None;
+                for contour in rih_render::flattened_contours(path) {
+                    let mut points: Vec<Point> = Vec::with_capacity(contour.len());
+                    for point in &contour {
+                        if let Some(point) = transform_point(transform, *point) {
+                            points.push(point);
+                        }
+                    }
+                    if points.len() < 3 {
+                        continue;
+                    }
+                    for point in &points {
+                        let rect = Rect::new(point.x, point.y, 0.0, 0.0);
+                        bounds = Some(match bounds {
+                            Some(current) => union_rects(current, rect),
+                            None => rect,
+                        });
+                    }
+                    // Fan triangulation; the stencil's even-odd invert handles
+                    // concave and self-intersecting contours.
+                    for index in 1..points.len() - 1 {
+                        triangles.push([points[0], points[index], points[index + 1]]);
+                    }
+                }
+                let Some(bounds) = bounds else {
+                    continue;
+                };
+                let scissor = current_clip(&clips);
+                let visible = match scissor {
+                    Some(clip) => bounds.intersect(&clip),
+                    None => Some(bounds),
+                };
+                if visible.is_none() || triangles.is_empty() {
+                    continue;
+                }
+                frames
+                    .last_mut()
+                    .expect("root frame is always present")
+                    .plans
+                    .push(Plan::Path(PathQuad {
+                        bounds,
+                        brush,
+                        scissor,
+                        triangles,
+                    }));
+            }
             DrawCommand::PushClip { rect, .. } => {
                 let rect = transform_rect(*rect, transform).unwrap_or(Rect::ZERO);
                 clips.push(match current_clip(&clips) {
@@ -1298,6 +1523,7 @@ fn plan_bounds(plans: &[Plan]) -> Option<Rect> {
                 }
             }
             Plan::Image(image) => include(image.rect),
+            Plan::Path(path) => include(path.bounds),
             Plan::Layer { bounds, .. } => {
                 if let Some(rect) = bounds {
                     include(*rect);
@@ -1312,7 +1538,7 @@ fn collect_quads<'a>(plans: &'a [Plan], quads: &mut Vec<&'a Quad>) {
     for plan in plans {
         match plan {
             Plan::Quad(quad) => quads.push(quad),
-            Plan::Text(_) | Plan::Image(_) => {}
+            Plan::Text(_) | Plan::Image(_) | Plan::Path(_) => {}
             Plan::Layer { children, .. } => collect_quads(children, quads),
         }
     }
@@ -1321,7 +1547,7 @@ fn collect_quads<'a>(plans: &'a [Plan], quads: &mut Vec<&'a Quad>) {
 fn collect_glyphs<'a>(plans: &'a [Plan], glyphs: &mut Vec<&'a GlyphQuad>) {
     for plan in plans {
         match plan {
-            Plan::Quad(_) | Plan::Image(_) => {}
+            Plan::Quad(_) | Plan::Image(_) | Plan::Path(_) => {}
             Plan::Text(group) => glyphs.extend(group.iter()),
             Plan::Layer { children, .. } => collect_glyphs(children, glyphs),
         }
@@ -1331,7 +1557,7 @@ fn collect_glyphs<'a>(plans: &'a [Plan], glyphs: &mut Vec<&'a GlyphQuad>) {
 fn collect_images<'a>(plans: &'a [Plan], images: &mut Vec<&'a ImageQuad>) {
     for plan in plans {
         match plan {
-            Plan::Quad(_) | Plan::Text(_) => {}
+            Plan::Quad(_) | Plan::Text(_) | Plan::Path(_) => {}
             Plan::Image(image) => images.push(image),
             Plan::Layer { children, .. } => collect_images(children, images),
         }
@@ -1409,6 +1635,19 @@ fn radii(radius: BorderRadius) -> [f32; 4] {
         radius.bottom_right.max(0.0),
         radius.bottom_left.max(0.0),
     ]
+}
+
+/// Applies an affine transform to a point; `None` for non-finite results.
+fn transform_point(transform: Transform2D, point: Point) -> Option<Point> {
+    let [a, b, c, d, tx, ty] = transform.m;
+    if !transform.m.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let transformed = Point::new(
+        a * point.x + c * point.y + tx,
+        b * point.x + d * point.y + ty,
+    );
+    (transformed.x.is_finite() && transformed.y.is_finite()).then_some(transformed)
 }
 
 /// Applies an axis-aligned affine transform to a rectangle; `None` for rotation,
@@ -1683,8 +1922,32 @@ fn fs_text(in: TextOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const IMAGE_SHADER: &str = r#"
+const PATH_SHADER: &str = r#"
 struct Screen {
+    size: vec2<f32>,
+    origin: vec2<f32>,
+};
+@group(0) @binding(0) var<uniform> screen: Screen;
+
+@vertex
+fn vs_path(@location(0) position: vec2<f32>) -> @builtin(position) vec4<f32> {
+    let local = position - screen.origin;
+    return vec4<f32>(
+        local.x / screen.size.x * 2.0 - 1.0,
+        1.0 - local.y / screen.size.y * 2.0,
+        0.0,
+        1.0,
+    );
+}
+
+@fragment
+fn fs_path() -> @location(0) vec4<f32> {
+    // The color target is write-masked off; only the stencil operation matters.
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+}
+"#;
+
+const IMAGE_SHADER: &str = r#"struct Screen {
     size: vec2<f32>,
     origin: vec2<f32>,
 };
@@ -2099,6 +2362,97 @@ mod tests {
         compare_with_tolerance(&list, 64, 48, 3);
     }
 
+    /// Compares both backends strictly on interior pixels. Path fills currently
+    /// have hard edges (no MSAA), so pixels near a software anti-aliasing ramp are
+    /// excluded and the total edge difference is bounded separately.
+    fn compare_interior(list: &DisplayList, width: u32, height: u32, tolerance: u8) {
+        let Some(context) = context() else {
+            eprintln!("no GPU adapter; skipping");
+            return;
+        };
+        let gpu = context
+            .render(list, width, height, Color::BLACK)
+            .expect("valid surface size");
+        let software = software(list, width, height);
+        let difference = |x: u32, y: u32| {
+            let index = ((y * width + x) * 4) as usize;
+            let gpu_pixel = &gpu[index..index + 4];
+            let soft_pixel = software.pixel(x, y);
+            (0..4)
+                .map(|channel| gpu_pixel[channel].abs_diff(soft_pixel[channel]))
+                .max()
+                .unwrap_or(0)
+        };
+
+        let mut edge_differences = 0_u32;
+        for y in 0..height {
+            for x in 0..width {
+                let soft_pixel = software.pixel(x, y);
+                let near_edge = (-2_i32..=2).any(|dy| {
+                    (-2_i32..=2).any(|dx| {
+                        let nx = x as i32 + dx;
+                        let ny = y as i32 + dy;
+                        nx >= 0
+                            && ny >= 0
+                            && (nx as u32) < width
+                            && (ny as u32) < height
+                            && software.pixel(nx as u32, ny as u32) != soft_pixel
+                    })
+                });
+                let delta = difference(x, y);
+                if near_edge {
+                    if delta > tolerance {
+                        edge_differences += 1;
+                    }
+                    continue;
+                }
+                let index = ((y * width + x) * 4) as usize;
+                assert!(
+                    delta <= tolerance,
+                    "interior pixel ({x},{y}): gpu {:?} vs software {:?}",
+                    &gpu[index..index + 4],
+                    soft_pixel
+                );
+            }
+        }
+        // Edge pixels may differ (hard edge vs AA ramp), but not wholesale.
+        let budget = width * height / 10;
+        assert!(
+            edge_differences <= budget,
+            "{edge_differences} edge pixels differ (budget {budget})"
+        );
+    }
+
+    #[test]
+    fn path_fills_match_the_software_rasterizer() {
+        let mut list = DisplayList::new();
+        // A simple triangle.
+        let mut builder = rih_render::PathBuilder::new();
+        builder
+            .move_to(6.0, 6.0)
+            .line_to(40.0, 10.0)
+            .line_to(20.0, 34.0)
+            .close();
+        list.push(DrawCommand::FillPath {
+            path: builder.build(),
+            brush: Brush::Solid(Color::from_hex(0xFF6644)),
+        });
+        // A self-intersecting star: even-odd leaves the middle hollow.
+        let mut builder = rih_render::PathBuilder::new();
+        builder
+            .move_to(20.0, 20.0)
+            .line_to(44.0, 28.0)
+            .line_to(24.0, 40.0)
+            .line_to(36.0, 12.0)
+            .line_to(12.0, 30.0)
+            .close();
+        list.push(DrawCommand::FillPath {
+            path: builder.build(),
+            brush: Brush::Solid(Color::from_hex(0x44AAFF)),
+        });
+        compare_interior(&list, 64, 48, 3);
+    }
+
     #[test]
     fn zero_sized_surfaces_are_rejected() {
         let Some(context) = context() else {
@@ -2301,4 +2655,60 @@ mod text_tests {
             }
         }
     }
+}
+
+/// Packs a quad into the instance layout the quad pipeline expects.
+fn quad_instance_data(quad: &Quad) -> [f32; 28] {
+    let (color_a, color_b, geometry, params) = match quad.brush {
+        QuadBrush::Solid(color) => (color, color, [0.0; 4], [0.0, 0.0, 0.0, 0.0]),
+        QuadBrush::Gradient {
+            color_a,
+            color_b,
+            offset_a,
+            offset_b,
+            kind,
+            geometry,
+        } => (color_a, color_b, geometry, [kind, offset_a, offset_b, 0.0]),
+        QuadBrush::Shadow {
+            color,
+            shape,
+            sigma,
+        } => (
+            color,
+            color,
+            [shape.min_x(), shape.min_y(), shape.max_x(), shape.max_y()],
+            [3.0, sigma, 0.0, 0.0],
+        ),
+    };
+    let (border_width, border_color) = quad.border.unwrap_or((0.0, Color::TRANSPARENT));
+    [
+        quad.rect.min_x(),
+        quad.rect.min_y(),
+        quad.rect.max_x(),
+        quad.rect.max_y(),
+        quad.radii[0],
+        quad.radii[1],
+        quad.radii[2],
+        quad.radii[3],
+        color_a.r,
+        color_a.g,
+        color_a.b,
+        color_a.a,
+        color_b.r,
+        color_b.g,
+        color_b.b,
+        color_b.a,
+        geometry[0],
+        geometry[1],
+        geometry[2],
+        geometry[3],
+        params[0],
+        params[1],
+        params[2],
+        border_width,
+        border_color.r,
+        border_color.g,
+        border_color.b,
+        border_color.a,
+    ]
 }
