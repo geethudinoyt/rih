@@ -166,6 +166,10 @@ pub struct LayoutStyle {
     /// content instead of zero. Explicit dimensions and `AlignItems::Stretch` on
     /// the cross axis still win.
     pub auto_size: bool,
+    /// Takes the child out of the flow: it is placed at the parent's content
+    /// origin plus its margins, fills the content box minus margins when no size
+    /// is given, and does not affect justification, gaps or the parent's measured size.
+    pub absolute: bool,
 }
 
 impl LayoutStyle {
@@ -569,8 +573,13 @@ impl LayoutTree {
             let children = self.nodes[node.0].children.clone();
             let mut main = 0.0_f32;
             let mut cross = 0.0_f32;
+            let mut flow_count = 0usize;
             for child in &children {
                 let child_style = self.nodes[child.0].style;
+                if child_style.absolute {
+                    continue;
+                }
+                flow_count += 1;
                 let size = self.nodes[child.0].measured;
                 let child_w = layout_add(size.width, child_style.margin.horizontal());
                 let child_h = layout_add(size.height, child_style.margin.vertical());
@@ -582,8 +591,8 @@ impl LayoutTree {
                     cross = cross.max(child_w);
                 }
             }
-            if children.len() > 1 {
-                main = layout_add(main, layout_mul(style.gap, (children.len() - 1) as f32));
+            if flow_count > 1 {
+                main = layout_add(main, layout_mul(style.gap, (flow_count - 1) as f32));
             }
             let width = layout_add(
                 style.padding.horizontal(),
@@ -678,16 +687,20 @@ impl LayoutTree {
             let main_available = if is_row { inner_w } else { inner_h };
             let cross_available = if is_row { inner_h } else { inner_w };
 
-            let count = children.len();
+            // Absolute children leave the flow entirely.
+            let flow: Vec<usize> = (0..children.len())
+                .filter(|index| !self.nodes[children[*index].0].style.absolute)
+                .collect();
+            let count = flow.len();
             let total_gap = layout_mul(style.gap, count.saturating_sub(1) as f32);
 
-            let child_styles: Vec<_> = children
+            let child_styles: Vec<_> = flow
                 .iter()
-                .map(|child_id| self.nodes[child_id.0].style)
+                .map(|index| self.nodes[children[*index].0].style)
                 .collect();
-            let child_measured: Vec<_> = children
+            let child_measured: Vec<_> = flow
                 .iter()
-                .map(|child_id| self.nodes[child_id.0].measured)
+                .map(|index| self.nodes[children[*index].0].measured)
                 .collect();
             let (main_sizes, remaining_after_grow) = allocate_main_sizes(
                 &child_styles,
@@ -719,16 +732,17 @@ impl LayoutTree {
             };
 
             let mut cursor_main = leading_offset;
-            let mut pending_children = Vec::with_capacity(count);
+            let mut pending_children = Vec::with_capacity(children.len());
 
-            for (index, &child_id) in children.iter().enumerate() {
-                let cs = child_styles[index];
-                if index > 0 {
+            for (flow_index, child_index) in flow.iter().copied().enumerate() {
+                let child_id = children[child_index];
+                let cs = child_styles[flow_index];
+                if flow_index > 0 {
                     cursor_main = layout_add(cursor_main, layout_add(style.gap, extra_gap));
                 }
 
                 let (child_w, child_h, child_x, child_y) = if is_row {
-                    let w = main_sizes[index];
+                    let w = main_sizes[flow_index];
                     let cross_margin = cs.margin.vertical();
                     let h = match (cs.height, style.align_items) {
                         (Some(explicit), _) => cs.clamp_height(explicit),
@@ -736,7 +750,7 @@ impl LayoutTree {
                             cs.clamp_height(layout_sub(cross_available, cross_margin).max(0.0))
                         }
                         (None, _) => cs.clamp_height(if cs.auto_size {
-                            child_measured[index].height
+                            child_measured[flow_index].height
                         } else {
                             cs.min_height
                         }),
@@ -759,7 +773,7 @@ impl LayoutTree {
                     cursor_main = layout_add(cursor_main, layout_add(w, cs.margin.horizontal()));
                     (w, h, x, y)
                 } else {
-                    let h = main_sizes[index];
+                    let h = main_sizes[flow_index];
                     let cross_margin = cs.margin.horizontal();
                     let w = match (cs.width, style.align_items) {
                         (Some(explicit), _) => cs.clamp_width(explicit),
@@ -767,7 +781,7 @@ impl LayoutTree {
                             cs.clamp_width(layout_sub(cross_available, cross_margin).max(0.0))
                         }
                         (None, _) => cs.clamp_width(if cs.auto_size {
-                            child_measured[index].width
+                            child_measured[flow_index].width
                         } else {
                             cs.min_width
                         }),
@@ -792,6 +806,34 @@ impl LayoutTree {
                 };
 
                 pending_children.push((child_id, Rect::new(child_x, child_y, child_w, child_h)));
+            }
+
+            for (child_index, &child_id) in children.iter().enumerate() {
+                let cs = self.nodes[child_id.0].style;
+                if !cs.absolute {
+                    continue;
+                }
+                let measured = self.nodes[child_id.0].measured;
+                let w = match cs.width {
+                    Some(explicit) => cs.clamp_width(explicit),
+                    None if cs.auto_size => cs.clamp_width(measured.width),
+                    None => cs.clamp_width(layout_sub(inner_w, cs.margin.horizontal()).max(0.0)),
+                };
+                let h = match cs.height {
+                    Some(explicit) => cs.clamp_height(explicit),
+                    None if cs.auto_size => cs.clamp_height(measured.height),
+                    None => cs.clamp_height(layout_sub(inner_h, cs.margin.vertical()).max(0.0)),
+                };
+                let _ = child_index;
+                pending_children.push((
+                    child_id,
+                    Rect::new(
+                        layout_add(inner_x, cs.margin.left),
+                        layout_add(inner_y, cs.margin.top),
+                        w,
+                        h,
+                    ),
+                ));
             }
 
             for child in pending_children.into_iter().rev() {
@@ -1636,5 +1678,110 @@ mod auto_size_tests {
         // Every level adds its padding to the chain's width/height.
         assert_eq!(tree.layout(parent).size, Size::new(2.0, 2.0));
         assert_eq!(tree.layout(root).size, Size::new(100.0, 100.0));
+    }
+}
+
+#[cfg(test)]
+mod absolute_tests {
+    use super::*;
+
+    #[test]
+    fn absolute_children_leave_the_flow_and_fill_the_content_box() {
+        let mut tree = LayoutTree::new();
+        let first = tree.new_leaf(LayoutStyle {
+            width: Some(40.0),
+            height: Some(20.0),
+            ..Default::default()
+        });
+        let overlay = tree.new_leaf(LayoutStyle {
+            absolute: true,
+            margin: Edges::all(5.0),
+            ..Default::default()
+        });
+        let second = tree.new_leaf(LayoutStyle {
+            width: Some(60.0),
+            height: Some(20.0),
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                gap: 10.0,
+                padding: Edges::all(4.0),
+                width: Some(200.0),
+                height: Some(100.0),
+                ..Default::default()
+            },
+            vec![first, overlay, second],
+        );
+
+        tree.compute(root, Size::new(200.0, 100.0));
+
+        // Flow children ignore the overlay: the second follows the first plus the gap.
+        assert_eq!(tree.layout(first), Rect::new(4.0, 4.0, 40.0, 20.0));
+        assert_eq!(tree.layout(second), Rect::new(54.0, 4.0, 60.0, 20.0));
+        // Overlay anchors to the content box plus margins and fills it minus margins.
+        assert_eq!(tree.layout(overlay), Rect::new(9.0, 9.0, 182.0, 82.0));
+    }
+
+    #[test]
+    fn absolute_child_can_shrink_wrap_with_auto_size() {
+        let mut tree = LayoutTree::new();
+        let overlay = tree.new_leaf(LayoutStyle {
+            absolute: true,
+            auto_size: true,
+            padding: Edges::all(3.0),
+            ..Default::default()
+        });
+        let root = tree.new_with_children(
+            LayoutStyle {
+                width: Some(100.0),
+                height: Some(100.0),
+                ..Default::default()
+            },
+            vec![overlay],
+        );
+
+        tree.compute(root, Size::new(100.0, 100.0));
+
+        assert_eq!(tree.layout(overlay).size, Size::new(6.0, 6.0));
+    }
+
+    #[test]
+    fn absolute_children_do_not_contribute_to_measured_size() {
+        let mut tree = LayoutTree::new();
+        let flow = tree.new_leaf(LayoutStyle {
+            width: Some(30.0),
+            height: Some(10.0),
+            ..Default::default()
+        });
+        let overlay = tree.new_leaf(LayoutStyle {
+            absolute: true,
+            width: Some(500.0),
+            height: Some(500.0),
+            ..Default::default()
+        });
+        let inner = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Column,
+                padding: Edges::all(2.0),
+                auto_size: true,
+                ..Default::default()
+            },
+            vec![flow, overlay],
+        );
+        let root = tree.new_with_children(
+            LayoutStyle {
+                direction: FlexDirection::Row,
+                width: Some(800.0),
+                height: Some(800.0),
+                ..Default::default()
+            },
+            vec![inner],
+        );
+
+        tree.compute(root, Size::new(800.0, 800.0));
+
+        assert_eq!(tree.layout(inner).size, Size::new(34.0, 14.0));
     }
 }

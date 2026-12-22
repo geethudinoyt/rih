@@ -63,6 +63,7 @@ fn row(id: &str, tokens: Tokens) -> Container {
         direction: FlexDirection::Row,
         align_items: AlignItems::Center,
         gap: tokens.space_m,
+        auto_size: true,
         ..LayoutStyle::default()
     })
 }
@@ -115,6 +116,40 @@ fn scene() -> Container {
                     ImageView::new("art", Arc::new(sample_art(56)))
                         .with_radius(BorderRadius::all(12.0))
                         .with_accessible_label("Album art"),
+                ),
+        )
+        .with_child(
+            row("overlay-row", tokens)
+                .with_child(
+                    Text::new("overlay-caption", "Absolute overlay:").with_color(tokens.text_muted),
+                )
+                .with_child(
+                    Container::new("overlay-host")
+                        .with_style(LayoutStyle {
+                            width: Some(220.0),
+                            height: Some(56.0),
+                            padding: Edges::all(8.0),
+                            ..LayoutStyle::default()
+                        })
+                        .with_background(tokens.surface)
+                        .with_radius(tokens.radius_s)
+                        .with_child(
+                            Text::new("overlay-text", "Content under the overlay")
+                                .with_color(tokens.text_muted),
+                        )
+                        .with_child(
+                            Container::new("overlay")
+                                .with_style(LayoutStyle {
+                                    absolute: true,
+                                    margin: Edges::all(6.0),
+                                    ..LayoutStyle::default()
+                                })
+                                .with_background(Color {
+                                    a: 0.35,
+                                    ..tokens.accent
+                                })
+                                .with_radius(tokens.radius_s),
+                        ),
                 ),
         );
 
