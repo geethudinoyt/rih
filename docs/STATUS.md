@@ -3,7 +3,7 @@
 > The only file a new session reads first. Keep it ≤50 lines.
 > One fact per line, only facts with a commit, a run or a command behind them.
 
-**Updated:** 2026-12-22 · **Branch:** `main` · **HEAD:** `7def22e` · **Tree:** clean
+**Updated:** 2026-12-22 · **Branch:** `main` · **HEAD:** `7aa171d` · **Tree:** clean
 
 ## Where we are
 
