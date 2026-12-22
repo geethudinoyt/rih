@@ -36,10 +36,9 @@
 
 ## Next four turns (order matters)
 
-- A12 is complete: 20 primitive widget types on tokens (8 added 2026-12-22,
-  5 more 2026-12-22). Next: a widget gallery example and snapshot coverage.
+- Manual screen-reader acceptance for the AccessKit bridge (NVDA on Windows).
 - Verify seek on real audio; measure playing CPU.
-- Backlog M2 desktop alpha items: accessibility bridge, DPI changes, packaging.
+- Backlog M2 desktop alpha items: DPI changes, packaging.
 - Studio M4: interactive editor operations on the design tree.
 
 ## Budget

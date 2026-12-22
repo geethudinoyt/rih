@@ -27,6 +27,22 @@ This is a working engine prototype suitable for experiments and early applicatio
 
 `rih-text` is the default-dependency-light home for text style, constraints, font/glyph identifiers, positioned glyph runs, line metrics, and the `TextShaper` contract. Shapers return glyph cluster offsets as UTF-8 byte positions and logical-pixel advances; `TextLayout::validate_for` checks ranges and finite geometry before a layout is consumed. `ValidatedTextShaper` wraps any provider to validate both requests and returned layouts at the boundary. The optional `cosmic-text` feature provides system-font shaping, fallback, bidi runs, line layout, and Swash grayscale glyph masks; it is not enabled by default. Callers can attach a validated layout with `Text::with_layout`; the widget emits `DrawTextLayout`, retaining the original source alongside glyph runs. The software renderer paints positioned glyph masks when every glyph in the layout has a valid mask. If a mask is unavailable (for example, for unsupported color glyph content), it preserves deterministic output by drawing source characters with the built-in 5×7 fallback. Invalid or unsupported layouts fall back to the existing `DrawText` command.
 
+## Accessibility Bridge
+
+`rih-desktop` publishes the semantic tree to platform assistive technology through
+[AccessKit](https://accesskit.dev) (`accesskit_winit`). The bridge maps each
+`SemanticNode` onto an AccessKit node - role, name, description, value, bounds,
+actions - under a synthetic window node, and routes screen-reader action requests
+back into `UiApp` (`Click`, `Focus`, `SetValue`, `Scroll`). The tree is republished on
+every presented frame with the focused node, so focus and value changes reach the
+bridge without extra plumbing; mapping runs only while a client is active.
+
+The rejected alternative was a hand-rolled bridge: writing and maintaining separate
+UIA, NSAccessibility and AT-SPI implementations by ourselves. That is three
+platform protocols to own, each needing manual screen-reader acceptance, and none of
+them is testable in this repository. AccessKit already provides all three behind one
+Rust API and is the de facto standard for non-web toolkits.
+
 ## Frame Pipeline
 
 ```text

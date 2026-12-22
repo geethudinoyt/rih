@@ -16,6 +16,8 @@ path = "examples/native_runtime_smoke.rs"
 required-features = ["ci-smoke"]
 
 [dependencies]
+accesskit = "0.25.2"
+accesskit_winit = "0.34.3"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 rih-core.workspace = true
 rih-render.workspace = true

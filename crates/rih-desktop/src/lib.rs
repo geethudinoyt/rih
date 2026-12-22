@@ -4,6 +4,9 @@
 //! window-system dependencies. It uses Winit for the event loop and Softbuffer to present the
 //! existing deterministic software rasterizer output.
 
+pub mod accessibility;
+
+use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
 use std::num::NonZeroU32;
@@ -11,10 +14,11 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use accesskit::{Action, ActionData, ActionRequest, NodeId};
 use rih_core::{
     Color, Event, KeyEvent, Modifiers, Point, PointerButton, PointerEvent, PointerKind, Size,
 };
-use rih_render::{DisplayList, DrawCommand, Framebuffer, Rasterizer, Transform2D};
+use rih_render::{DisplayList, DrawCommand, Framebuffer, Rasterizer, SemanticAction, Transform2D};
 use rih_widgets::{Clipboard as ClipboardProvider, UiApp};
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
@@ -114,6 +118,7 @@ pub fn run(app: UiApp, options: DesktopOptions) -> Result<(), DesktopError> {
         .build()
         .map_err(|error| DesktopError(error.to_string()))?;
     let mut runner = DesktopRunner::new(app, options);
+    runner.user_proxy = Some(event_loop.create_proxy());
     event_loop
         .run_app(&mut runner)
         .map_err(|error| DesktopError(error.to_string()))?;
@@ -145,6 +150,7 @@ pub fn run_with_wake(
         .map_err(|error| DesktopError(error.to_string()))?;
     let wake_handle = WakeHandle::from_proxy(event_loop.create_proxy());
     let mut runner = DesktopRunner::new(app, options);
+    runner.user_proxy = Some(event_loop.create_proxy());
     runner.wake_state = Some(Arc::clone(&wake_handle.state));
     runner.start_wake_handle = Some(wake_handle);
     runner.on_start = Some(Box::new(on_start));
@@ -189,6 +195,7 @@ pub fn run_with_tick(
         .build()
         .map_err(|error| DesktopError(error.to_string()))?;
     let mut runner = DesktopRunner::new(app, options);
+    runner.user_proxy = Some(event_loop.create_proxy());
     runner.on_tick = Some(Box::new(on_tick));
     runner.tick_period = Some(period);
     runner.next_tick = Some(next_tick);
@@ -220,6 +227,7 @@ pub fn run_ci_smoke() -> Result<(), DesktopError> {
             height: 200,
         },
     );
+    runner.user_proxy = Some(event_loop.create_proxy());
     runner.ci_smoke_resize_proxy = Some(event_loop.create_proxy());
     runner.ci_smoke_resize_to = Some(target_size);
     event_loop
@@ -261,11 +269,22 @@ pub fn run_ci_smoke() -> Result<(), DesktopError> {
     Ok(())
 }
 
+#[derive(Default)]
 struct DesktopUserEvent {
     wake: bool,
     resize_to: Option<(u32, u32)>,
     exit_after_frame: bool,
     force_exit: bool,
+    accesskit: Option<accesskit_winit::Event>,
+}
+
+impl From<accesskit_winit::Event> for DesktopUserEvent {
+    fn from(event: accesskit_winit::Event) -> Self {
+        Self {
+            accesskit: Some(event),
+            ..Self::default()
+        }
+    }
 }
 
 const WAKE_IDLE: u8 = 0;
@@ -283,9 +302,7 @@ impl WakeNotifier for ProxyWakeNotifier {
         self.0
             .send_event(DesktopUserEvent {
                 wake: true,
-                resize_to: None,
-                exit_after_frame: false,
-                force_exit: false,
+                ..DesktopUserEvent::default()
             })
             .map_err(|_| WakeError::EventLoopClosed)
     }
@@ -390,6 +407,10 @@ struct DesktopRunner {
     on_tick: Option<TickCallback>,
     tick_period: Option<Duration>,
     next_tick: Option<Instant>,
+    accesskit_adapter: Option<accesskit_winit::Adapter>,
+    accesskit_ids: HashMap<NodeId, String>,
+    last_semantic: Option<rih_render::SemanticNode>,
+    user_proxy: Option<EventLoopProxy<DesktopUserEvent>>,
     #[cfg(feature = "ci-smoke")]
     ci_smoke_resize_proxy: Option<EventLoopProxy<DesktopUserEvent>>,
     #[cfg(feature = "ci-smoke")]
@@ -426,6 +447,10 @@ impl DesktopRunner {
             on_tick: None,
             tick_period: None,
             next_tick: None,
+            accesskit_adapter: None,
+            accesskit_ids: HashMap::new(),
+            last_semantic: None,
+            user_proxy: None,
             #[cfg(feature = "ci-smoke")]
             ci_smoke_resize_proxy: None,
             #[cfg(feature = "ci-smoke")]
@@ -437,7 +462,9 @@ impl DesktopRunner {
     fn initialize(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let attributes = Window::default_attributes()
             .with_title(self.options.title.clone())
-            .with_inner_size(LogicalSize::new(self.options.width, self.options.height));
+            .with_inner_size(LogicalSize::new(self.options.width, self.options.height))
+            // AccessKit must attach before the window is shown.
+            .with_visible(false);
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
@@ -446,6 +473,13 @@ impl DesktopRunner {
         let context = Context::new(Arc::clone(&window)).map_err(|error| error.to_string())?;
         let surface =
             Surface::new(&context, Arc::clone(&window)).map_err(|error| error.to_string())?;
+
+        if let Some(proxy) = self.user_proxy.clone() {
+            self.accesskit_adapter = Some(accesskit_winit::Adapter::with_event_loop_proxy(
+                event_loop, &window, proxy,
+            ));
+        }
+        window.set_visible(true);
 
         self.scale_factor = finite_scale(window.scale_factor());
         self.window = Some(Arc::clone(&window));
@@ -600,10 +634,9 @@ impl DesktopRunner {
             #[cfg(feature = "ci-smoke")]
             if let Some(target_size) = self.ci_smoke_resize_to.take() {
                 let event = DesktopUserEvent {
-                    wake: false,
                     resize_to: Some(target_size),
                     exit_after_frame: true,
-                    force_exit: false,
+                    ..DesktopUserEvent::default()
                 };
                 let sent = self
                     .ci_smoke_resize_proxy
@@ -619,6 +652,72 @@ impl DesktopRunner {
             }
             if self.exit_after_frame && self.resize_ready() {
                 event_loop.exit();
+            }
+            self.last_semantic = Some(frame.semantic_root);
+            self.publish_accessibility();
+        }
+    }
+
+    /// Sends the current semantic tree to assistive technology, but only when one is
+    /// active: AccessKit calls the updater closure on demand.
+    fn publish_accessibility(&mut self) {
+        let Some(adapter) = &mut self.accesskit_adapter else {
+            return;
+        };
+        let Some(root) = &self.last_semantic else {
+            return;
+        };
+        let title = &self.options.title;
+        let mut widget_ids = None;
+        adapter.update_if_active(|| {
+            let mapped = accessibility::map_tree(root, title);
+            widget_ids = Some(mapped.widget_ids);
+            mapped.update
+        });
+        if let Some(ids) = widget_ids {
+            self.accesskit_ids = ids;
+        }
+    }
+
+    fn handle_accesskit_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        event: accesskit_winit::Event,
+    ) {
+        match event.window_event {
+            accesskit_winit::WindowEvent::InitialTreeRequested => {
+                if self.last_semantic.is_none() {
+                    // Render once so there is a tree to hand over.
+                    self.present_frame(event_loop);
+                } else {
+                    self.publish_accessibility();
+                }
+            }
+            accesskit_winit::WindowEvent::ActionRequested(request) => {
+                self.handle_accesskit_action(request);
+            }
+            accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
+        }
+    }
+
+    /// Routes a screen-reader action back into the widget tree.
+    fn handle_accesskit_action(&mut self, request: ActionRequest) {
+        let Some(widget_id) = self.accesskit_ids.get(&request.target_node).cloned() else {
+            return;
+        };
+        let handled = match request.action {
+            Action::Click => self.app.perform_action(&widget_id, SemanticAction::Click),
+            Action::Focus => self.app.perform_action(&widget_id, SemanticAction::Focus),
+            Action::ScrollDown => self.app.perform_action(&widget_id, SemanticAction::Scroll),
+            Action::SetValue => match request.data {
+                Some(ActionData::Value(value)) => self.app.set_value(&widget_id, &value),
+                _ => false,
+            },
+            _ => false,
+        };
+        if handled {
+            if let Some(window) = &self.window {
+                window.request_redraw();
             }
         }
     }
@@ -712,6 +811,9 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
             event_loop.exit();
             return;
         }
+        if let Some(accesskit_event) = event.accesskit {
+            self.handle_accesskit_event(event_loop, accesskit_event);
+        }
         if let Some((width, height)) = event.resize_to {
             self.exit_after_size = Some((width, height));
             if let Some(window) = &self.window {
@@ -763,6 +865,9 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopRunner {
         };
         if window.id() != window_id {
             return;
+        }
+        if let Some(adapter) = &mut self.accesskit_adapter {
+            adapter.process_event(&window, &event);
         }
 
         match event {
@@ -1323,10 +1428,9 @@ mod tests {
             let input_result = drive_native_input("RIH native smoke test", "x");
             let _ = input_result_sender.send(input_result);
             let _ = proxy.send_event(DesktopUserEvent {
-                wake: false,
                 resize_to: Some(resize_to),
                 exit_after_frame: true,
-                force_exit: false,
+                ..DesktopUserEvent::default()
             });
             if finished_receiver
                 .recv_timeout(Duration::from_secs(5))

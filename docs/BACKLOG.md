@@ -52,10 +52,14 @@ reader, and survives a monitor change — on Windows, macOS and Linux.
 - [ ] Regression at 100,000 depth for build/clone/eq/debug/drop.
 
 ### 2b. Accessibility (the gate that actually blocks "production")
-- [ ] Decide the bridge: `accesskit` (recommended) or hand-rolled; record the
+- [x] Decide the bridge: `accesskit` (recommended) or hand-rolled; record the
       rejected alternative in `docs/ARCHITECTURE.md`.
-- [ ] Publish the semantic tree: Windows UIA, macOS NSAccessibility, Linux AT-SPI.
-- [ ] Focus and live value changes propagate to the bridge.
+- [x] Publish the semantic tree: Windows UIA, macOS NSAccessibility, Linux AT-SPI
+      (through `accesskit_winit`; tree mapping unit-tested, platform delivery not
+      manually accepted).
+- [x] Focus and live value changes propagate to the bridge: the tree republishes
+      every frame with the focused node, and screen-reader actions route back into
+      `UiApp` (Click, Focus, SetValue, Scroll).
 - [ ] Manual acceptance per OS: NVDA, VoiceOver, Orca. Evidence recorded.
 
 ### 2c. Native input acceptance
