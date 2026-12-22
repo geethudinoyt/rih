@@ -3558,7 +3558,7 @@ fn download_url(url: &str, cancel: &CancelToken) -> Result<PathBuf, String> {
 fn search(query: &str) -> Result<Vec<Row>, String> {
     let program = yt_dlp_path()?;
     let output = std::process::Command::new(program)
-        .arg(format!("ytsearch8:{query}"))
+        .arg(format!("ytsearch15:{query}"))
         .arg("--flat-playlist")
         .arg("--dump-json")
         .arg("--no-warnings")
@@ -4033,6 +4033,8 @@ fn remove_from_playlist(model: &mut Model, playlist: usize, track: usize) -> boo
 
 /// Adds the currently playing track to the first playlist, creating "Saved" if none
 /// exist. Returns whether a track was saved.
+/// Adds the currently playing track to the selected target playlist (or the first
+/// playlist), creating "Saved" if none exist. Returns whether a track was saved.
 fn save_current_to_playlist(model: &mut Model) -> bool {
     let Some(url) = model
         .current
@@ -4053,7 +4055,11 @@ fn save_current_to_playlist(model: &mut Model) -> bool {
             rows: Vec::new(),
         });
     }
-    let playlist = &mut model.playlists[0];
+    let target = model
+        .save_target
+        .filter(|target| *target < model.playlists.len())
+        .unwrap_or(0);
+    let playlist = &mut model.playlists[target];
     if playlist.rows.iter().any(|existing| existing.url == row.url) {
         return false;
     }
@@ -4459,6 +4465,30 @@ mod tests {
         // With no current track nothing is saved.
         model_ref.current = None;
         assert!(!save_current_to_playlist(&mut model_ref));
+    }
+
+    #[test]
+    fn saving_respects_the_selected_target_playlist() {
+        let model = demo_model();
+        let mut model_ref = model.borrow_mut();
+        model_ref.playlists.push(Playlist {
+            name: "Second".to_string(),
+            rows: Vec::new(),
+        });
+        model_ref.save_target = Some(1);
+
+        assert!(save_current_to_playlist(&mut model_ref));
+        assert_eq!(model_ref.playlists[1].rows.len(), 1);
+        assert!(
+            model_ref.playlists[0].rows.len() == 2,
+            "first playlist untouched"
+        );
+
+        // An out-of-range target falls back to the first playlist.
+        model_ref.save_target = Some(9);
+        model_ref.current = Some(2);
+        assert!(save_current_to_playlist(&mut model_ref));
+        assert_eq!(model_ref.playlists[0].rows.len(), 3);
     }
 
     #[test]
