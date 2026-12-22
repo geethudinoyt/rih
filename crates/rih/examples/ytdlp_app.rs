@@ -2432,6 +2432,17 @@ struct Hotkeys {
     model: Shared,
 }
 
+/// Queues a relative seek for the current playback, clamped to its duration.
+fn seek_shortcut(model: &Shared, seconds: f32) -> bool {
+    let playback = model.borrow().playback.clone();
+    let Some(playback) = playback else {
+        return false;
+    };
+    let target = (playback.position() + seconds).clamp(0.0, playback.duration());
+    playback.request_seek((target * 1000.0) as u64);
+    true
+}
+
 impl Widget for Hotkeys {
     fn id(&self) -> &str {
         "hotkeys"
@@ -2469,6 +2480,8 @@ impl Widget for Hotkeys {
                 playback.paused.store(!paused, Ordering::Relaxed);
                 true
             }
+            "ArrowLeft" => seek_shortcut(&self.model, -5.0),
+            "ArrowRight" => seek_shortcut(&self.model, 5.0),
             _ => false,
         }
     }
@@ -4011,6 +4024,59 @@ mod tests {
         });
         assert!(hotkeys.on_event(&space, Rect::ZERO));
         assert_ne!(paused(), before);
+    }
+
+    #[test]
+    fn arrow_keys_request_relative_seeks() {
+        let model = demo_model();
+        let mut hotkeys = Hotkeys {
+            model: Rc::clone(&model),
+        };
+        let playback = model.borrow().playback.clone().unwrap();
+        assert_eq!(playback.seek_request_ms.load(Ordering::Relaxed), u64::MAX);
+
+        let key = |name: &str| {
+            Event::Key(KeyEvent {
+                key: name.into(),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::default(),
+            })
+        };
+        assert!(hotkeys.on_event(&key("ArrowRight"), Rect::ZERO));
+        // Position is 84 s in the demo model; +5 s.
+        assert_eq!(playback.seek_request_ms.load(Ordering::Relaxed), 89_000);
+        assert!(hotkeys.on_event(&key("ArrowLeft"), Rect::ZERO));
+        assert_eq!(playback.seek_request_ms.load(Ordering::Relaxed), 79_000);
+    }
+
+    #[test]
+    fn space_does_not_toggle_playback_while_typing() {
+        let model = demo_model();
+        model.borrow_mut().screen = Screen::Search;
+        let mut app = UiApp::new(build(Rc::clone(&model), None));
+        app.render_frame(Size::new(960.0, 640.0));
+        let playback = model.borrow().playback.clone().unwrap();
+        let before = playback.paused.load(Ordering::Relaxed);
+        let space = Event::Key(KeyEvent {
+            key: " ".into(),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        });
+
+        assert!(app.perform_action("query", SemanticAction::Focus));
+        app.dispatch_event(&space);
+        assert_eq!(
+            playback.paused.load(Ordering::Relaxed),
+            before,
+            "typing a space must not toggle playback"
+        );
+
+        // With the text field no longer focused, the hotkey works.
+        assert!(app.perform_action("seek", SemanticAction::Focus));
+        app.dispatch_event(&space);
+        assert_ne!(playback.paused.load(Ordering::Relaxed), before);
     }
 
     #[test]

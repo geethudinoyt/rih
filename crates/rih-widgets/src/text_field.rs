@@ -473,7 +473,15 @@ impl TextField {
             name,
             "Backspace" | "Delete" | "ArrowLeft" | "ArrowRight" | "Home" | "End"
         ) {
-            return false;
+            // A focused field owns typing: swallow single printable characters so
+            // global shortcuts (Space toggles playback) never fire mid-edit. The
+            // text itself arrives as Event::TextInput.
+            let mut characters = key.key.chars();
+            let single_printable = match (characters.next(), characters.next()) {
+                (Some(character), None) => !character.is_control(),
+                _ => false,
+            };
+            return single_printable && !key.modifiers.alt;
         }
         if !key.pressed {
             return true;
