@@ -895,8 +895,21 @@ fn next_index(current: usize, len: usize, shuffle: bool, repeat: bool, seed: u64
     (current + 1 < len).then_some(current + 1)
 }
 
-/// Moves a queue entry to `to`, keeping `current` on the same track, and persists
-/// the library. Returns whether anything moved.
+/// Where an index points after an entry moves from `from` to `to`.
+fn remap_index(index: usize, from: usize, to: usize) -> usize {
+    if index == from {
+        to
+    } else if from < index && to >= index {
+        index - 1
+    } else if from > index && to <= index {
+        index + 1
+    } else {
+        index
+    }
+}
+
+/// Moves a queue entry to `to`, keeping `current` on the same track.
+/// Returns whether anything moved.
 fn move_in_queue(model: &mut Model, from: usize, to: usize) -> bool {
     let len = model.queue.len();
     if from >= len || to >= len || from == to {
@@ -905,16 +918,25 @@ fn move_in_queue(model: &mut Model, from: usize, to: usize) -> bool {
     let row = model.queue.remove(from);
     model.queue.insert(to, row);
     if let Some(current) = model.current {
-        model.current = Some(if current == from {
-            to
-        } else if from < current && to >= current {
-            current - 1
-        } else if from > current && to <= current {
-            current + 1
-        } else {
-            current
-        });
+        model.current = Some(remap_index(current, from, to));
     }
+    model.revision += 1;
+    true
+}
+
+/// Moves a playlist to a new position, keeping the open playlist and save target
+/// pointing at the same entries. Returns whether anything moved.
+fn move_playlist(model: &mut Model, from: usize, to: usize) -> bool {
+    let len = model.playlists.len();
+    if from >= len || to >= len || from == to {
+        return false;
+    }
+    let playlist = model.playlists.remove(from);
+    model.playlists.insert(to, playlist);
+    model.open_playlist = model
+        .open_playlist
+        .map(|index| remap_index(index, from, to));
+    model.save_target = model.save_target.map(|index| remap_index(index, from, to));
     model.revision += 1;
     true
 }
@@ -1826,6 +1848,23 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                         }
                     },
                 );
+                let up_model = Rc::clone(&playlist_model);
+                let up =
+                    step_button(format!("playlist-up-{index}"), "^", tokens).on_click(move || {
+                        let mut model = up_model.borrow_mut();
+                        if move_playlist(&mut model, index, index.saturating_sub(1)) {
+                            save_playlists(&model.playlists);
+                        }
+                    });
+                let down_model = Rc::clone(&playlist_model);
+                let down = step_button(format!("playlist-down-{index}"), "v", tokens).on_click(
+                    move || {
+                        let mut model = down_model.borrow_mut();
+                        if move_playlist(&mut model, index, index + 1) {
+                            save_playlists(&model.playlists);
+                        }
+                    },
+                );
 
                 let mut wrapper =
                     Container::new(format!("playlist-wrap-{index}")).with_style(LayoutStyle {
@@ -1839,6 +1878,8 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 wrapper.children.push(Box::new(play));
                 wrapper.children.push(Box::new(rename));
                 wrapper.children.push(Box::new(remove));
+                wrapper.children.push(Box::new(up));
+                wrapper.children.push(Box::new(down));
                 Box::new(wrapper) as Box<dyn Widget>
             })
             .collect()
@@ -4465,6 +4506,30 @@ mod tests {
         // With no current track nothing is saved.
         model_ref.current = None;
         assert!(!save_current_to_playlist(&mut model_ref));
+    }
+
+    #[test]
+    fn playlists_can_be_reordered_while_tracking_open_and_target() {
+        let model = demo_model();
+        let mut model_ref = model.borrow_mut();
+        model_ref.playlists.push(Playlist {
+            name: "Second".to_string(),
+            rows: Vec::new(),
+        });
+        model_ref.playlists.push(Playlist {
+            name: "Third".to_string(),
+            rows: Vec::new(),
+        });
+        model_ref.open_playlist = Some(2);
+        model_ref.save_target = Some(0);
+
+        assert!(move_playlist(&mut model_ref, 2, 0));
+        assert_eq!(model_ref.playlists[0].name, "Third");
+        assert_eq!(model_ref.open_playlist, Some(0), "open playlist follows");
+        assert_eq!(model_ref.save_target, Some(1), "target follows");
+
+        assert!(!move_playlist(&mut model_ref, 0, 0), "no-op");
+        assert!(!move_playlist(&mut model_ref, 0, 9), "out of range");
     }
 
     #[test]
