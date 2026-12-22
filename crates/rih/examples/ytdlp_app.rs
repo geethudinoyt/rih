@@ -678,6 +678,13 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
         recent_queries: load_recent(),
         ..Model::default()
     }));
+    {
+        // Restore the last session's volume and track.
+        let state = load_state();
+        let mut model = model.borrow_mut();
+        model.volume = state.volume;
+        model.current = state.current.filter(|current| *current < model.queue.len());
+    }
     let (sender, receiver) = mpsc::channel();
     let wake: Arc<Mutex<Option<WakeHandle>>> = Arc::new(Mutex::new(None));
     let runtime = Runtime {
@@ -840,6 +847,7 @@ fn start_play(model: &Shared, index: usize, runtime: &Option<Runtime>) {
         let playback = Playback::new(row.title.clone());
         playback.set_volume(model.volume);
         model.current = Some(index);
+        save_session(&model);
         model.status = format!("loading {}", row.title);
         model.playback = Some(Arc::clone(&playback));
         model.revision += 1;
@@ -1261,6 +1269,7 @@ fn player_bar(model: Shared, runtime: Option<Runtime>, tokens: Tokens) -> Contai
         .on_change(move |value| {
             let mut model = volume_model.borrow_mut();
             model.volume = value.clamp(0.0, 1.0);
+            save_session(&model);
             if let Some(playback) = &model.playback {
                 playback.set_volume(value);
             }
@@ -4327,6 +4336,85 @@ fn save_current_to_playlist(model: &mut Model) -> bool {
     true
 }
 
+/// State that survives restarts: volume and the last playing queue index.
+#[derive(Debug, Clone, PartialEq)]
+struct SessionState {
+    volume: f32,
+    current: Option<usize>,
+}
+
+impl Default for SessionState {
+    fn default() -> Self {
+        Self {
+            volume: 0.8,
+            current: None,
+        }
+    }
+}
+
+fn state_path() -> PathBuf {
+    library_path().with_file_name("state.tsv")
+}
+
+fn encode_state(state: &SessionState) -> String {
+    let volume = if state.volume.is_finite() {
+        state.volume.clamp(0.0, 1.0)
+    } else {
+        0.8
+    };
+    let mut out = format!("volume\t{volume}\n");
+    if let Some(current) = state.current {
+        out.push_str(&format!("current\t{current}\n"));
+    }
+    out
+}
+
+fn decode_state(text: &str) -> SessionState {
+    let mut state = SessionState::default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('\t') else {
+            continue;
+        };
+        match key {
+            "volume" => {
+                if let Ok(volume) = value.parse::<f32>() {
+                    if volume.is_finite() {
+                        state.volume = volume.clamp(0.0, 1.0);
+                    }
+                }
+            }
+            "current" => state.current = value.parse().ok(),
+            _ => {}
+        }
+    }
+    state
+}
+
+fn save_state(state: &SessionState) {
+    if !persistence_allowed() {
+        return;
+    }
+    let path = state_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, encode_state(state));
+}
+
+fn load_state() -> SessionState {
+    std::fs::read_to_string(state_path())
+        .map(|text| decode_state(&text))
+        .unwrap_or_default()
+}
+
+/// Persists the parts of the model that survive a restart.
+fn save_session(model: &Model) {
+    save_state(&SessionState {
+        volume: model.volume,
+        current: model.current,
+    });
+}
+
 fn yt_dlp_path() -> Result<String, String> {
     let candidates = [
         "yt-dlp".to_string(),
@@ -4792,6 +4880,23 @@ mod tests {
         let big = bounds_of(&semantics, "now-art").unwrap();
         let small = bounds_of(&semantics, "player-art").unwrap();
         assert!(big.size.width > small.size.width);
+    }
+
+    #[test]
+    fn session_state_round_trips_and_clamps() {
+        let state = SessionState {
+            volume: 0.35,
+            current: Some(4),
+        };
+        assert_eq!(decode_state(&encode_state(&state)), state);
+
+        // Out-of-range and non-finite volumes clamp; unknown keys are ignored.
+        let decoded = decode_state("volume\t7.5\ncurrent\tx\nother\t1\n");
+        assert_eq!(decoded.volume, 1.0);
+        assert_eq!(decoded.current, None);
+        let decoded = decode_state("volume\tNaN\n");
+        assert_eq!(decoded.volume, 0.8);
+        assert_eq!(decode_state(""), SessionState::default());
     }
 
     #[test]
