@@ -1894,7 +1894,7 @@ mod wrap_tests {
     #[test]
     fn row_wraps_children_onto_new_lines() {
         let mut tree = LayoutTree::new();
-        let mut child = |tree: &mut LayoutTree, height: f32| {
+        let child = |tree: &mut LayoutTree, height: f32| {
             tree.new_leaf(LayoutStyle {
                 width: Some(60.0),
                 height: Some(height),
@@ -2025,14 +2025,6 @@ mod wrap_tests {
     #[test]
     fn wrap_off_keeps_one_line() {
         let mut tree = LayoutTree::new();
-        for _ in 0..3 {
-            let child = tree.new_leaf(LayoutStyle {
-                width: Some(60.0),
-                height: Some(10.0),
-                ..Default::default()
-            });
-            let _ = child;
-        }
         let children: Vec<_> = (0..3)
             .map(|_| {
                 tree.new_leaf(LayoutStyle {
