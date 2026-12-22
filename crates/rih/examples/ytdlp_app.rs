@@ -176,6 +176,8 @@ struct Model {
     playlists: Vec<Playlist>,
     /// Whether search results are grouped by artist.
     group_results: bool,
+    /// Whether search results are limited to tracks of ten minutes or less.
+    filter_short: bool,
     /// Playlist that "+" on a search row adds to.
     save_target: Option<usize>,
     /// Favorited tracks, persisted next to the library.
@@ -213,6 +215,7 @@ impl Default for Model {
             queue: Vec::new(),
             playlists: Vec::new(),
             group_results: false,
+            filter_short: false,
             save_target: None,
             likes: Vec::new(),
             open_playlist: None,
@@ -233,12 +236,21 @@ impl Default for Model {
 }
 
 impl Model {
-    /// Rows as the search list shows them: optionally grouped by artist.
+    /// Rows as the search list shows them: filtered, optionally grouped by artist.
     fn display_rows(&self) -> Vec<Row> {
+        let rows: Vec<Row> = self
+            .rows
+            .iter()
+            .filter(|row| {
+                !self.filter_short
+                    || duration_seconds(&row.duration).is_none_or(|seconds| seconds <= 600)
+            })
+            .cloned()
+            .collect();
         if self.group_results {
-            grouped_rows(&self.rows)
+            grouped_rows(&rows)
         } else {
-            self.rows.clone()
+            rows
         }
     }
 }
@@ -1092,6 +1104,18 @@ fn clock(seconds: f32) -> String {
     format!("{}:{:02}", total / 60, total % 60)
 }
 
+/// Parses `m:ss` or `h:mm:ss` back into seconds.
+fn duration_seconds(text: &str) -> Option<u64> {
+    let mut total = 0_u64;
+    let mut parts = 0;
+    for part in text.trim().split(':') {
+        let value: u64 = part.parse().ok()?;
+        total = total.checked_mul(60)?.checked_add(value)?;
+        parts += 1;
+    }
+    (parts > 0 && parts <= 3).then_some(total)
+}
+
 /// Formats a track length as `m:ss` or `h:mm:ss`; invalid lengths become empty.
 fn format_duration(seconds: f64) -> String {
     if !seconds.is_finite() || seconds < 0.0 {
@@ -1716,6 +1740,14 @@ fn search_screen(model: Shared, runtime: Option<Runtime>) -> Container {
             model.group_results = !model.group_results;
         });
 
+    let filter_model = Rc::clone(&model);
+    let filter = Button::new("short-filter", "Short")
+        .with_tokens(tokens)
+        .on_click(move || {
+            let mut model = filter_model.borrow_mut();
+            model.filter_short = !model.filter_short;
+        });
+
     let rows_model = Rc::clone(&model);
     let click_model = Rc::clone(&model);
     let rows_runtime = runtime.clone();
@@ -1744,7 +1776,8 @@ fn search_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 })
                 .with_child(field)
                 .with_child(search)
-                .with_child(group),
+                .with_child(group)
+                .with_child(filter),
         )
         .with_child(playlist_target_row(Rc::clone(&model), "search-targets"))
         .with_child(results)
@@ -2113,16 +2146,20 @@ impl TrackList {
         };
         let mut model = self.model.borrow_mut();
         let Some(target) = model.save_target else {
+            model.status = "choose a playlist first".to_string();
             return false;
         };
         let Some(playlist) = model.playlists.get_mut(target) else {
             return false;
         };
         if playlist.rows.iter().any(|existing| existing.url == row.url) {
+            model.status = "already in that playlist".to_string();
             return false;
         }
+        let name = playlist.name.clone();
         playlist.rows.push(row);
         model.revision += 1;
+        model.status = format!("added to {name}");
         save_playlists(&model.playlists);
         true
     }
@@ -2587,6 +2624,7 @@ impl Rows {
     fn add_to_target(&self, index: usize) -> bool {
         let mut model = self.model.borrow_mut();
         let Some(target) = model.save_target else {
+            model.status = "choose a playlist first".to_string();
             return false;
         };
         let Some(row) = model.display_rows().get(index).cloned() else {
@@ -2596,10 +2634,13 @@ impl Rows {
             return false;
         };
         if playlist.rows.iter().any(|existing| existing.url == row.url) {
+            model.status = "already in that playlist".to_string();
             return false;
         }
+        let name = playlist.name.clone();
         playlist.rows.push(row);
         model.revision += 1;
+        model.status = format!("added to {name}");
         save_playlists(&model.playlists);
         true
     }
@@ -4793,6 +4834,39 @@ mod tests {
     }
 
     #[test]
+    fn durations_parse_back_from_display_text() {
+        assert_eq!(duration_seconds("3:41"), Some(221));
+        assert_eq!(duration_seconds("1:02:03"), Some(3723));
+        assert_eq!(duration_seconds("0:59"), Some(59));
+        assert_eq!(duration_seconds(""), None);
+        assert_eq!(duration_seconds("abc"), None);
+        assert_eq!(duration_seconds("1:2:3:4"), None);
+    }
+
+    #[test]
+    fn the_short_filter_hides_long_results_and_keeps_unknowns() {
+        let model = demo_model();
+        {
+            let mut model_ref = model.borrow_mut();
+            model_ref.rows[0].duration = "12:00".to_string();
+            model_ref.rows[1].duration = "3:00".to_string();
+            model_ref.rows[2].duration = String::new();
+            model_ref.filter_short = true;
+        }
+        let rows = model.borrow().display_rows();
+        assert!(rows.iter().all(|row| row.duration != "12:00"));
+        assert!(rows.iter().any(|row| row.duration == "3:00"));
+        assert!(
+            rows.iter().any(|row| row.duration.is_empty()),
+            "unknown durations stay visible"
+        );
+
+        model.borrow_mut().filter_short = false;
+        let model_ref = model.borrow();
+        assert_eq!(model_ref.display_rows().len(), model_ref.rows.len());
+    }
+
+    #[test]
     fn durations_format_as_minutes_or_hours() {
         assert_eq!(format_duration(221.0), "3:41");
         assert_eq!(format_duration(59.4), "0:59");
@@ -5102,6 +5176,19 @@ mod queue_tests {
             .rows
             .iter()
             .any(|row| row.title == "Golden Hour"));
+        assert_eq!(model.borrow().status, "added to Chill mix");
+
+        // Without a target the strip explains why nothing happened.
+        model.borrow_mut().save_target = None;
+        assert!(list.on_event(
+            &Event::PointerDown(pointer(390.0, y, Some(PointerButton::Primary))),
+            bounds
+        ));
+        assert!(list.on_event(
+            &Event::PointerUp(pointer(390.0, y, Some(PointerButton::Primary))),
+            bounds
+        ));
+        assert_eq!(model.borrow().status, "choose a playlist first");
     }
 
     #[test]
