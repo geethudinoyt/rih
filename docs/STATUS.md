@@ -25,6 +25,8 @@
 - `ytdlp_app --headless` renders real search results into `docs/ytdlp-app.png`.
 - Renderer baseline gate passes on this machine: 5.553 ms/frame vs 8.992 baseline
   (`docs/PERFORMANCE_BASELINE.md`).
+- `rih-cli` MSI builds with cargo-wix + WiX 3.14; extracted `rih.exe` runs
+  (`docs/PACKAGING.md`).
 
 ## Known red / stale
 

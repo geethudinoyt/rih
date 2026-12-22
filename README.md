@@ -31,7 +31,7 @@ cargo run -p rih-desktop --example basic
 | `rih-text` | Backend-neutral text contracts and an optional Cosmic Text adapter |
 | `rih-layout` | Arena-backed Flexbox-style layout engine |
 | `rih-render` | Display list and pure-Rust software rasterizer |
-| `rih-widgets` | Initial widget tree/runtime with buttons, text, text fields, and custom canvas |
+| `rih-widgets` | Widget tree/runtime, focus and scrolling, and 20 primitives (buttons, text, text fields, checkbox, switch, slider, progress, badge, divider, avatar, spinner, card, list item, tabs, chip, link, image, canvas) on a shared token set |
 | `rih-studio` | Editable design-tree prototype and flat-JSON persistence |
 | `rih-web` | WebAssembly software-rendering and browser input adapters |
 | `rih-desktop` | Winit event loop and Softbuffer software presentation adapter |

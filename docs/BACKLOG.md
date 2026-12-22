@@ -67,7 +67,9 @@ reader, and survives a monitor change — on Windows, macOS and Linux.
       focus loss/regain, IME candidate window.
 
 ### 2d. DPI
-- [ ] Handle `ScaleFactorChanged` end to end; re-rasterize at the new scale.
+- [x] Handle `ScaleFactorChanged` end to end; re-rasterize at the new scale
+      (scale updates, redraw, display list scaled to physical pixels; unit tests
+      cover scale conversion and invalid factors).
 - [ ] Real second monitor at 100% ↔ 150% ↔ 200%.
 
 ### 2e. Contract
@@ -78,6 +80,8 @@ reader, and survives a monitor change — on Windows, macOS and Linux.
 
 ### 2f. Packaging
 - [ ] Windows MSI/MSIX · macOS `.app`+dmg · Linux AppImage/Flatpak.
+      Windows MSI for the `rih` CLI is verified (`docs/PACKAGING.md`); MSIX, signing,
+      and the macOS/Linux artifacts are open.
 - [ ] One command: `cargo xtask dist`.
 
 ### 2g. Performance budgets
