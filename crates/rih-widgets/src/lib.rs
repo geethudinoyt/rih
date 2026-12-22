@@ -109,6 +109,18 @@ pub trait Widget {
     fn on_tick(&mut self, _delta: Duration) -> bool {
         false
     }
+
+    /// The sub-rect of this widget that should stay visible while it holds focus,
+    /// such as the selected row of a list. `None` uses the widget's whole bounds.
+    fn reveal_bounds(&self, _bounds: Rect) -> Option<Rect> {
+        None
+    }
+
+    /// Brings `target` - in this widget's painted coordinate space - into view.
+    /// Scroll containers adjust their offset here; returns whether the view moved.
+    fn reveal(&mut self, _target: Rect) -> bool {
+        false
+    }
 }
 
 /// Output of a single UI frame: visual `DisplayList` + AI-native `SemanticNode` tree.
@@ -127,6 +139,8 @@ pub struct UiApp {
     node_subtree_sizes: Vec<usize>,
     focused_path: Option<Vec<usize>>,
     focused_id: Option<String>,
+    /// Last (focus path, target) that was brought into view, so scrolling away is not undone.
+    revealed: Option<(Vec<usize>, Rect)>,
     clipboard: Option<Box<dyn Clipboard>>,
 }
 
@@ -140,6 +154,7 @@ impl UiApp {
             node_subtree_sizes: Vec::new(),
             focused_path: None,
             focused_id: None,
+            revealed: None,
             clipboard: None,
         }
     }
@@ -198,6 +213,7 @@ impl UiApp {
         }) {
             self.set_focus_path(None);
         }
+        self.reveal_focused(&frame_bounds);
 
         let mut display_list = DisplayList::new();
         let mut cursor = 0;
@@ -406,6 +422,37 @@ impl UiApp {
         apply_focus_path(self.root.as_mut(), &mut Vec::new(), target.as_deref());
         self.focused_path = target;
         self.focused_id = target_id;
+    }
+
+    /// Asks every scroll container above the focused widget to bring its focused
+    /// content into view. Runs only when the requested (path, target) changes, so
+    /// the user can scroll away from the focused widget without it snapping back.
+    fn reveal_focused(&mut self, frame_bounds: &[Rect]) {
+        let Some(path) = self.focused_path.clone() else {
+            self.revealed = None;
+            return;
+        };
+        let Some(focused_bounds) = bounds_at_path(&path, &self.node_subtree_sizes, frame_bounds)
+        else {
+            return;
+        };
+        let target = widget_at_path_mut(self.root.as_mut(), &path)
+            .and_then(|widget| widget.reveal_bounds(focused_bounds))
+            .unwrap_or(focused_bounds);
+        if self.revealed.as_ref() == Some(&(path.clone(), target)) {
+            return;
+        }
+
+        let mut suffix = Point::ZERO;
+        for depth in (0..path.len()).rev() {
+            let Some(ancestor) = widget_at_path_mut(self.root.as_mut(), &path[..depth]) else {
+                break;
+            };
+            let shifted = translate_rect(target, add_offset(suffix, ancestor.child_offset()));
+            ancestor.reveal(shifted);
+            suffix = add_offset(suffix, ancestor.child_offset());
+        }
+        self.revealed = Some((path, target));
     }
 }
 
@@ -617,6 +664,19 @@ fn widget_at_path_mut<'a>(
     };
     let child = widget.children_mut().get_mut(index)?;
     widget_at_path_mut(child.as_mut(), remaining)
+}
+
+/// Layout rectangle of the node selected by `path`, using the preorder bounds slice.
+fn bounds_at_path(path: &[usize], subtree_sizes: &[usize], bounds: &[Rect]) -> Option<Rect> {
+    let mut index = 0;
+    for &child in path {
+        let mut next = index + 1;
+        for _ in 0..child {
+            next += *subtree_sizes.get(next)?;
+        }
+        index = next;
+    }
+    bounds.get(index).copied()
 }
 
 fn find_ime_cursor_area(
@@ -1489,5 +1549,111 @@ mod tests {
 
         let rested = app.render_frame(Size::new(200.0, 60.0));
         assert_eq!(first_rect_brush(&rested), Some(resting_brush));
+    }
+
+    struct SelectableList {
+        id: String,
+        selected: usize,
+        focused: bool,
+    }
+
+    impl Widget for SelectableList {
+        fn id(&self) -> &str {
+            &self.id
+        }
+
+        fn layout_style(&self) -> LayoutStyle {
+            LayoutStyle {
+                height: Some(400.0),
+                ..LayoutStyle::default()
+            }
+        }
+
+        fn paint(&self, bounds: Rect, list: &mut DisplayList) {
+            list.push(DrawCommand::FillRect {
+                rect: bounds,
+                brush: Brush::Solid(Color::WHITE),
+                radius: BorderRadius::ZERO,
+                border: None,
+                shadows: Vec::new(),
+                backdrop: None,
+            });
+        }
+
+        fn on_event(&mut self, event: &Event, _bounds: Rect) -> bool {
+            match event {
+                Event::Key(key) if self.focused && key.pressed => match key.key.as_str() {
+                    "ArrowDown" => {
+                        self.selected += 1;
+                        true
+                    }
+                    "ArrowUp" => {
+                        self.selected = self.selected.saturating_sub(1);
+                        true
+                    }
+                    _ => false,
+                },
+                _ => false,
+            }
+        }
+
+        fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
+            let mut node = SemanticNode::new(&self.id, SemanticRole::Container, bounds);
+            node.value = Some(self.selected.to_string());
+            node
+        }
+
+        fn is_focusable(&self) -> bool {
+            true
+        }
+
+        fn set_focused(&mut self, focused: bool) {
+            self.focused = focused;
+        }
+
+        fn reveal_bounds(&self, bounds: Rect) -> Option<Rect> {
+            // Each entry is 40 px tall; reveal the selected one.
+            Some(Rect::new(
+                bounds.origin.x,
+                bounds.origin.y + self.selected as f32 * 40.0,
+                bounds.size.width,
+                40.0,
+            ))
+        }
+    }
+
+    #[test]
+    fn focusing_and_selecting_inside_a_scrollable_keeps_the_selection_visible() {
+        let root = Scrollable::new("scroll").with_child(SelectableList {
+            id: "list".into(),
+            selected: 0,
+            focused: false,
+        });
+        let mut app = UiApp::new(root);
+        let initial = app.render_frame(Size::new(200.0, 100.0));
+        assert_eq!(initial.semantic_root.children[0].bounds.origin.y, 0.0);
+
+        assert!(app.perform_action("list", SemanticAction::Focus));
+        app.render_frame(Size::new(200.0, 100.0));
+        for _ in 0..3 {
+            assert!(app.dispatch_event(&shortcut("ArrowDown", Modifiers::default())));
+            app.render_frame(Size::new(200.0, 100.0));
+        }
+        // Row 3 spans y 120..160, so the 100 px viewport scrolled by exactly 60.
+        let revealed = app.render_frame(Size::new(200.0, 100.0));
+        assert_eq!(revealed.semantic_root.children[0].bounds.origin.y, -60.0);
+
+        // Scrolling away does not snap back while the reveal target is unchanged.
+        assert!(app.dispatch_event(&Event::Scroll {
+            delta_x: 0.0,
+            delta_y: -20.0
+        }));
+        let scrolled = app.render_frame(Size::new(200.0, 100.0));
+        assert_eq!(scrolled.semantic_root.children[0].bounds.origin.y, -40.0);
+
+        // A new selection reveals again.
+        assert!(app.dispatch_event(&shortcut("ArrowDown", Modifiers::default())));
+        let reselected = app.render_frame(Size::new(200.0, 100.0));
+        assert_eq!(reselected.semantic_root.children[0].bounds.origin.y, -100.0);
     }
 }

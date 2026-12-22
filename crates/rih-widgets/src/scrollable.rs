@@ -240,6 +240,17 @@ impl Widget for Scrollable {
         Some((bounds, self.radius))
     }
 
+    fn reveal(&mut self, target: Rect) -> bool {
+        let viewport = self.viewport;
+        if target.max_y() > viewport.max_y() {
+            self.scroll_by(target.max_y() - viewport.max_y())
+        } else if target.min_y() < viewport.min_y() {
+            self.scroll_by(target.min_y() - viewport.min_y())
+        } else {
+            false
+        }
+    }
+
     fn paint_overlay(&self, _bounds: Rect, list: &mut DisplayList) {
         let Some((track, thumb)) = self.thumb_geometry() else {
             return;
