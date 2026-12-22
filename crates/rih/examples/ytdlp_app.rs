@@ -172,6 +172,8 @@ struct Model {
     playlists: Vec<Playlist>,
     /// Whether search results are grouped by artist.
     group_results: bool,
+    /// Favorited tracks, persisted next to the library.
+    likes: Vec<Row>,
     /// Playlist whose tracks are shown for editing.
     open_playlist: Option<usize>,
     current: Option<usize>,
@@ -201,6 +203,7 @@ impl Default for Model {
             queue: Vec::new(),
             playlists: Vec::new(),
             group_results: false,
+            likes: Vec::new(),
             open_playlist: None,
             current: None,
             playback: None,
@@ -632,6 +635,7 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
         status: "loading lofi hip hop ...".into(),
         queue: load_library(),
         playlists: load_playlists(),
+        likes: load_likes(),
         ..Model::default()
     }));
     let (sender, receiver) = mpsc::channel();
@@ -1133,6 +1137,9 @@ fn player_bar(model: Shared, runtime: Option<Runtime>, tokens: Tokens) -> Contai
         .with_child(save)
         .with_child(mix)
         .with_child(repeat)
+        .with_child(LikeButton {
+            model: Rc::clone(&model),
+        })
         .with_child(volume)
 }
 
@@ -2872,6 +2879,115 @@ impl Widget for SeekBar {
     }
 }
 
+/// Toggles the like state of the current track.
+struct LikeButton {
+    model: Shared,
+}
+
+impl Widget for LikeButton {
+    fn id(&self) -> &str {
+        "like"
+    }
+
+    fn layout_style(&self) -> LayoutStyle {
+        LayoutStyle {
+            width: Some(64.0),
+            height: Some(32.0),
+            ..LayoutStyle::default()
+        }
+    }
+
+    fn paint(&self, bounds: Rect, list: &mut DisplayList) {
+        let tokens = Tokens::dark();
+        let (liked, label) = {
+            let model = self.model.borrow();
+            let current = model.current.and_then(|index| model.queue.get(index));
+            match current {
+                Some(row) => (
+                    is_liked(&model, &row.url),
+                    if is_liked(&model, &row.url) {
+                        "Liked"
+                    } else {
+                        "Like"
+                    },
+                ),
+                None => (false, "Like"),
+            }
+        };
+        list.push(DrawCommand::FillRect {
+            rect: bounds,
+            brush: Brush::Solid(if liked {
+                tokens.accent
+            } else {
+                tokens.surface_raised
+            }),
+            radius: tokens.radius_m,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        let width = shaped_width(label, 13.0);
+        push_text(
+            list,
+            Point::new(
+                bounds.origin.x + (bounds.size.width - width) * 0.5,
+                bounds.origin.y + (bounds.size.height - 13.0 * 1.4) * 0.5,
+            ),
+            label,
+            13.0,
+            if liked {
+                tokens.on_accent
+            } else {
+                tokens.text_muted
+            },
+        );
+    }
+
+    fn on_event(&mut self, event: &Event, bounds: Rect) -> bool {
+        if let Event::PointerDown(pointer) = event {
+            if pointer.button == Some(rih_core::PointerButton::Primary)
+                && bounds.contains(pointer.position)
+            {
+                let row = {
+                    let model = self.model.borrow();
+                    model
+                        .current
+                        .and_then(|index| model.queue.get(index))
+                        .cloned()
+                };
+                if let Some(row) = row {
+                    let mut model = self.model.borrow_mut();
+                    let liked = toggle_like(&mut model, &row);
+                    save_likes(&model.likes);
+                    model.status =
+                        format!("{} {}", if liked { "liked" } else { "unliked" }, row.title);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn cursor(&self) -> rih_core::Cursor {
+        rih_core::Cursor::Pointer
+    }
+
+    fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
+        let model = self.model.borrow();
+        let liked = model
+            .current
+            .and_then(|index| model.queue.get(index))
+            .map(|row| is_liked(&model, &row.url))
+            .unwrap_or(false);
+        let mut node = SemanticNode::new("like", SemanticRole::Button, bounds);
+        node.label = Some("Like".to_string());
+        node.value = Some(if liked { "liked" } else { "not liked" }.to_string());
+        node.actions.push(SemanticAction::Click);
+        node.actions.push(SemanticAction::Focus);
+        node
+    }
+}
+
 fn shaped_width(content: &str, size: f32) -> f32 {
     shape_text(content, size)
         .map(|layout| layout.size.width)
@@ -3365,6 +3481,39 @@ fn load_library() -> Vec<Row> {
     std::fs::read_to_string(library_path())
         .map(|text| decode_library(&text))
         .unwrap_or_default()
+}
+
+fn likes_path() -> PathBuf {
+    library_path().with_file_name("likes.tsv")
+}
+
+fn save_likes(rows: &[Row]) {
+    let path = likes_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, encode_library(rows));
+}
+
+fn load_likes() -> Vec<Row> {
+    std::fs::read_to_string(likes_path())
+        .map(|text| decode_library(&text))
+        .unwrap_or_default()
+}
+
+/// Adds or removes `row` from the likes; returns whether it is liked afterwards.
+fn toggle_like(model: &mut Model, row: &Row) -> bool {
+    if let Some(index) = model.likes.iter().position(|liked| liked.url == row.url) {
+        model.likes.remove(index);
+        false
+    } else {
+        model.likes.push(row.clone());
+        true
+    }
+}
+
+fn is_liked(model: &Model, url: &str) -> bool {
+    model.likes.iter().any(|liked| liked.url == url)
 }
 
 /// Playlists live next to the library, one `P<TAB>name` header and `T<TAB>url<TAB>title` lines.
@@ -4024,6 +4173,23 @@ mod tests {
         });
         assert!(hotkeys.on_event(&space, Rect::ZERO));
         assert_ne!(paused(), before);
+    }
+
+    #[test]
+    fn likes_toggle_and_round_trip_through_the_library_format() {
+        let model = demo_model();
+        let mut model_ref = model.borrow_mut();
+        let row = model_ref.queue[1].clone();
+        assert!(!is_liked(&model_ref, &row.url));
+        assert!(toggle_like(&mut model_ref, &row));
+        assert!(is_liked(&model_ref, &row.url));
+        assert!(!toggle_like(&mut model_ref, &row));
+        assert!(!is_liked(&model_ref, &row.url));
+
+        // Likes persist with the same escaped format as the library.
+        model_ref.likes.push(row);
+        let text = encode_library(&model_ref.likes);
+        assert_eq!(decode_library(&text), model_ref.likes);
     }
 
     #[test]
