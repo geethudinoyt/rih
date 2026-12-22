@@ -21,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rih::prelude::*;
-use rih_desktop::{run_with_wake, DesktopOptions, WakeHandle};
+use rih_desktop::{run_with_wake_gpu, DesktopOptions, WakeHandle};
 
 type Shared = Rc<RefCell<Model>>;
 
@@ -621,7 +621,7 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
     let boot_wake = Arc::clone(&wake);
     let mut last_tick = Instant::now();
 
-    run_with_wake(
+    run_with_wake_gpu(
         UiApp::new(root),
         DesktopOptions {
             title: "RIH Music".to_string(),
@@ -3259,8 +3259,7 @@ fn remove_playlist(model: &mut Model, index: usize) -> bool {
 }
 
 /// Removes one track from a playlist's track list.
-fn remove_from_playlist(model: &mut Model, playlist: usize, track: usize) -> bool {
-    let Some(playlist) = model.playlists.get_mut(playlist) else {
+fn remove_from_playlist(model: &mut Model, playlist: usize, track: usize) -> bool {    let Some(playlist) = model.playlists.get_mut(playlist) else {
         return false;
     };
     if track >= playlist.rows.len() {

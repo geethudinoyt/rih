@@ -163,6 +163,28 @@ pub fn run_with_wake(
     on_start: impl FnOnce(WakeHandle) + 'static,
     on_wake: impl FnMut(&mut UiApp) + 'static,
 ) -> Result<(), DesktopError> {
+    run_with_wake_mode(app, options, on_start, on_wake, false)
+}
+
+/// Like [`run_with_wake`], but presents through the wgpu presenter when the
+/// platform provides an adapter and an RGBA8 surface format, falling back to the
+/// software presenter otherwise.
+pub fn run_with_wake_gpu(
+    app: UiApp,
+    options: DesktopOptions,
+    on_start: impl FnOnce(WakeHandle) + 'static,
+    on_wake: impl FnMut(&mut UiApp) + 'static,
+) -> Result<(), DesktopError> {
+    run_with_wake_mode(app, options, on_start, on_wake, true)
+}
+
+fn run_with_wake_mode(
+    app: UiApp,
+    options: DesktopOptions,
+    on_start: impl FnOnce(WakeHandle) + 'static,
+    on_wake: impl FnMut(&mut UiApp) + 'static,
+    gpu: bool,
+) -> Result<(), DesktopError> {
     if options.width == 0 || options.height == 0 {
         return Err(DesktopError(
             "initial desktop window dimensions must be non-zero".to_string(),
@@ -179,6 +201,7 @@ pub fn run_with_wake(
     runner.start_wake_handle = Some(wake_handle);
     runner.on_start = Some(Box::new(on_start));
     runner.on_wake = Some(Box::new(on_wake));
+    runner.use_gpu = gpu;
 
     let run_result = event_loop.run_app(&mut runner);
     runner.close_wake_loop();
@@ -625,7 +648,14 @@ impl DesktopRunner {
         }
         window.set_visible(true);
         if self.use_gpu {
-            self.gpu = Some(create_gpu_presenter(Arc::clone(&window))?);
+            match create_gpu_presenter(Arc::clone(&window)) {
+                Ok(presenter) => self.gpu = Some(presenter),
+                Err(error) => {
+                    // An app should still open when the platform cannot do wgpu.
+                    eprintln!("wgpu presenter unavailable, using software presentation: {error}");
+                    self.use_gpu = false;
+                }
+            }
         }
 
         self.scale_factor = finite_scale(window.scale_factor());
