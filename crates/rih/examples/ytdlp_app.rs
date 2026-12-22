@@ -1708,86 +1708,19 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 })
                 .with_child({
                     let detail_model = Rc::clone(&model);
+                    let detail_runtime = runtime.clone();
                     revision_list(Rc::clone(&model), "playlist-tracks", move |model_ref| {
                         let Some(open) = model_ref.open_playlist else {
                             return Vec::new();
                         };
-                        let Some(playlist) = model_ref.playlists.get(open) else {
+                        if model_ref.playlists.get(open).is_none() {
                             return Vec::new();
-                        };
-                        playlist
-                            .rows
-                            .iter()
-                            .enumerate()
-                            .map(|(track, row)| {
-                                let remove_model = Rc::clone(&detail_model);
-                                let item = ListItem::new(
-                                    format!("playlist-track-{track}"),
-                                    row.title.clone(),
-                                )
-                                .with_subtitle(if row.artist.is_empty() {
-                                    "Unknown artist".to_string()
-                                } else {
-                                    row.artist.clone()
-                                })
-                                .with_tokens(Tokens::dark());
-                                let up_model = Rc::clone(&detail_model);
-                                let up = step_button(
-                                    format!("playlist-track-up-{track}"),
-                                    "^",
-                                    Tokens::dark(),
-                                )
-                                .on_click(move || {
-                                    let mut model = up_model.borrow_mut();
-                                    if move_in_playlist(
-                                        &mut model,
-                                        open,
-                                        track,
-                                        track.saturating_sub(1),
-                                    ) {
-                                        save_playlists(&model.playlists);
-                                    }
-                                });
-                                let down_model = Rc::clone(&detail_model);
-                                let down = step_button(
-                                    format!("playlist-track-down-{track}"),
-                                    "v",
-                                    Tokens::dark(),
-                                )
-                                .on_click(move || {
-                                    let mut model = down_model.borrow_mut();
-                                    if move_in_playlist(&mut model, open, track, track + 1) {
-                                        save_playlists(&model.playlists);
-                                    }
-                                });
-                                let remove = step_button(
-                                    format!("playlist-track-remove-{track}"),
-                                    "x",
-                                    Tokens::dark(),
-                                )
-                                .on_click(move || {
-                                    let mut model = remove_model.borrow_mut();
-                                    if remove_from_playlist(&mut model, open, track) {
-                                        save_playlists(&model.playlists);
-                                        model.status = "track removed from playlist".to_string();
-                                    }
-                                });
-                                let mut wrapper =
-                                    Container::new(format!("playlist-track-wrap-{track}"))
-                                        .with_style(LayoutStyle {
-                                            direction: FlexDirection::Row,
-                                            align_items: AlignItems::Center,
-                                            gap: 4.0,
-                                            auto_size: true,
-                                            ..LayoutStyle::default()
-                                        });
-                                wrapper.children.push(Box::new(item));
-                                wrapper.children.push(Box::new(up));
-                                wrapper.children.push(Box::new(down));
-                                wrapper.children.push(Box::new(remove));
-                                Box::new(wrapper) as Box<dyn Widget>
-                            })
-                            .collect()
+                        }
+                        vec![Box::new(TrackList::playlist(
+                            Rc::clone(&detail_model),
+                            detail_runtime.clone(),
+                            open,
+                        )) as Box<dyn Widget>]
                     })
                 }),
         )
@@ -1800,30 +1733,40 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
 }
 
 /// One queue row's height.
-const QUEUE_ROW: f32 = 52.0;
+/// One track row's height.
+const TRACK_ROW: f32 = 52.0;
 
-/// Pointer state for a queue drag.
+/// Pointer state for a list drag.
 #[derive(Clone, Copy)]
-struct QueueDrag {
+struct ListDrag {
     from: usize,
     start_y: f32,
     target: usize,
     moved: bool,
 }
 
-/// The queue as a scrollable list: click plays, dragging reorders, Ctrl+Up/Down
-/// reorders the selected row from the keyboard.
-struct QueueList {
+/// Which collection a [`TrackList`] shows and edits.
+#[derive(Clone, Copy)]
+enum TrackSource {
+    Queue,
+    Playlist(usize),
+}
+
+/// A vertical track list: click plays, dragging reorders, Ctrl+arrows reorder the
+/// selected row. Playlist lists also show a remove zone on the right of each row.
+struct TrackList {
+    source: TrackSource,
     model: Shared,
     runtime: Option<Runtime>,
-    drag: Option<QueueDrag>,
+    drag: Option<ListDrag>,
     selected: usize,
     focused: bool,
 }
 
-impl QueueList {
-    fn new(model: Shared, runtime: Option<Runtime>) -> Self {
+impl TrackList {
+    fn queue(model: Shared, runtime: Option<Runtime>) -> Self {
         Self {
+            source: TrackSource::Queue,
             model,
             runtime,
             drag: None,
@@ -1832,20 +1775,96 @@ impl QueueList {
         }
     }
 
+    fn playlist(model: Shared, runtime: Option<Runtime>, index: usize) -> Self {
+        Self {
+            source: TrackSource::Playlist(index),
+            model,
+            runtime,
+            drag: None,
+            selected: 0,
+            focused: false,
+        }
+    }
+
+    /// A snapshot of the rows shown, so painting and hit testing agree.
+    fn rows(&self) -> Vec<Row> {
+        let model = self.model.borrow();
+        match self.source {
+            TrackSource::Queue => model.queue.clone(),
+            TrackSource::Playlist(index) => model
+                .playlists
+                .get(index)
+                .map(|playlist| playlist.rows.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn reorder(&self, from: usize, to: usize) -> bool {
+        let mut model = self.model.borrow_mut();
+        match self.source {
+            TrackSource::Queue => {
+                let moved = move_in_queue(&mut model, from, to);
+                if moved {
+                    save_library(&model.queue);
+                }
+                moved
+            }
+            TrackSource::Playlist(index) => {
+                let moved = move_in_playlist(&mut model, index, from, to);
+                if moved {
+                    save_playlists(&model.playlists);
+                }
+                moved
+            }
+        }
+    }
+
+    fn activate(&self, index: usize) {
+        match self.source {
+            TrackSource::Queue => start_play(&self.model, index, &self.runtime),
+            TrackSource::Playlist(_) => {
+                let row = self.rows().get(index).cloned();
+                if let Some(row) = row {
+                    let position = enqueue(&self.model, &row);
+                    start_play(&self.model, position, &self.runtime);
+                }
+            }
+        }
+    }
+
+    fn remove(&self, index: usize) -> bool {
+        let TrackSource::Playlist(playlist) = self.source else {
+            return false;
+        };
+        let mut model = self.model.borrow_mut();
+        if remove_from_playlist(&mut model, playlist, index) {
+            save_playlists(&model.playlists);
+            return true;
+        }
+        false
+    }
+
+    /// The remove zone is the rightmost strip of a playlist row.
+    fn in_remove_zone(&self, bounds: Rect, point: Point) -> bool {
+        matches!(self.source, TrackSource::Playlist(_))
+            && point.x >= bounds.max_x() - 30.0
+            && bounds.contains(point)
+    }
+
     fn index_at(&self, bounds: Rect, y: f32) -> Option<usize> {
         if y < bounds.origin.y || y > bounds.max_y() {
             return None;
         }
-        let index = ((y - bounds.origin.y) / QUEUE_ROW).floor();
+        let index = ((y - bounds.origin.y) / TRACK_ROW).floor();
         if index < 0.0 {
             return None;
         }
         let index = index as usize;
-        (index < self.model.borrow().queue.len()).then_some(index)
+        (index < self.rows().len()).then_some(index)
     }
 
     fn selected_index(&self) -> usize {
-        let count = self.model.borrow().queue.len();
+        let count = self.rows().len();
         if count == 0 {
             0
         } else {
@@ -1854,34 +1873,39 @@ impl QueueList {
     }
 }
 
-impl Widget for QueueList {
+impl Widget for TrackList {
     fn id(&self) -> &str {
-        "queue-list"
+        "track-list"
     }
 
     fn layout_style(&self) -> LayoutStyle {
-        let rows = self.model.borrow().queue.len();
+        let rows = self.rows().len();
         LayoutStyle {
-            height: Some(rows.max(1) as f32 * QUEUE_ROW),
+            height: Some(rows.max(1) as f32 * TRACK_ROW),
             ..LayoutStyle::default()
         }
     }
 
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
         let tokens = Tokens::dark();
-        let model = self.model.borrow();
+        let rows = self.rows();
+        let current = self
+            .model
+            .borrow()
+            .current
+            .filter(|_| matches!(self.source, TrackSource::Queue));
         let selected = self.selected_index();
-        for (index, row) in model.queue.iter().enumerate() {
+        for (index, row) in rows.iter().enumerate() {
             let rect = Rect::new(
                 bounds.origin.x,
-                bounds.origin.y + index as f32 * QUEUE_ROW,
+                bounds.origin.y + index as f32 * TRACK_ROW,
                 bounds.size.width,
-                QUEUE_ROW - 2.0,
+                TRACK_ROW - 2.0,
             );
-            let current = model.current == Some(index);
+            let is_current = current == Some(index);
             list.push(DrawCommand::FillRect {
                 rect,
-                brush: Brush::Solid(if current {
+                brush: Brush::Solid(if is_current {
                     tokens.surface_raised
                 } else if index % 2 == 0 {
                     tokens.surface
@@ -1922,19 +1946,29 @@ impl Widget for QueueList {
                     tokens.text_muted,
                 );
             }
-            push_text(
-                list,
-                Point::new(rect.max_x() - 28.0, rect.origin.y + 16.0),
-                &(index + 1).to_string(),
-                tokens.text_caption,
-                tokens.text_muted,
-            );
+            if matches!(self.source, TrackSource::Playlist(_)) {
+                push_text(
+                    list,
+                    Point::new(rect.max_x() - 24.0, rect.origin.y + 16.0),
+                    "x",
+                    tokens.text_body,
+                    tokens.text_muted,
+                );
+            } else {
+                push_text(
+                    list,
+                    Point::new(rect.max_x() - 28.0, rect.origin.y + 16.0),
+                    &(index + 1).to_string(),
+                    tokens.text_caption,
+                    tokens.text_muted,
+                );
+            }
         }
 
         // Insertion indicator while dragging.
         if let Some(drag) = self.drag {
             if drag.moved {
-                let y = bounds.origin.y + drag.target as f32 * QUEUE_ROW;
+                let y = bounds.origin.y + drag.target as f32 * TRACK_ROW;
                 list.push(DrawCommand::FillRect {
                     rect: Rect::new(bounds.origin.x, y, bounds.size.width, 2.0),
                     brush: Brush::Solid(tokens.accent),
@@ -1948,7 +1982,7 @@ impl Widget for QueueList {
     }
 
     fn on_event(&mut self, event: &Event, bounds: Rect) -> bool {
-        let count = self.model.borrow().queue.len();
+        let count = self.rows().len();
         match event {
             Event::PointerDown(pointer)
                 if pointer.button == Some(rih_core::PointerButton::Primary) =>
@@ -1956,7 +1990,7 @@ impl Widget for QueueList {
                 let Some(index) = self.index_at(bounds, pointer.position.y) else {
                     return false;
                 };
-                self.drag = Some(QueueDrag {
+                self.drag = Some(ListDrag {
                     from: index,
                     start_y: pointer.position.y,
                     target: index,
@@ -1970,24 +2004,23 @@ impl Widget for QueueList {
                 if delta.abs() > 4.0 {
                     drag.moved = true;
                 }
-                let shift = (delta / QUEUE_ROW).round() as isize;
+                let shift = (delta / TRACK_ROW).round() as isize;
                 drag.target = (drag.from as isize + shift)
                     .clamp(0, count.saturating_sub(1) as isize)
                     as usize;
                 true
             }
-            Event::PointerUp(_) if self.drag.is_some() => {
+            Event::PointerUp(pointer) if self.drag.is_some() => {
                 let drag = self.drag.take().expect("checked above");
                 if drag.moved {
                     if drag.target != drag.from {
-                        let mut model = self.model.borrow_mut();
-                        if move_in_queue(&mut model, drag.from, drag.target) {
-                            save_library(&model.queue);
-                        }
+                        self.reorder(drag.from, drag.target);
                     }
+                } else if self.in_remove_zone(bounds, pointer.position) {
+                    self.remove(drag.from);
                 } else {
                     self.selected = drag.from;
-                    start_play(&self.model, drag.from, &self.runtime);
+                    self.activate(drag.from);
                 }
                 true
             }
@@ -1998,26 +2031,14 @@ impl Widget for QueueList {
             Event::Key(key) if self.focused && key.pressed => match key.key.as_str() {
                 "ArrowDown" if key.modifiers.ctrl => {
                     let selected = self.selected_index();
-                    let mut model = self.model.borrow_mut();
-                    let moved = move_in_queue(&mut model, selected, selected + 1);
-                    if moved {
-                        save_library(&model.queue);
-                    }
-                    drop(model);
-                    if moved {
+                    if self.reorder(selected, selected + 1) {
                         self.selected = selected + 1;
                     }
                     true
                 }
                 "ArrowUp" if key.modifiers.ctrl => {
                     let selected = self.selected_index();
-                    let mut model = self.model.borrow_mut();
-                    let moved = move_in_queue(&mut model, selected, selected.saturating_sub(1));
-                    if moved {
-                        save_library(&model.queue);
-                    }
-                    drop(model);
-                    if moved {
+                    if self.reorder(selected, selected.saturating_sub(1)) {
                         self.selected = selected.saturating_sub(1);
                     }
                     true
@@ -2031,7 +2052,7 @@ impl Widget for QueueList {
                     true
                 }
                 "Enter" => {
-                    start_play(&self.model, self.selected_index(), &self.runtime);
+                    self.activate(self.selected_index());
                     true
                 }
                 _ => false,
@@ -2053,14 +2074,40 @@ impl Widget for QueueList {
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
-        let model = self.model.borrow();
-        let mut node = SemanticNode::new("queue-list", SemanticRole::Container, bounds);
-        node.label = Some("Queue".to_string());
-        node.value = Some(format!("{} tracks", model.queue.len()));
+        let rows = self.rows().len();
+        let mut node = SemanticNode::new("track-list", SemanticRole::Container, bounds);
+        node.label = Some(match self.source {
+            TrackSource::Queue => "Queue".to_string(),
+            TrackSource::Playlist(_) => "Playlist tracks".to_string(),
+        });
+        node.value = Some(format!("{rows} tracks"));
         node
     }
 }
 
+fn queue_screen(model: Shared, runtime: Option<Runtime>) -> Container {
+    let tokens = Tokens::dark();
+    screen_column("queue")
+        .with_child(
+            Text::new("queue-title", "Queue")
+                .with_size(tokens.text_title)
+                .with_tokens(tokens),
+        )
+        .with_child(
+            Text::new(
+                "queue-hint",
+                "Click to play Â· drag to reorder Â· Ctrl+arrow from the keyboard",
+            )
+            .with_color(tokens.text_muted)
+            .with_size(tokens.text_caption),
+        )
+        .with_child(
+            Scrollable::new("queue-scroll")
+                .with_scrollbar_width(6.0)
+                .with_accessible_label("Queue")
+                .with_child(TrackList::queue(model, runtime)),
+        )
+}
 /// Groups tracks by artist (unknown ones under "Unknown artist"), sorted by name.
 fn grouped_by_artist(rows: &[Row]) -> Vec<(String, Vec<Row>)> {
     let mut groups: Vec<(String, Vec<Row>)> = Vec::new();
@@ -2133,29 +2180,6 @@ fn artists_screen(model: Shared, runtime: Option<Runtime>) -> Container {
         )
 }
 
-fn queue_screen(model: Shared, runtime: Option<Runtime>) -> Container {
-    let tokens = Tokens::dark();
-    screen_column("queue")
-        .with_child(
-            Text::new("queue-title", "Queue")
-                .with_size(tokens.text_title)
-                .with_tokens(tokens),
-        )
-        .with_child(
-            Text::new(
-                "queue-hint",
-                "Click to play · drag to reorder · Ctrl+arrow from the keyboard",
-            )
-            .with_color(tokens.text_muted)
-            .with_size(tokens.text_caption),
-        )
-        .with_child(
-            Scrollable::new("queue-scroll")
-                .with_scrollbar_width(6.0)
-                .with_accessible_label("Queue")
-                .with_child(QueueList::new(model, runtime)),
-        )
-}
 fn step_button(id: String, label: &str, tokens: Tokens) -> Button {
     let mut button = Button::new(id, label).with_tokens(tokens);
     button.style.width = Some(28.0);
@@ -4374,7 +4398,7 @@ mod queue_tests {
     #[test]
     fn dragging_a_queue_row_reorders_it_and_keeps_the_current_track() {
         let model = demo_model();
-        let mut list = QueueList::new(Rc::clone(&model), None);
+        let mut list = TrackList::queue(Rc::clone(&model), None);
 
         // Grab row 1 and drag it two rows down.
         assert!(list.on_event(
@@ -4382,13 +4406,13 @@ mod queue_tests {
             BOUNDS
         ));
         assert!(list.on_event(
-            &Event::PointerMove(pointer(20.0, 60.0 + QUEUE_ROW * 2.0, None)),
+            &Event::PointerMove(pointer(20.0, 60.0 + TRACK_ROW * 2.0, None)),
             BOUNDS
         ));
         assert!(list.on_event(
             &Event::PointerUp(pointer(
                 20.0,
-                60.0 + QUEUE_ROW * 2.0,
+                60.0 + TRACK_ROW * 2.0,
                 Some(PointerButton::Primary)
             )),
             BOUNDS
@@ -4409,7 +4433,7 @@ mod queue_tests {
     #[test]
     fn a_click_without_movement_does_not_reorder() {
         let model = demo_model();
-        let mut list = QueueList::new(Rc::clone(&model), None);
+        let mut list = TrackList::queue(Rc::clone(&model), None);
         let order: Vec<String> = model
             .borrow()
             .queue
@@ -4436,9 +4460,58 @@ mod queue_tests {
     }
 
     #[test]
+    fn dragging_a_playlist_track_reorders_it() {
+        let model = demo_model();
+        let mut list = TrackList::playlist(Rc::clone(&model), None, 0);
+        let bounds = Rect::new(0.0, 0.0, 400.0, 104.0);
+        let first = model.borrow().playlists[0].rows[0].title.clone();
+        let second = model.borrow().playlists[0].rows[1].title.clone();
+
+        assert!(list.on_event(
+            &Event::PointerDown(pointer(20.0, 10.0, Some(PointerButton::Primary))),
+            bounds
+        ));
+        assert!(list.on_event(
+            &Event::PointerMove(pointer(20.0, 10.0 + TRACK_ROW, None)),
+            bounds
+        ));
+        assert!(list.on_event(
+            &Event::PointerUp(pointer(
+                20.0,
+                10.0 + TRACK_ROW,
+                Some(PointerButton::Primary)
+            )),
+            bounds
+        ));
+
+        let model_ref = model.borrow();
+        assert_eq!(model_ref.playlists[0].rows[0].title, second);
+        assert_eq!(model_ref.playlists[0].rows[1].title, first);
+    }
+
+    #[test]
+    fn clicking_the_remove_zone_drops_a_playlist_track() {
+        let model = demo_model();
+        let mut list = TrackList::playlist(Rc::clone(&model), None, 0);
+        let bounds = Rect::new(0.0, 0.0, 400.0, 104.0);
+        assert_eq!(model.borrow().playlists[0].rows.len(), 2);
+
+        // A click without movement in the rightmost strip removes the track.
+        assert!(list.on_event(
+            &Event::PointerDown(pointer(390.0, 10.0, Some(PointerButton::Primary))),
+            bounds
+        ));
+        assert!(list.on_event(
+            &Event::PointerUp(pointer(390.0, 10.0, Some(PointerButton::Primary))),
+            bounds
+        ));
+        assert_eq!(model.borrow().playlists[0].rows.len(), 1);
+    }
+
+    #[test]
     fn pointer_outside_the_list_starts_no_drag() {
         let model = demo_model();
-        let mut list = QueueList::new(Rc::clone(&model), None);
+        let mut list = TrackList::queue(Rc::clone(&model), None);
         assert!(!list.on_event(
             &Event::PointerDown(pointer(20.0, 500.0, Some(PointerButton::Primary))),
             BOUNDS
