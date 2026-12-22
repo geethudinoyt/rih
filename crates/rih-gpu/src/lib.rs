@@ -27,6 +27,8 @@ struct Quad {
     rect: Rect,
     radii: [f32; 4],
     brush: QuadBrush,
+    /// Stroke drawn inward from the edge, as (width, color).
+    border: Option<(f32, Color)>,
     /// Current clip rectangle, applied as a scissor.
     scissor: Option<Rect>,
 }
@@ -45,19 +47,37 @@ enum QuadBrush {
         /// Linear: start/end points in rect-normalized space. Radial: center + radius.
         geometry: [f32; 4],
     },
+    /// Soft shadow: the quad is the paint bounds; `shape` is the shadow rectangle
+    /// the SDF is evaluated against, and `sigma` sets the falloff.
+    Shadow {
+        color: Color,
+        shape: Rect,
+        sigma: f32,
+    },
 }
 
-/// Flattened drawing plan: quads, text and translucent layer groups in paint order.
+/// Flattened drawing plan: quads, text, images and translucent layer groups in paint order.
 #[derive(Debug, Clone, PartialEq)]
 enum Plan {
     Quad(Quad),
     Text(Vec<GlyphQuad>),
+    Image(ImageQuad),
     Layer {
         opacity: f32,
         /// Conservative device-space bounds; `None` when the layer painted nothing.
         bounds: Option<Rect>,
         children: Vec<Plan>,
     },
+}
+
+/// One drawn image, stretched into its rectangle.
+#[derive(Debug, Clone, PartialEq)]
+struct ImageQuad {
+    rect: Rect,
+    radii: [f32; 4],
+    opacity: f32,
+    image: std::sync::Arc<rih_render::Image>,
+    scissor: Option<Rect>,
 }
 
 /// One positioned glyph coverage mask, ready for the atlas.
@@ -108,7 +128,9 @@ impl GpuContext {
         collect_quads(&plan, &mut quads);
         let mut glyphs = Vec::new();
         collect_glyphs(&plan, &mut glyphs);
-        if quads.is_empty() && glyphs.is_empty() {
+        let mut images = Vec::new();
+        collect_images(&plan, &mut images);
+        if quads.is_empty() && glyphs.is_empty() && images.is_empty() {
             return Some(
                 background
                     .to_rgba8()
@@ -119,7 +141,7 @@ impl GpuContext {
                     .collect(),
             );
         }
-        self.render_plan(&plan, &quads, &glyphs, width, height, background)
+        self.render_plan(&plan, &quads, &glyphs, &images, width, height, background)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -128,6 +150,7 @@ impl GpuContext {
         plan: &[Plan],
         quads: &[&Quad],
         glyphs: &[&GlyphQuad],
+        images: &[&ImageQuad],
         width: u32,
         height: u32,
         background: Color,
@@ -152,12 +175,16 @@ impl GpuContext {
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let resources = self.create_resources(quads, glyphs);
+        let resources = self.create_resources(quads, glyphs, images);
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("rih-gpu encoder"),
         });
-        let mut cursors = Cursors { quad: 0, text: 0 };
+        let mut cursors = Cursors {
+            quad: 0,
+            text: 0,
+            image: 0,
+        };
         let clear = background.to_rgba8();
         self.render_plans(
             &mut encoder,
@@ -288,6 +315,36 @@ impl GpuContext {
                     pass.draw(0..6, cursors.text..cursors.text + group.len() as u32);
                     cursors.text += group.len() as u32;
                 }
+                Plan::Image(image) => {
+                    index += 1;
+                    let Some(view) = resources.image_views.get(cursors.image as usize) else {
+                        cursors.image += 1;
+                        continue;
+                    };
+                    let screen = self.screen_buffer(target_size, origin);
+                    let bind = composite_bind_group(
+                        &self.device,
+                        &resources.composite_bind_layout,
+                        &screen,
+                        view,
+                        &resources.sampler,
+                    );
+                    let mut pass = begin_pass(encoder, target, clear.take());
+                    if let Some(clip) = image.scissor {
+                        match scissor_pixels(clip, origin, target_size) {
+                            Some((x, y, w, h)) => pass.set_scissor_rect(x, y, w, h),
+                            None => {
+                                cursors.image += 1;
+                                continue;
+                            }
+                        }
+                    }
+                    pass.set_pipeline(&resources.image_pipeline);
+                    pass.set_bind_group(0, &bind, &[]);
+                    pass.set_vertex_buffer(0, resources.image_instances.slice(..));
+                    pass.draw(0..6, cursors.image..cursors.image + 1);
+                    cursors.image += 1;
+                }
                 Plan::Layer {
                     opacity,
                     bounds,
@@ -375,7 +432,12 @@ impl GpuContext {
     }
 
     /// Builds the pipelines, layouts, glyph atlas and instance buffers for one frame.
-    fn create_resources(&self, quads: &[&Quad], glyphs: &[&GlyphQuad]) -> FrameResources {
+    fn create_resources(
+        &self,
+        quads: &[&Quad],
+        glyphs: &[&GlyphQuad],
+        images: &[&ImageQuad],
+    ) -> FrameResources {
         let device = &self.device;
 
         let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -452,11 +514,12 @@ impl GpuContext {
                 entry_point: Some("vs_quad"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: (24 * 4) as wgpu::BufferAddress,
+                    array_stride: (28 * 4) as wgpu::BufferAddress,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![
                         0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
-                        3 => Float32x4, 4 => Float32x4, 5 => Float32x4
+                        3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
+                        6 => Float32x4
                     ],
                 })],
             },
@@ -532,7 +595,18 @@ impl GpuContext {
                         kind,
                         geometry,
                     } => (color_a, color_b, geometry, [kind, offset_a, offset_b, 0.0]),
+                    QuadBrush::Shadow {
+                        color,
+                        shape,
+                        sigma,
+                    } => (
+                        color,
+                        color,
+                        [shape.min_x(), shape.min_y(), shape.max_x(), shape.max_y()],
+                        [3.0, sigma, 0.0, 0.0],
+                    ),
                 };
+                let (border_width, border_color) = quad.border.unwrap_or((0.0, Color::TRANSPARENT));
                 [
                     quad.rect.min_x(),
                     quad.rect.min_y(),
@@ -557,7 +631,11 @@ impl GpuContext {
                     params[0],
                     params[1],
                     params[2],
-                    params[3],
+                    border_width,
+                    border_color.r,
+                    border_color.g,
+                    border_color.b,
+                    border_color.a,
                 ]
             })
             .collect::<Vec<f32>>();
@@ -715,14 +793,121 @@ impl GpuContext {
             cache: None,
         });
 
+        // Images: one texture per drawn image (deduplication is future work).
+        let image_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rih-gpu image shader"),
+            source: wgpu::ShaderSource::Wgsl(IMAGE_SHADER.into()),
+        });
+        let image_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rih-gpu image pipeline"),
+            layout: Some(&composite_layout),
+            vertex: wgpu::VertexState {
+                module: &image_shader,
+                entry_point: Some("vs_image"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: (12 * 4) as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x4, 1 => Float32x4, 2 => Float32x4
+                    ],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &image_shader,
+                entry_point: Some("fs_image"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let mut image_views = Vec::with_capacity(images.len());
+        let mut image_data: Vec<f32> = Vec::with_capacity(images.len() * 12);
+        for image in images {
+            let width = image.image.width();
+            let height = image.image.height();
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("rih-gpu image"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                image.image.pixels(),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            image_views.push(texture.create_view(&wgpu::TextureViewDescriptor::default()));
+            image_data.extend_from_slice(&[
+                image.rect.min_x(),
+                image.rect.min_y(),
+                image.rect.max_x(),
+                image.rect.max_y(),
+                image.radii[0],
+                image.radii[1],
+                image.radii[2],
+                image.radii[3],
+                image.opacity,
+                0.0,
+                0.0,
+                0.0,
+            ]);
+        }
+        let image_instances = wgpu::util::DeviceExt::create_buffer_init(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("rih-gpu image instances"),
+                contents: if image_data.is_empty() {
+                    &[0_u8; 4]
+                } else {
+                    cast_f32_slice(&image_data)
+                },
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        );
+
         FrameResources {
             quad_pipeline,
             composite_pipeline,
             text_pipeline,
+            image_pipeline,
             quad_bind_layout,
             composite_bind_layout,
             quad_instances,
             text_instances,
+            image_instances,
+            image_views,
             atlas_view,
             sampler,
         }
@@ -745,6 +930,7 @@ impl GpuContext {
 struct Cursors {
     quad: u32,
     text: u32,
+    image: u32,
 }
 
 /// Per-frame GPU resources shared by every pass.
@@ -752,10 +938,13 @@ struct FrameResources {
     quad_pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
     text_pipeline: wgpu::RenderPipeline,
+    image_pipeline: wgpu::RenderPipeline,
     quad_bind_layout: wgpu::BindGroupLayout,
     composite_bind_layout: wgpu::BindGroupLayout,
     quad_instances: wgpu::Buffer,
     text_instances: wgpu::Buffer,
+    image_instances: wgpu::Buffer,
+    image_views: Vec<wgpu::TextureView>,
     atlas_view: wgpu::TextureView,
     sampler: wgpu::Sampler,
 }
@@ -888,20 +1077,67 @@ fn flatten(list: &DisplayList) -> Vec<Plan> {
                 rect,
                 brush,
                 radius,
-                border: None,
+                border,
                 shadows,
                 backdrop: None,
-            } if shadows.is_empty() => {
+            } => {
+                let scissor = current_clip(&clips);
+                let Some(device_rect) = transform_rect(*rect, transform) else {
+                    continue;
+                };
+                let scale = transform.m[0].min(transform.m[3]);
+                // Shadows paint behind the fill, like the software rasterizer.
+                for shadow in shadows {
+                    let local = Rect::new(
+                        rect.origin.x + shadow.offset_x - shadow.spread,
+                        rect.origin.y + shadow.offset_y - shadow.spread,
+                        rect.size.width + shadow.spread * 2.0,
+                        rect.size.height + shadow.spread * 2.0,
+                    );
+                    let Some(shape) = transform_rect(local, transform) else {
+                        continue;
+                    };
+                    let sigma = (shadow.blur_radius * 0.5 * scale).max(0.0);
+                    let outset = sigma * 3.0 + 0.5;
+                    let paint = Rect::new(
+                        shape.origin.x - outset,
+                        shape.origin.y - outset,
+                        shape.size.width + outset * 2.0,
+                        shape.size.height + outset * 2.0,
+                    );
+                    if let Some(clip) = scissor {
+                        if paint.intersect(&clip).is_none() {
+                            continue;
+                        }
+                    }
+                    frames
+                        .last_mut()
+                        .expect("root frame is always present")
+                        .plans
+                        .push(Plan::Quad(Quad {
+                            rect: paint,
+                            radii: [
+                                (radius.top_left + shadow.spread).max(0.0),
+                                (radius.top_right + shadow.spread).max(0.0),
+                                (radius.bottom_right + shadow.spread).max(0.0),
+                                (radius.bottom_left + shadow.spread).max(0.0),
+                            ],
+                            brush: QuadBrush::Shadow {
+                                color: shadow.color,
+                                shape,
+                                sigma,
+                            },
+                            border: None,
+                            scissor,
+                        }));
+                }
+
                 let Some(brush) = quad_brush(brush) else {
                     continue;
                 };
-                let Some(rect) = transform_rect(*rect, transform) else {
-                    continue;
-                };
-                let scissor = current_clip(&clips);
                 let visible = match scissor {
-                    Some(clip) => rect.intersect(&clip),
-                    None => Some(rect),
+                    Some(clip) => device_rect.intersect(&clip),
+                    None => Some(device_rect),
                 };
                 if visible.is_none() {
                     continue;
@@ -911,9 +1147,10 @@ fn flatten(list: &DisplayList) -> Vec<Plan> {
                     .expect("root frame is always present")
                     .plans
                     .push(Plan::Quad(Quad {
-                        rect,
+                        rect: device_rect,
                         radii: radii(*radius),
                         brush,
+                        border: border.map(|border| (border.width, border.color)),
                         scissor,
                     }));
             }
@@ -966,6 +1203,38 @@ fn flatten(list: &DisplayList) -> Vec<Plan> {
                     Some(clip) => clip.intersect(&rect).unwrap_or(Rect::ZERO),
                     None => rect,
                 });
+            }
+            DrawCommand::DrawImage {
+                rect,
+                image,
+                radius,
+                opacity,
+            } => {
+                let Some(rect) = transform_rect(*rect, transform) else {
+                    continue;
+                };
+                if !opacity.is_finite() || *opacity <= 0.0 {
+                    continue;
+                }
+                let scissor = current_clip(&clips);
+                let visible = match scissor {
+                    Some(clip) => rect.intersect(&clip),
+                    None => Some(rect),
+                };
+                if visible.is_none() {
+                    continue;
+                }
+                frames
+                    .last_mut()
+                    .expect("root frame is always present")
+                    .plans
+                    .push(Plan::Image(ImageQuad {
+                        rect,
+                        radii: radii(*radius),
+                        opacity: opacity.clamp(0.0, 1.0),
+                        image: std::sync::Arc::clone(image),
+                        scissor,
+                    }));
             }
             DrawCommand::PopClip => {
                 clips.pop();
@@ -1028,6 +1297,7 @@ fn plan_bounds(plans: &[Plan]) -> Option<Rect> {
                     include(glyph.rect);
                 }
             }
+            Plan::Image(image) => include(image.rect),
             Plan::Layer { bounds, .. } => {
                 if let Some(rect) = bounds {
                     include(*rect);
@@ -1042,7 +1312,7 @@ fn collect_quads<'a>(plans: &'a [Plan], quads: &mut Vec<&'a Quad>) {
     for plan in plans {
         match plan {
             Plan::Quad(quad) => quads.push(quad),
-            Plan::Text(_) => {}
+            Plan::Text(_) | Plan::Image(_) => {}
             Plan::Layer { children, .. } => collect_quads(children, quads),
         }
     }
@@ -1051,9 +1321,19 @@ fn collect_quads<'a>(plans: &'a [Plan], quads: &mut Vec<&'a Quad>) {
 fn collect_glyphs<'a>(plans: &'a [Plan], glyphs: &mut Vec<&'a GlyphQuad>) {
     for plan in plans {
         match plan {
-            Plan::Quad(_) => {}
+            Plan::Quad(_) | Plan::Image(_) => {}
             Plan::Text(group) => glyphs.extend(group.iter()),
             Plan::Layer { children, .. } => collect_glyphs(children, glyphs),
+        }
+    }
+}
+
+fn collect_images<'a>(plans: &'a [Plan], images: &mut Vec<&'a ImageQuad>) {
+    for plan in plans {
+        match plan {
+            Plan::Quad(_) | Plan::Text(_) => {}
+            Plan::Image(image) => images.push(image),
+            Plan::Layer { children, .. } => collect_images(children, images),
         }
     }
 }
@@ -1203,6 +1483,7 @@ struct QuadInstance {
     @location(3) color_b: vec4<f32>,
     @location(4) geometry: vec4<f32>,
     @location(5) params: vec4<f32>,
+    @location(6) border_color: vec4<f32>,
 };
 
 struct QuadOut {
@@ -1215,6 +1496,7 @@ struct QuadOut {
     @location(5) color_b: vec4<f32>,
     @location(6) geometry: vec4<f32>,
     @location(7) params: vec4<f32>,
+    @location(8) border_color: vec4<f32>,
 };
 
 @vertex
@@ -1232,12 +1514,23 @@ fn vs_quad(@builtin(vertex_index) vertex_index: u32, instance: QuadInstance) -> 
     out.color_b = instance.color_b;
     out.geometry = instance.geometry;
     out.params = instance.params;
+    out.border_color = instance.border_color;
     return out;
 }
 
 @fragment
 fn fs_quad(in: QuadOut) -> @location(0) vec4<f32> {
-    let p = in.local - in.half_size;
+    let kind = in.params.x;
+    // Shadows evaluate the SDF against their own shape rect, not the paint bounds.
+    var p = in.local - in.half_size;
+    var half_size = in.half_size;
+    if (kind > 2.5) {
+        let shape_min = in.geometry.xy;
+        let shape_max = in.geometry.zw;
+        p = in.local - (shape_min + shape_max) * 0.5;
+        half_size = (shape_max - shape_min) * 0.5;
+    }
+
     var radius = in.radii.x;
     if (p.x > 0.0 && p.y > 0.0) {
         radius = in.radii.z;
@@ -1246,12 +1539,26 @@ fn fs_quad(in: QuadOut) -> @location(0) vec4<f32> {
     } else if (p.x > 0.0 && p.y < 0.0) {
         radius = in.radii.y;
     }
-    let d = abs(p) - in.half_size + vec2<f32>(radius);
+    let d = abs(p) - half_size + vec2<f32>(radius);
     let distance = min(max(d.x, d.y), 0.0) + length(max(d, vec2<f32>(0.0))) - radius;
-    let coverage = clamp(0.5 - distance, 0.0, 1.0);
 
+    if (kind > 2.5) {
+        // Exponential falloff outside the shadow shape, matching the software SDF.
+        let sigma = in.params.y;
+        var falloff = 1.0;
+        if (distance > 0.0 && sigma > 0.0) {
+            falloff = exp(-0.5 * (distance / sigma) * (distance / sigma));
+        }
+        let shadow = in.color_a;
+        let alpha = shadow.a * falloff;
+        if (alpha <= 0.0) {
+            discard;
+        }
+        return vec4<f32>(shadow.rgb, alpha);
+    }
+
+    let coverage = clamp(0.5 - distance, 0.0, 1.0);
     var color = in.color_a;
-    let kind = in.params.x;
     if (kind > 0.5) {
         var t = 0.0;
         if (kind < 1.5) {
@@ -1278,6 +1585,32 @@ fn fs_quad(in: QuadOut) -> @location(0) vec4<f32> {
             let span = max(offset_b - offset_a, 1e-6);
             color = mix(in.color_a, in.color_b, (t - offset_a) / span);
         }
+    }
+
+    // Border: an inward stroke of `width`, composited over the fill exactly like
+    // the software rasterizer (inner shape inset by the width, its own AA).
+    let border_width = in.params.w;
+    if (border_width > 0.0) {
+        let inner_half = half_size - vec2<f32>(border_width);
+        var border_coverage = coverage;
+        if (inner_half.x > 0.0 && inner_half.y > 0.0) {
+            let inner_radius = max(radius - border_width, 0.0);
+            let inner_d = abs(p) - inner_half + vec2<f32>(inner_radius);
+            let inner_distance = min(max(inner_d.x, inner_d.y), 0.0)
+                + length(max(inner_d, vec2<f32>(0.0)))
+                - inner_radius;
+            border_coverage = coverage * clamp(inner_distance + 0.5, 0.0, 1.0);
+        }
+        let stroke = in.border_color;
+        let stroke_alpha = stroke.a * border_coverage;
+        let fill_alpha = color.a * coverage;
+        let out_alpha = stroke_alpha + fill_alpha * (1.0 - stroke_alpha);
+        if (out_alpha <= 0.0) {
+            discard;
+        }
+        let out_rgb = (stroke.rgb * stroke_alpha
+            + color.rgb * fill_alpha * (1.0 - stroke_alpha)) / out_alpha;
+        return vec4<f32>(out_rgb, out_alpha);
     }
 
     color.a = color.a * coverage;
@@ -1343,6 +1676,86 @@ fn fs_text(in: TextOut) -> @location(0) vec4<f32> {
     let coverage = textureSample(text_atlas, text_sampler, in.uv).r;
     var color = in.color;
     color.a = color.a * coverage;
+    if (color.a <= 0.0) {
+        discard;
+    }
+    return color;
+}
+"#;
+
+const IMAGE_SHADER: &str = r#"
+struct Screen {
+    size: vec2<f32>,
+    origin: vec2<f32>,
+};
+@group(0) @binding(0) var<uniform> screen: Screen;
+@group(0) @binding(1) var image_sampler: sampler;
+@group(0) @binding(2) var image_texture: texture_2d<f32>;
+
+fn corner(index: u32) -> vec2<f32> {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(1.0, 1.0),
+    );
+    return corners[index];
+}
+
+struct ImageInstance {
+    @location(0) rect: vec4<f32>,
+    @location(1) radii: vec4<f32>,
+    @location(2) opacity: vec4<f32>,
+};
+
+struct ImageOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) local: vec2<f32>,
+    @location(1) half_size: vec2<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) radii: vec4<f32>,
+    @location(4) opacity: f32,
+};
+
+@vertex
+fn vs_image(@builtin(vertex_index) vertex_index: u32, instance: ImageInstance) -> ImageOut {
+    let c = corner(vertex_index);
+    let size = instance.rect.zw - instance.rect.xy;
+    let position = instance.rect.xy + c * size;
+    let local_position = position - screen.origin;
+    var out: ImageOut;
+    out.position = vec4<f32>(
+        local_position.x / screen.size.x * 2.0 - 1.0,
+        1.0 - local_position.y / screen.size.y * 2.0,
+        0.0,
+        1.0,
+    );
+    out.local = c * size;
+    out.half_size = size * 0.5;
+    out.uv = c;
+    out.radii = instance.radii;
+    out.opacity = instance.opacity.x;
+    return out;
+}
+
+@fragment
+fn fs_image(in: ImageOut) -> @location(0) vec4<f32> {
+    let p = in.local - in.half_size;
+    var radius = in.radii.x;
+    if (p.x > 0.0 && p.y > 0.0) {
+        radius = in.radii.z;
+    } else if (p.x < 0.0 && p.y > 0.0) {
+        radius = in.radii.w;
+    } else if (p.x > 0.0 && p.y < 0.0) {
+        radius = in.radii.y;
+    }
+    let d = abs(p) - in.half_size + vec2<f32>(radius);
+    let distance = min(max(d.x, d.y), 0.0) + length(max(d, vec2<f32>(0.0))) - radius;
+    let coverage = clamp(0.5 - distance, 0.0, 1.0);
+    var color = textureSample(image_texture, image_sampler, in.uv);
+    color.a = color.a * coverage * in.opacity;
     if (color.a <= 0.0) {
         discard;
     }
@@ -1625,6 +2038,65 @@ mod tests {
             .0
             .iter()
             .all(|pixel| *pixel == [0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn borders_match_the_software_rasterizer() {
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(8.0, 8.0, 40.0, 30.0),
+            brush: Brush::Solid(Color::from_hex(0x2244AA)),
+            radius: BorderRadius::all(8.0),
+            border: Some(rih_render::Border {
+                width: 4.0,
+                color: Color::from_hex(0xFFCC00),
+            }),
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        compare_with_tolerance(&list, 64, 48, 4);
+    }
+
+    #[test]
+    fn box_shadows_match_the_software_rasterizer() {
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::FillRect {
+            rect: Rect::new(12.0, 10.0, 24.0, 18.0),
+            brush: Brush::Solid(Color::from_hex(0x66DD88)),
+            radius: BorderRadius::all(5.0),
+            border: None,
+            shadows: vec![rih_render::BoxShadow {
+                offset_x: 2.0,
+                offset_y: 4.0,
+                blur_radius: 8.0,
+                spread: 0.0,
+                color: Color::rgba(0.0, 0.0, 0.0, 0.6),
+            }],
+            backdrop: None,
+        });
+        compare_with_tolerance(&list, 64, 48, 6);
+    }
+
+    #[test]
+    fn images_match_the_software_rasterizer() {
+        let checker = {
+            let mut pixels = Vec::new();
+            for y in 0..8 {
+                for x in 0..8 {
+                    let value = if (x / 2 + y / 2) % 2 == 0 { 255 } else { 40 };
+                    pixels.extend_from_slice(&[value, 100, 255 - value, 255]);
+                }
+            }
+            rih_render::Image::from_rgba(8, 8, pixels).unwrap()
+        };
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::DrawImage {
+            rect: Rect::new(6.0, 5.0, 32.0, 24.0),
+            image: std::sync::Arc::new(checker),
+            radius: BorderRadius::all(6.0),
+            opacity: 1.0,
+        });
+        compare_with_tolerance(&list, 64, 48, 3);
     }
 
     #[test]
