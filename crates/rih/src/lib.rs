@@ -31,8 +31,9 @@ pub mod prelude {
     #[cfg(feature = "cosmic-text")]
     pub use rih_text::{CosmicTextShaper, GlyphCacheStats};
     pub use rih_widgets::{
-        Avatar, Badge, Button, Checkbox, Container, CustomCanvas, Divider, FrameOutput, ImageView,
-        ProgressBar, Scrollable, Slider, Spinner, Switch, Text, TextField, Tokens, UiApp, Widget,
+        Avatar, Badge, Button, Card, Checkbox, Chip, Container, CustomCanvas, Divider, FrameOutput,
+        ImageView, Link, ListItem, ProgressBar, Scrollable, Slider, Spinner, Switch, Tabs, Text,
+        TextField, Tokens, UiApp, Widget,
     };
 }
 
