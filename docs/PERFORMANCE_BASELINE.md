@@ -67,16 +67,20 @@ requires the wgpu fast path for exactly this, and it is not built yet. The
 
 ## The real mixed dashboard at 1080p on the GPU (2026-12-23)
 
-- **GPU: 7.69 ms/frame - inside the 12 ms budget** after caching pipelines,
-  shader modules and bind-group layouts in the `GpuContext` (they were rebuilt
-  every frame). Before caching it measured 17.93 ms.
+- **GPU: about 8.3 ms/frame (repeated runs: 8.08-8.53 ms) - inside the 12 ms budget**
+  after caching pipelines, shader modules and bind-group layouts in the
+  `GpuContext` (they were rebuilt every frame). Before caching it measured 17.93 ms.
+  An earlier single run reported 7.69 ms; the repeated figure above supersedes it.
+- Draw-call batching by shared scissor was implemented and measured: it changed
+  nothing (8.1-8.5 ms both ways), so it was reverted. The frame is fill-bound on
+  the GPU, not draw-call-bound.
 - The same scene through the software rasterizer is 141.6 ms.
 - **Command:** `cargo test -p rih-gpu mixed_dashboard_1080p_gpu_frame_time --release -- --ignored --nocapture`
 - The scene is shared (`rih_render::benchmark::mixed_dashboard_scaled`), so
   the bench and this probe measure the very same display list.
 - The GPU number is a **lower bound** for this scene: its bitmap `DrawText`
   commands are skipped by the GPU backend.
-- Attribution after caching: one tiny rect on the same surface costs 1.39 ms
+- Attribution after caching: one tiny rect on the same surface costs 1.4-1.8 ms
   (setup floor); shadows add ~1.2 ms; translucent layer targets add ~3 ms.
 - Measured on this laptop (RTX 4060, i9-13980HX); the floor-device budget in
   `TARGETS.md` is not proven by it.
