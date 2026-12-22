@@ -91,7 +91,7 @@ impl Widget for ProgressBar {
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
-        let mut node = SemanticNode::new(&self.id, SemanticRole::Container, bounds);
+        let mut node = SemanticNode::new(&self.id, SemanticRole::ProgressBar, bounds);
         node.value = Some(format!("{:.0}%", self.clamped() * 100.0));
         node
     }
@@ -125,6 +125,7 @@ mod tests {
     #[test]
     fn semantics_report_the_percentage() {
         let node = ProgressBar::new("progress", 0.42).semantic(Rect::ZERO, Vec::new());
+        assert_eq!(node.role, SemanticRole::ProgressBar);
         assert_eq!(node.value.as_deref(), Some("42%"));
     }
 }

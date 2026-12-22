@@ -56,6 +56,17 @@ pub fn map_tree(root: &SemanticNode, window_title: &str) -> MappedTree {
         if let Some(value) = &semantic.value {
             node.set_value(value.clone());
         }
+        if semantic.role == SemanticRole::ProgressBar {
+            if let Some(percent) = semantic
+                .value
+                .as_deref()
+                .and_then(|value| value.trim_end_matches('%').trim().parse::<f64>().ok())
+            {
+                node.set_numeric_value(percent);
+                node.set_min_numeric_value(0.0);
+                node.set_max_numeric_value(100.0);
+            }
+        }
         node.set_bounds(AccessRect::from_origin_size(
             accesskit::Point::new(
                 f64::from(semantic.bounds.origin.x),
@@ -110,6 +121,7 @@ fn map_role(role: SemanticRole) -> Role {
         SemanticRole::Switch => Role::Switch,
         SemanticRole::Slider => Role::Slider,
         SemanticRole::Link => Role::Link,
+        SemanticRole::ProgressBar => Role::ProgressIndicator,
     }
 }
 
@@ -203,6 +215,26 @@ mod tests {
         assert_eq!(field.role(), Role::TextInput);
         assert_eq!(field.value(), Some("lofi"));
         assert!(field.supports_action(Action::SetValue));
+    }
+
+    #[test]
+    fn progress_bars_expose_a_numeric_value() {
+        let mut progress = SemanticNode::new("progress", SemanticRole::ProgressBar, Rect::ZERO);
+        progress.value = Some("42%".to_string());
+        let mut root = SemanticNode::new("root", SemanticRole::Container, Rect::ZERO);
+        root.children.push(progress);
+
+        let mapped = map_tree(&root, "RIH");
+        let node = mapped
+            .update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == node_id("progress"))
+            .map(|(_, node)| node)
+            .expect("progress node is present");
+        assert_eq!(node.role(), Role::ProgressIndicator);
+        assert_eq!(node.numeric_value(), Some(42.0));
+        assert_eq!(node.max_numeric_value(), Some(100.0));
     }
 
     #[test]

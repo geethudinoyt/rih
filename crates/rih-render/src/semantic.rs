@@ -19,6 +19,7 @@ pub enum SemanticRole {
     Switch,
     Slider,
     Link,
+    ProgressBar,
 }
 
 /// Action an AI agent or assistive technology can invoke on a node.
