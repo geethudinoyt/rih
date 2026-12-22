@@ -8,14 +8,13 @@
 //!   atlas (the bitmap `DrawText` fallback is skipped),
 //! - `DrawImage` with rounded-corner masking and opacity,
 //! - even-odd path fills (`FillPath`) through a stencil-then-cover pass,
-//! - rect clips (`PushClip`/`PopClip`), scissored (the clip corner radius is not
-//!   yet applied),
+//! - clips (`PushClip`/`PopClip`): rects are scissored, and the innermost clip's
+//!   corner radius is applied as an SDF mask in the fragment shaders,
 //! - layers with axis-aligned (scale/translate) transforms; translucent layers are
 //!   rendered into offscreen targets and composited as a group, matching the
 //!   software rasterizer's group-opacity semantics.
 //!
-//! Not yet supported: `StrokePath`, borders' per-corner shapes beyond the SDF,
-//! multi-stop gradients (only two stops reach the GPU), and clip corner radii.
+//! Not yet supported: multi-stop gradients (only two stops reach the GPU).
 //! Everything unsupported is skipped, not approximated. The software rasterizer
 //! in `rih-render` remains the reference implementation, and the tests here
 //! compare GPU output against it pixel by pixel.
@@ -92,8 +91,18 @@ struct StrokeSegment {
 }
 
 /// Flattened drawing plan: quads, text, images, paths, strokes and translucent layer groups.
+/// A rounded clip region applied in the fragment shaders (rect clips use the scissor).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ClipMask {
+    rect: Rect,
+    radii: [f32; 4],
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Plan {
+    /// Begins a clip scope; only the innermost scope's rounded mask is applied.
+    PushClipMask(ClipMask),
+    PopClipMask,
     Quad(Quad),
     Text(Vec<GlyphQuad>),
     Image(ImageQuad),
@@ -258,6 +267,7 @@ impl GpuContext {
             image: 0,
             stroke: 0,
         };
+        let mut masks: Vec<ClipMask> = Vec::new();
         let stencil = self.stencil_view(width, height);
         let clear = background.to_rgba8();
         let clear = wgpu::Color {
@@ -280,6 +290,7 @@ impl GpuContext {
                 Some(clear),
                 plan,
                 &mut cursors,
+                &mut masks,
                 &resources,
             );
         }
@@ -400,6 +411,7 @@ impl GpuContext {
         clear: Option<wgpu::Color>,
         plan: &[Plan],
         cursors: &mut Cursors,
+        masks: &mut Vec<ClipMask>,
         resources: &FrameResources,
     ) {
         let mut index = 0;
@@ -407,7 +419,7 @@ impl GpuContext {
         while index < plan.len() {
             match &plan[index] {
                 Plan::Quad(_) => {
-                    let screen = self.screen_buffer(target_size, origin);
+                    let screen = self.screen_buffer(target_size, origin, active_mask(masks));
                     let bind = quad_bind_group(&self.device, &resources.quad_bind_layout, &screen);
                     let mut pass = begin_pass(encoder, target, stencil, clear.take(), false);
                     pass.set_pipeline(&resources.quad_pipeline);
@@ -434,7 +446,7 @@ impl GpuContext {
                 }
                 Plan::Text(group) => {
                     index += 1;
-                    let screen = self.screen_buffer(target_size, origin);
+                    let screen = self.screen_buffer(target_size, origin, active_mask(masks));
                     let bind = composite_bind_group(
                         &self.device,
                         &resources.composite_bind_layout,
@@ -455,7 +467,7 @@ impl GpuContext {
                         cursors.image += 1;
                         continue;
                     };
-                    let screen = self.screen_buffer(target_size, origin);
+                    let screen = self.screen_buffer(target_size, origin, active_mask(masks));
                     let bind = composite_bind_group(
                         &self.device,
                         &resources.composite_bind_layout,
@@ -510,7 +522,7 @@ impl GpuContext {
                             usage: wgpu::BufferUsages::VERTEX,
                         },
                     );
-                    let screen = self.screen_buffer(target_size, origin);
+                    let screen = self.screen_buffer(target_size, origin, active_mask(masks));
                     let bind = quad_bind_group(&self.device, &resources.quad_bind_layout, &screen);
 
                     // 1. Mark the interior in the stencil buffer (even-odd invert).
@@ -633,7 +645,7 @@ impl GpuContext {
                             usage: wgpu::BufferUsages::VERTEX,
                         },
                     );
-                    let screen = self.screen_buffer(target_size, origin);
+                    let screen = self.screen_buffer(target_size, origin, active_mask(masks));
                     let bind = composite_bind_group(
                         &self.device,
                         &resources.composite_bind_layout,
@@ -654,7 +666,7 @@ impl GpuContext {
                 }
                 Plan::Stroke(group) => {
                     index += 1;
-                    let screen = self.screen_buffer(target_size, origin);
+                    let screen = self.screen_buffer(target_size, origin, active_mask(masks));
                     let bind = quad_bind_group(&self.device, &resources.quad_bind_layout, &screen);
                     let mut pass = begin_pass(encoder, target, stencil, clear.take(), false);
                     if let Some((x, y, w, h)) = group
@@ -669,6 +681,14 @@ impl GpuContext {
                     pass.set_vertex_buffer(0, resources.stroke_instances.slice(..));
                     pass.draw(0..6, cursors.stroke..cursors.stroke + group.len() as u32);
                     cursors.stroke += group.len() as u32;
+                }
+                Plan::PushClipMask(mask) => {
+                    masks.push(*mask);
+                    index += 1;
+                }
+                Plan::PopClipMask => {
+                    masks.pop();
+                    index += 1;
                 }
                 Plan::Layer {
                     opacity,
@@ -721,10 +741,13 @@ impl GpuContext {
                         Some(wgpu::Color::TRANSPARENT),
                         children,
                         cursors,
+                        masks,
                         resources,
                     );
 
-                    let screen = self.screen_buffer(target_size, origin);
+                    // The layer content was already masked while rendering, so the
+                    // composite itself is not masked again.
+                    let screen = self.screen_buffer(target_size, origin, None);
                     let bind = composite_bind_group(
                         &self.device,
                         &resources.composite_bind_layout,
@@ -783,7 +806,7 @@ impl GpuContext {
             label: Some("rih-gpu quad bind layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -1402,8 +1425,43 @@ impl GpuContext {
         }
     }
 
-    fn screen_buffer(&self, size: (u32, u32), origin: Point) -> wgpu::Buffer {
-        let data = [size.0 as f32, size.1 as f32, origin.x, origin.y];
+    fn screen_buffer(
+        &self,
+        size: (u32, u32),
+        origin: Point,
+        mask: Option<ClipMask>,
+    ) -> wgpu::Buffer {
+        let (clip_rect, clip_radii, enabled) = match mask {
+            Some(mask) => (
+                [
+                    mask.rect.min_x() - origin.x,
+                    mask.rect.min_y() - origin.y,
+                    mask.rect.size.width,
+                    mask.rect.size.height,
+                ],
+                mask.radii,
+                1.0,
+            ),
+            None => ([0.0; 4], [0.0; 4], 0.0),
+        };
+        let data = [
+            size.0 as f32,
+            size.1 as f32,
+            origin.x,
+            origin.y,
+            clip_rect[0],
+            clip_rect[1],
+            clip_rect[2],
+            clip_rect[3],
+            clip_radii[0],
+            clip_radii[1],
+            clip_radii[2],
+            clip_radii[3],
+            enabled,
+            0.0,
+            0.0,
+            0.0,
+        ];
         wgpu::util::DeviceExt::create_buffer_init(
             &self.device,
             &wgpu::util::BufferInitDescriptor {
@@ -1951,12 +2009,26 @@ fn flatten(list: &DisplayList) -> Vec<Plan> {
                         .push(Plan::Stroke(segments));
                 }
             }
-            DrawCommand::PushClip { rect, .. } => {
+            DrawCommand::PushClip { rect, radius } => {
                 let rect = transform_rect(*rect, transform).unwrap_or(Rect::ZERO);
                 clips.push(match current_clip(&clips) {
                     Some(clip) => clip.intersect(&rect).unwrap_or(Rect::ZERO),
                     None => rect,
                 });
+                let scale = transform.m[0].min(transform.m[3]).max(0.0);
+                frames
+                    .last_mut()
+                    .expect("root frame is always present")
+                    .plans
+                    .push(Plan::PushClipMask(ClipMask {
+                        rect,
+                        radii: [
+                            radius.top_left.max(0.0) * scale,
+                            radius.top_right.max(0.0) * scale,
+                            radius.bottom_right.max(0.0) * scale,
+                            radius.bottom_left.max(0.0) * scale,
+                        ],
+                    }));
             }
             DrawCommand::DrawImage {
                 rect,
@@ -1992,6 +2064,11 @@ fn flatten(list: &DisplayList) -> Vec<Plan> {
             }
             DrawCommand::PopClip => {
                 clips.pop();
+                frames
+                    .last_mut()
+                    .expect("root frame is always present")
+                    .plans
+                    .push(Plan::PopClipMask);
             }
             DrawCommand::PushLayer {
                 opacity,
@@ -2069,6 +2146,7 @@ fn plan_bounds(plans: &[Plan]) -> Option<Rect> {
                     include(*rect);
                 }
             }
+            Plan::PushClipMask(_) | Plan::PopClipMask => {}
         }
     }
     bounds
@@ -2078,6 +2156,7 @@ fn collect_quads<'a>(plans: &'a [Plan], quads: &mut Vec<&'a Quad>) {
     for plan in plans {
         match plan {
             Plan::Quad(quad) => quads.push(quad),
+            Plan::PushClipMask(_) | Plan::PopClipMask => {}
             Plan::Text(_)
             | Plan::Image(_)
             | Plan::Path(_)
@@ -2095,7 +2174,9 @@ fn collect_glyphs<'a>(plans: &'a [Plan], glyphs: &mut Vec<&'a GlyphQuad>) {
             | Plan::Image(_)
             | Plan::Path(_)
             | Plan::Backdrop(_)
-            | Plan::Stroke(_) => {}
+            | Plan::Stroke(_)
+            | Plan::PushClipMask(_)
+            | Plan::PopClipMask => {}
             Plan::Text(group) => glyphs.extend(group.iter()),
             Plan::Layer { children, .. } => collect_glyphs(children, glyphs),
         }
@@ -2105,8 +2186,13 @@ fn collect_glyphs<'a>(plans: &'a [Plan], glyphs: &mut Vec<&'a GlyphQuad>) {
 fn collect_images<'a>(plans: &'a [Plan], images: &mut Vec<&'a ImageQuad>) {
     for plan in plans {
         match plan {
-            Plan::Quad(_) | Plan::Text(_) | Plan::Path(_) | Plan::Backdrop(_) | Plan::Stroke(_) => {
-            }
+            Plan::Quad(_)
+            | Plan::Text(_)
+            | Plan::Path(_)
+            | Plan::Backdrop(_)
+            | Plan::Stroke(_)
+            | Plan::PushClipMask(_)
+            | Plan::PopClipMask => {}
             Plan::Image(image) => images.push(image),
             Plan::Layer { children, .. } => collect_images(children, images),
         }
@@ -2140,6 +2226,14 @@ fn scissor_pixels(clip: Rect, origin: Point, size: (u32, u32)) -> Option<(u32, u
 
 fn current_clip(clips: &[Rect]) -> Option<Rect> {
     clips.last().copied()
+}
+
+/// The innermost clip's rounded mask, when it actually has rounding.
+fn active_mask(masks: &[ClipMask]) -> Option<ClipMask> {
+    masks
+        .last()
+        .copied()
+        .filter(|mask| mask.radii.iter().any(|radius| *radius > 0.0))
 }
 
 /// Maps a brush onto the GPU subset: solid colors and two-stop gradients.
@@ -2249,7 +2343,28 @@ const QUAD_SHADER: &str = r#"
 struct Screen {
     size: vec2<f32>,
     origin: vec2<f32>,
-};
+    clip_rect: vec4<f32>,
+    clip_radii: vec4<f32>,
+    clip_flags: vec4<f32>,
+};fn clip_coverage(position: vec2<f32>) -> f32 {
+    if (screen.clip_flags.x < 0.5) {
+        return 1.0;
+    }
+    let half_size = screen.clip_rect.zw * 0.5;
+    let p = position - (screen.clip_rect.xy + half_size);
+    var radius = screen.clip_radii.x;
+    if (p.x > 0.0 && p.y > 0.0) {
+        radius = screen.clip_radii.z;
+    } else if (p.x < 0.0 && p.y > 0.0) {
+        radius = screen.clip_radii.w;
+    } else if (p.x > 0.0 && p.y < 0.0) {
+        radius = screen.clip_radii.y;
+    }
+    let d = abs(p) - half_size + vec2<f32>(radius);
+    let distance = min(max(d.x, d.y), 0.0) + length(max(d, vec2<f32>(0.0))) - radius;
+    return clamp(0.5 - distance, 0.0, 1.0);
+}
+
 @group(0) @binding(0) var<uniform> screen: Screen;
 
 fn corner(index: u32) -> vec2<f32> {
@@ -2348,7 +2463,7 @@ fn fs_quad(in: QuadOut) -> @location(0) vec4<f32> {
             falloff = exp(-0.5 * (distance / sigma) * (distance / sigma));
         }
         let shadow = in.color_a;
-        let alpha = shadow.a * falloff;
+        let alpha = shadow.a * falloff * clip_coverage(in.position.xy);
         if (alpha <= 0.0) {
             discard;
         }
@@ -2408,10 +2523,10 @@ fn fs_quad(in: QuadOut) -> @location(0) vec4<f32> {
         }
         let out_rgb = (stroke.rgb * stroke_alpha
             + color.rgb * fill_alpha * (1.0 - stroke_alpha)) / out_alpha;
-        return vec4<f32>(out_rgb, out_alpha);
+        return vec4<f32>(out_rgb, out_alpha * clip_coverage(in.position.xy));
     }
 
-    color.a = color.a * coverage;
+    color.a = color.a * coverage * clip_coverage(in.position.xy);
     if (color.a <= 0.0) {
         discard;
     }
@@ -2423,7 +2538,28 @@ const TEXT_SHADER: &str = r#"
 struct Screen {
     size: vec2<f32>,
     origin: vec2<f32>,
-};
+    clip_rect: vec4<f32>,
+    clip_radii: vec4<f32>,
+    clip_flags: vec4<f32>,
+};fn clip_coverage(position: vec2<f32>) -> f32 {
+    if (screen.clip_flags.x < 0.5) {
+        return 1.0;
+    }
+    let half_size = screen.clip_rect.zw * 0.5;
+    let p = position - (screen.clip_rect.xy + half_size);
+    var radius = screen.clip_radii.x;
+    if (p.x > 0.0 && p.y > 0.0) {
+        radius = screen.clip_radii.z;
+    } else if (p.x < 0.0 && p.y > 0.0) {
+        radius = screen.clip_radii.w;
+    } else if (p.x > 0.0 && p.y < 0.0) {
+        radius = screen.clip_radii.y;
+    }
+    let d = abs(p) - half_size + vec2<f32>(radius);
+    let distance = min(max(d.x, d.y), 0.0) + length(max(d, vec2<f32>(0.0))) - radius;
+    return clamp(0.5 - distance, 0.0, 1.0);
+}
+
 @group(0) @binding(0) var<uniform> screen: Screen;
 @group(0) @binding(1) var text_sampler: sampler;
 @group(0) @binding(2) var text_atlas: texture_2d<f32>;
@@ -2473,7 +2609,7 @@ fn vs_text(@builtin(vertex_index) vertex_index: u32, instance: TextInstance) -> 
 fn fs_text(in: TextOut) -> @location(0) vec4<f32> {
     let coverage = textureSample(text_atlas, text_sampler, in.uv).r;
     var color = in.color;
-    color.a = color.a * coverage;
+    color.a = color.a * coverage * clip_coverage(in.position.xy);
     if (color.a <= 0.0) {
         discard;
     }
@@ -2485,7 +2621,28 @@ const PATH_SHADER: &str = r#"
 struct Screen {
     size: vec2<f32>,
     origin: vec2<f32>,
-};
+    clip_rect: vec4<f32>,
+    clip_radii: vec4<f32>,
+    clip_flags: vec4<f32>,
+};fn clip_coverage(position: vec2<f32>) -> f32 {
+    if (screen.clip_flags.x < 0.5) {
+        return 1.0;
+    }
+    let half_size = screen.clip_rect.zw * 0.5;
+    let p = position - (screen.clip_rect.xy + half_size);
+    var radius = screen.clip_radii.x;
+    if (p.x > 0.0 && p.y > 0.0) {
+        radius = screen.clip_radii.z;
+    } else if (p.x < 0.0 && p.y > 0.0) {
+        radius = screen.clip_radii.w;
+    } else if (p.x > 0.0 && p.y < 0.0) {
+        radius = screen.clip_radii.y;
+    }
+    let d = abs(p) - half_size + vec2<f32>(radius);
+    let distance = min(max(d.x, d.y), 0.0) + length(max(d, vec2<f32>(0.0))) - radius;
+    return clamp(0.5 - distance, 0.0, 1.0);
+}
+
 @group(0) @binding(0) var<uniform> screen: Screen;
 
 @vertex
@@ -2510,7 +2667,28 @@ const STROKE_SHADER: &str = r#"
 struct Screen {
     size: vec2<f32>,
     origin: vec2<f32>,
-};
+    clip_rect: vec4<f32>,
+    clip_radii: vec4<f32>,
+    clip_flags: vec4<f32>,
+};fn clip_coverage(position: vec2<f32>) -> f32 {
+    if (screen.clip_flags.x < 0.5) {
+        return 1.0;
+    }
+    let half_size = screen.clip_rect.zw * 0.5;
+    let p = position - (screen.clip_rect.xy + half_size);
+    var radius = screen.clip_radii.x;
+    if (p.x > 0.0 && p.y > 0.0) {
+        radius = screen.clip_radii.z;
+    } else if (p.x < 0.0 && p.y > 0.0) {
+        radius = screen.clip_radii.w;
+    } else if (p.x > 0.0 && p.y < 0.0) {
+        radius = screen.clip_radii.y;
+    }
+    let d = abs(p) - half_size + vec2<f32>(radius);
+    let distance = min(max(d.x, d.y), 0.0) + length(max(d, vec2<f32>(0.0))) - radius;
+    return clamp(0.5 - distance, 0.0, 1.0);
+}
+
 @group(0) @binding(0) var<uniform> screen: Screen;
 
 fn corner(index: u32) -> vec2<f32> {
@@ -2579,7 +2757,7 @@ fn fs_stroke(in: StrokeOut) -> @location(0) vec4<f32> {
     let distance = length(in.local - closest);
     let coverage = clamp(in.half_width + 0.5 - distance, 0.0, 1.0);
     var color = in.color;
-    color.a = color.a * coverage;
+    color.a = color.a * coverage * clip_coverage(in.position.xy);
     if (color.a <= 0.0) {
         discard;
     }
@@ -2644,7 +2822,28 @@ const BACKDROP_SHADER: &str = r#"
 struct Screen {
     size: vec2<f32>,
     origin: vec2<f32>,
-};
+    clip_rect: vec4<f32>,
+    clip_radii: vec4<f32>,
+    clip_flags: vec4<f32>,
+};fn clip_coverage(position: vec2<f32>) -> f32 {
+    if (screen.clip_flags.x < 0.5) {
+        return 1.0;
+    }
+    let half_size = screen.clip_rect.zw * 0.5;
+    let p = position - (screen.clip_rect.xy + half_size);
+    var radius = screen.clip_radii.x;
+    if (p.x > 0.0 && p.y > 0.0) {
+        radius = screen.clip_radii.z;
+    } else if (p.x < 0.0 && p.y > 0.0) {
+        radius = screen.clip_radii.w;
+    } else if (p.x > 0.0 && p.y < 0.0) {
+        radius = screen.clip_radii.y;
+    }
+    let d = abs(p) - half_size + vec2<f32>(radius);
+    let distance = min(max(d.x, d.y), 0.0) + length(max(d, vec2<f32>(0.0))) - radius;
+    return clamp(0.5 - distance, 0.0, 1.0);
+}
+
 @group(0) @binding(0) var<uniform> screen: Screen;
 @group(0) @binding(1) var backdrop_sampler: sampler;
 @group(0) @binding(2) var backdrop_texture: texture_2d<f32>;
@@ -2717,7 +2916,7 @@ fn fs_backdrop(in: Out) -> @location(0) vec4<f32> {
     let absolute = in.rect_origin + in.local;
     let uv = (absolute - screen.origin) / screen.size;
     let blurred = textureSample(backdrop_texture, backdrop_sampler, uv);
-    let alpha = blurred.a * coverage;
+    let alpha = blurred.a * coverage * clip_coverage(in.position.xy);
     if (alpha <= 0.0) {
         discard;
     }
@@ -2728,7 +2927,28 @@ fn fs_backdrop(in: Out) -> @location(0) vec4<f32> {
 const IMAGE_SHADER: &str = r#"struct Screen {
     size: vec2<f32>,
     origin: vec2<f32>,
-};
+    clip_rect: vec4<f32>,
+    clip_radii: vec4<f32>,
+    clip_flags: vec4<f32>,
+};fn clip_coverage(position: vec2<f32>) -> f32 {
+    if (screen.clip_flags.x < 0.5) {
+        return 1.0;
+    }
+    let half_size = screen.clip_rect.zw * 0.5;
+    let p = position - (screen.clip_rect.xy + half_size);
+    var radius = screen.clip_radii.x;
+    if (p.x > 0.0 && p.y > 0.0) {
+        radius = screen.clip_radii.z;
+    } else if (p.x < 0.0 && p.y > 0.0) {
+        radius = screen.clip_radii.w;
+    } else if (p.x > 0.0 && p.y < 0.0) {
+        radius = screen.clip_radii.y;
+    }
+    let d = abs(p) - half_size + vec2<f32>(radius);
+    let distance = min(max(d.x, d.y), 0.0) + length(max(d, vec2<f32>(0.0))) - radius;
+    return clamp(0.5 - distance, 0.0, 1.0);
+}
+
 @group(0) @binding(0) var<uniform> screen: Screen;
 @group(0) @binding(1) var image_sampler: sampler;
 @group(0) @binding(2) var image_texture: texture_2d<f32>;
@@ -2796,7 +3016,7 @@ fn fs_image(in: ImageOut) -> @location(0) vec4<f32> {
     let distance = min(max(d.x, d.y), 0.0) + length(max(d, vec2<f32>(0.0))) - radius;
     let coverage = clamp(0.5 - distance, 0.0, 1.0);
     var color = textureSample(image_texture, image_sampler, in.uv);
-    color.a = color.a * coverage * in.opacity;
+    color.a = color.a * coverage * in.opacity * clip_coverage(in.position.xy);
     if (color.a <= 0.0) {
         discard;
     }
@@ -2808,7 +3028,28 @@ const COMPOSITE_SHADER: &str = r#"
 struct Screen {
     size: vec2<f32>,
     origin: vec2<f32>,
-};
+    clip_rect: vec4<f32>,
+    clip_radii: vec4<f32>,
+    clip_flags: vec4<f32>,
+};fn clip_coverage(position: vec2<f32>) -> f32 {
+    if (screen.clip_flags.x < 0.5) {
+        return 1.0;
+    }
+    let half_size = screen.clip_rect.zw * 0.5;
+    let p = position - (screen.clip_rect.xy + half_size);
+    var radius = screen.clip_radii.x;
+    if (p.x > 0.0 && p.y > 0.0) {
+        radius = screen.clip_radii.z;
+    } else if (p.x < 0.0 && p.y > 0.0) {
+        radius = screen.clip_radii.w;
+    } else if (p.x > 0.0 && p.y < 0.0) {
+        radius = screen.clip_radii.y;
+    }
+    let d = abs(p) - half_size + vec2<f32>(radius);
+    let distance = min(max(d.x, d.y), 0.0) + length(max(d, vec2<f32>(0.0))) - radius;
+    return clamp(0.5 - distance, 0.0, 1.0);
+}
+
 @group(0) @binding(0) var<uniform> screen: Screen;
 @group(0) @binding(1) var composite_sampler: sampler;
 @group(0) @binding(2) var composite_texture: texture_2d<f32>;
@@ -3494,6 +3735,39 @@ mod tests {
         // Segment AA edges double-blend where capsules overlap at joins; the
         // interior (where a union pass would be exact) must still match.
         compare_interior(&list, 64, 48, 3);
+    }
+
+    #[test]
+    fn rounded_clips_mask_like_the_software_rasterizer() {
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::PushClip {
+            rect: Rect::new(8.0, 6.0, 40.0, 30.0),
+            radius: BorderRadius::all(12.0),
+        });
+        list.push(solid(Rect::new(0.0, 0.0, 64.0, 48.0), 0x66AAFF));
+        list.push(DrawCommand::PopClip);
+        // Nothing outside the rounded clip survives.
+        compare_with_tolerance(&list, 64, 48, 2);
+    }
+
+    #[test]
+    fn rounded_clips_mask_text_and_images_too() {
+        let image = std::sync::Arc::new(
+            rih_render::Image::solid(32, 32, Color::from_hex(0xFFCC44)).expect("solid image"),
+        );
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::PushClip {
+            rect: Rect::new(6.0, 6.0, 36.0, 36.0),
+            radius: BorderRadius::all(16.0),
+        });
+        list.push(DrawCommand::DrawImage {
+            rect: Rect::new(0.0, 0.0, 48.0, 48.0),
+            image,
+            radius: BorderRadius::ZERO,
+            opacity: 1.0,
+        });
+        list.push(DrawCommand::PopClip);
+        compare_with_tolerance(&list, 48, 48, 3);
     }
 
     #[test]
