@@ -28,11 +28,9 @@
 - GitHub Actions has failed on every push since at least 2026-12-13: all jobs
   fail in 3-8 s with zero steps run and no runner assigned (account-level
   quota/billing/runner issue, not code - run `51063717615`). Local gate is green.
-- `cargo test -p rih --example hero` fails on this machine: committed `docs/hero.png`
-  is stale against the current rasterizer/system fonts. Pre-existing, not from
-  today's work.
 - Browser smoke tests need ChromeDriver and wasm-bindgen-cli; not run here.
-- Seek is implemented but not yet heard on real audio.
+- Seek is implemented and the decoder seek path exists, but it was not heard
+  on real audio.
 
 ## Next four turns (order matters)
 

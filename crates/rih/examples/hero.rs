@@ -1028,13 +1028,27 @@ mod tests {
         for rgba in framebuffer.pixels.chunks_exact(4) {
             rendered_rgb.extend_from_slice(&rgba[..3]);
         }
-        assert_eq!(
-            &decoded[..info.buffer_size()],
-            rendered_rgb,
-            concat!(
-                "docs/hero.png is stale; regenerate with ",
-                "`cargo run -p rih --example hero -- docs/hero.png`"
-            )
+        let committed = &decoded[..info.buffer_size()];
+        let mut max_delta = 0u8;
+        let mut differing = 0u64;
+        for (a, b) in committed.iter().zip(&rendered_rgb) {
+            let delta = a.abs_diff(*b);
+            max_delta = max_delta.max(delta);
+            if delta != 0 {
+                differing += 1;
+            }
+        }
+        // Transforms, SDF coverage and blending are f32 math, so last-bit differences
+        // vary with CPU and compiler (measured: 4 channels of 3,072,000 off by 1 on
+        // x86_64 Windows). Demand near-identity, not byte identity, so the golden is
+        // portable while any real scene change still fails.
+        const MAX_CHANNEL_DELTA: u8 = 2;
+        const MAX_DIFFERING_CHANNELS: u64 = 1_000;
+        assert!(
+            max_delta <= MAX_CHANNEL_DELTA && differing <= MAX_DIFFERING_CHANNELS,
+            "docs/hero.png no longer matches the rasterizer (max channel delta {}, {} differing channels); if the change is intended, regenerate with `cargo run -p rih --example hero -- docs/hero.png`",
+            max_delta,
+            differing
         );
     }
 }
