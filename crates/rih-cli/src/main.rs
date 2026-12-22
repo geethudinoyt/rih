@@ -1206,11 +1206,11 @@ mod tests {
                 .unwrap()
                 .lines()
                 .count(),
-            3
+            4
         );
         assert!(fs::read_to_string(project.join("src/main.rs"))
             .unwrap()
-            .contains("CounterText"));
+            .contains("Dynamic::new"));
 
         fs::remove_dir_all(temp).unwrap();
     }
