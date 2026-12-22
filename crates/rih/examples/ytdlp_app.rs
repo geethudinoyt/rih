@@ -106,6 +106,13 @@ struct Row {
     url: String,
 }
 
+/// A named collection of tracks, persisted with the app.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+struct Playlist {
+    name: String,
+    rows: Vec<Row>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum Screen {
     #[default]
@@ -144,9 +151,12 @@ impl Screen {
 struct Model {
     screen: Screen,
     query: String,
+    /// Text of the new-playlist field.
+    playlist_draft: String,
     status: String,
     rows: Vec<Row>,
     queue: Vec<Row>,
+    playlists: Vec<Playlist>,
     current: Option<usize>,
     playback: Option<Arc<Playback>>,
     art: Option<Arc<Image>>,
@@ -168,9 +178,11 @@ impl Default for Model {
         Self {
             screen: Screen::default(),
             query: String::new(),
+            playlist_draft: String::new(),
             status: String::new(),
             rows: Vec::new(),
             queue: Vec::new(),
+            playlists: Vec::new(),
             current: None,
             playback: None,
             art: None,
@@ -414,6 +426,10 @@ fn demo_model() -> Shared {
     model.art = Some(sample_art(128));
     model.queue = model.rows.clone();
     model.current = Some(0);
+    model.playlists = vec![Playlist {
+        name: "Chill mix".to_string(),
+        rows: model.rows.iter().take(2).cloned().collect(),
+    }];
     Rc::new(RefCell::new(model))
 }
 
@@ -579,6 +595,7 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
     let model: Shared = Rc::new(RefCell::new(Model {
         status: "loading lofi hip hop ...".into(),
         queue: load_library(),
+        playlists: load_playlists(),
         ..Model::default()
     }));
     let (sender, receiver) = mpsc::channel();
@@ -955,6 +972,17 @@ fn player_bar(model: Shared, runtime: Option<Runtime>, tokens: Tokens) -> Contai
         });
     volume.style.width = Some(110.0);
 
+    let save_model = Rc::clone(&model);
+    let save = transport_button("save-track", "Save", tokens).on_click(move || {
+        let mut model = save_model.borrow_mut();
+        if save_current_to_playlist(&mut model) {
+            save_playlists(&model.playlists);
+            model.status = "saved to playlist".to_string();
+        } else {
+            model.status = "nothing new to save".to_string();
+        }
+    });
+
     Container::new("player-bar")
         .with_background(tokens.surface)
         .with_style(LayoutStyle {
@@ -1018,6 +1046,7 @@ fn player_bar(model: Shared, runtime: Option<Runtime>, tokens: Tokens) -> Contai
             focused: false,
         })
         .with_child(transport)
+        .with_child(save)
         .with_child(mix)
         .with_child(repeat)
         .with_child(volume)
@@ -1379,9 +1408,69 @@ fn search_screen(model: Shared, runtime: Option<Runtime>) -> Container {
 
 fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
     let tokens = Tokens::dark();
+
+    let draft_model = Rc::clone(&model);
+    let name_field = TextField::new("playlist-name", "")
+        .with_tokens(tokens)
+        .with_placeholder("new playlist")
+        .with_accessible_label("Playlist name")
+        .on_change(move |value| draft_model.borrow_mut().playlist_draft = value.to_string());
+
+    let create_model = Rc::clone(&model);
+    let create = Button::new("create-playlist", "Create")
+        .with_tokens(tokens)
+        .on_click(move || {
+            let mut model = create_model.borrow_mut();
+            let draft = model.playlist_draft.trim().to_string();
+            if create_playlist(&mut model, &draft).is_some() {
+                save_playlists(&model.playlists);
+                model.status = format!("created playlist {draft}");
+            } else {
+                model.status = "playlist needs a new, non-empty name".to_string();
+            }
+        });
+
+    let playlist_model = Rc::clone(&model);
+    let playlist_runtime = runtime.clone();
+    let playlists = revision_list(Rc::clone(&model), "playlist-list", move |model_ref| {
+        model_ref
+            .playlists
+            .iter()
+            .enumerate()
+            .map(|(index, playlist)| {
+                let click_model = Rc::clone(&playlist_model);
+                let click_runtime = playlist_runtime.clone();
+                Box::new(
+                    ListItem::new(format!("playlist-{index}"), playlist.name.clone())
+                        .with_subtitle(format!("{} tracks", playlist.rows.len()))
+                        .with_trailing(format!("{}", index + 1))
+                        .with_tokens(Tokens::dark())
+                        .on_click(move || {
+                            let Some(rows) = click_model
+                                .borrow()
+                                .playlists
+                                .get(index)
+                                .map(|playlist| playlist.rows.clone())
+                            else {
+                                return;
+                            };
+                            let mut first = None;
+                            for row in rows {
+                                let position = enqueue(&click_model, &row);
+                                first.get_or_insert(position);
+                            }
+                            if let Some(first) = first {
+                                start_play(&click_model, first, &click_runtime);
+                            }
+                        }),
+                ) as Box<dyn Widget>
+            })
+            .collect()
+    });
+
     let item_model = Rc::clone(&model);
     let item_runtime = runtime.clone();
-    let list = revision_list(Rc::clone(&model), "library-list", move |model_ref| {
+    let tracks = revision_list(Rc::clone(&model), "library-list", move |model_ref| {
         model_ref
             .queue
             .iter()
@@ -1407,10 +1496,35 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 .with_tokens(tokens),
         )
         .with_child(
+            Container::new("playlist-create-row")
+                .with_style(LayoutStyle {
+                    direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    gap: tokens.space_s,
+                    auto_size: true,
+                    ..LayoutStyle::default()
+                })
+                .with_child(name_field)
+                .with_child(create),
+        )
+        .with_child(
+            Scrollable::new("playlist-scroll")
+                .with_scrollbar_width(6.0)
+                .with_accessible_label("Playlists")
+                .with_style(LayoutStyle {
+                    auto_size: true,
+                    max_height: Some(170.0),
+                    flex_grow: 0.0,
+                    ..LayoutStyle::default()
+                })
+                .with_child(playlists),
+        )
+        .with_child(Divider::horizontal("library-divider").with_tokens(tokens))
+        .with_child(
             Scrollable::new("library-scroll")
                 .with_scrollbar_width(6.0)
-                .with_accessible_label("Library")
-                .with_child(list),
+                .with_accessible_label("Saved tracks")
+                .with_child(tracks),
         )
 }
 
@@ -2620,6 +2734,114 @@ fn load_library() -> Vec<Row> {
         .unwrap_or_default()
 }
 
+/// Playlists live next to the library, one `P<TAB>name` header and `T<TAB>url<TAB>title` lines.
+fn playlists_path() -> PathBuf {
+    library_path().with_file_name("playlists.tsv")
+}
+
+fn encode_playlists(playlists: &[Playlist]) -> String {
+    let mut out = String::new();
+    for playlist in playlists {
+        out.push_str(&format!("P\t{}\n", escape_field(&playlist.name)));
+        for row in &playlist.rows {
+            out.push_str(&format!(
+                "T\t{}\t{}\n",
+                escape_field(&row.url),
+                escape_field(&row.title)
+            ));
+        }
+    }
+    out
+}
+
+fn decode_playlists(text: &str) -> Vec<Playlist> {
+    let mut playlists: Vec<Playlist> = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.split('\t');
+        match parts.next() {
+            Some("P") => {
+                let name = unescape_field(parts.next().unwrap_or_default());
+                if !name.is_empty() {
+                    playlists.push(Playlist {
+                        name,
+                        rows: Vec::new(),
+                    });
+                }
+            }
+            Some("T") => {
+                let url = unescape_field(parts.next().unwrap_or_default());
+                let title = unescape_field(parts.next().unwrap_or_default());
+                if !url.is_empty() {
+                    if let Some(playlist) = playlists.last_mut() {
+                        playlist.rows.push(Row { title, url });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    playlists
+}
+
+fn save_playlists(playlists: &[Playlist]) {
+    let path = playlists_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, encode_playlists(playlists));
+}
+
+fn load_playlists() -> Vec<Playlist> {
+    std::fs::read_to_string(playlists_path())
+        .map(|text| decode_playlists(&text))
+        .unwrap_or_default()
+}
+
+/// Creates a playlist with a trimmed, unique, non-empty name.
+fn create_playlist(model: &mut Model, name: &str) -> Option<usize> {
+    let name = name.trim();
+    if name.is_empty() || model.playlists.iter().any(|playlist| playlist.name == name) {
+        return None;
+    }
+    model.playlists.push(Playlist {
+        name: name.to_string(),
+        rows: Vec::new(),
+    });
+    model.revision += 1;
+    Some(model.playlists.len() - 1)
+}
+
+/// Adds the currently playing track to the first playlist, creating "Saved" if none
+/// exist. Returns whether a track was saved.
+fn save_current_to_playlist(model: &mut Model) -> bool {
+    let Some(url) = model
+        .current
+        .and_then(|index| model.queue.get(index))
+        .map(|row| row.url.clone())
+    else {
+        return false;
+    };
+    let row = model
+        .queue
+        .iter()
+        .find(|row| row.url == url)
+        .cloned()
+        .expect("current index points into the queue");
+    if model.playlists.is_empty() {
+        model.playlists.push(Playlist {
+            name: "Saved".to_string(),
+            rows: Vec::new(),
+        });
+    }
+    let playlist = &mut model.playlists[0];
+    if playlist.rows.iter().any(|existing| existing.url == row.url) {
+        return false;
+    }
+    playlist.rows.push(row);
+    model.revision += 1;
+    true
+}
+
 fn yt_dlp_path() -> Result<String, String> {
     let candidates = [
         "yt-dlp".to_string(),
@@ -2863,6 +3085,54 @@ mod tests {
             .finished
             .store(true, Ordering::Relaxed);
         assert!(next_after_finish(&model_ref).is_none());
+    }
+
+    #[test]
+    fn playlists_round_trip_and_reject_bad_names() {
+        let playlists = vec![
+            Playlist {
+                name: "Chill\tmix".to_string(),
+                rows: vec![Row {
+                    title: "A\nsong".to_string(),
+                    url: "u1".to_string(),
+                }],
+            },
+            Playlist {
+                name: "Empty".to_string(),
+                rows: Vec::new(),
+            },
+        ];
+        assert_eq!(decode_playlists(&encode_playlists(&playlists)), playlists);
+        assert!(decode_playlists("").is_empty());
+        assert!(
+            decode_playlists("T\tonly-a-track").is_empty(),
+            "tracks without a playlist header are dropped"
+        );
+
+        let model = demo_model();
+        let mut model_ref = model.borrow_mut();
+        assert!(create_playlist(&mut model_ref, "  ").is_none());
+        assert!(
+            create_playlist(&mut model_ref, "Chill mix").is_none(),
+            "duplicate names are rejected"
+        );
+        assert_eq!(create_playlist(&mut model_ref, "Focus"), Some(1));
+    }
+
+    #[test]
+    fn saving_the_current_track_creates_and_dedupes_the_saved_playlist() {
+        let model = demo_model();
+        let mut model_ref = model.borrow_mut();
+        model_ref.playlists.clear();
+
+        assert!(save_current_to_playlist(&mut model_ref));
+        assert_eq!(model_ref.playlists[0].name, "Saved");
+        assert_eq!(model_ref.playlists[0].rows.len(), 1);
+        assert!(!save_current_to_playlist(&mut model_ref), "already saved");
+
+        // With no current track nothing is saved.
+        model_ref.current = None;
+        assert!(!save_current_to_playlist(&mut model_ref));
     }
 
     #[test]
