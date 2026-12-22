@@ -10,7 +10,11 @@ use rih_render::{
 const BACKGROUND: Color = Color::rgb(0.035, 0.055, 0.09);
 
 fn main() {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    // Cargo appends `--bench` to harness-free benchmark binaries; ignore flags.
+    let args = std::env::args()
+        .skip(1)
+        .filter(|arg| !arg.starts_with('-'))
+        .collect::<Vec<_>>();
     if args.len() > 2 {
         eprintln!("usage: renderer_primitives [frames] [case]");
         std::process::exit(2);
