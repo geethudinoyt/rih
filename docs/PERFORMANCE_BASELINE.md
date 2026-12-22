@@ -52,6 +52,19 @@ The software rasterizer misses the 1080p budget; [`TARGETS.md`](TARGETS.md)
 requires the wgpu fast path for exactly this, and it is not built yet. The
 320x240 case stays well inside its budget on this machine.
 
+## Dense 1080p scene through the GPU backend (2026-12-22)
+
+- **GPU (wgpu backend, `rih-gpu`): 7.31 ms/frame** - inside the 12 ms budget.
+- **Software rasterizer, same scene: 191.58 ms/frame** - 16x over budget.
+- **Command:** `cargo test -p rih-gpu dense_1080p_frame_time --release -- --ignored --nocapture`
+- **Scene:** 24 gradient cards with 2 px borders and 24 px shadows, a full-screen
+  70 %-opacity layer of 12 overlapping rounded rects, 8 glyph coverage masks, a
+  self-intersecting path fill, and a 64x64 image scaled to 400x400 - every
+  primitive the GPU backend supports.
+- **Caveats:** measured on this laptop (RTX 4060, i9-13980HX); the floor-device
+  budget in `TARGETS.md` is not proven by it. The GPU number includes submission
+  and a device wait per frame, but not swapchain presentation.
+
 ## Known gaps
 
 - The CI-gated benchmark case renders a 320x240 dashboard; the 1080p cases are

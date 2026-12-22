@@ -128,6 +128,30 @@ pub fn run(app: UiApp, options: DesktopOptions) -> Result<(), DesktopError> {
     }
 }
 
+/// Runs `app` presenting frames through wgpu (via [`rih_gpu`]) instead of the
+/// software presenter. Returns an error when no adapter or RGBA8 surface format
+/// is available.
+pub fn run_gpu(app: UiApp, options: DesktopOptions) -> Result<(), DesktopError> {
+    if options.width == 0 || options.height == 0 {
+        return Err(DesktopError(
+            "initial desktop window dimensions must be non-zero".to_string(),
+        ));
+    }
+    let event_loop = EventLoop::<DesktopUserEvent>::with_user_event()
+        .build()
+        .map_err(|error| DesktopError(error.to_string()))?;
+    let mut runner = DesktopRunner::new(app, options);
+    runner.user_proxy = Some(event_loop.create_proxy());
+    runner.use_gpu = true;
+    event_loop
+        .run_app(&mut runner)
+        .map_err(|error| DesktopError(error.to_string()))?;
+    match runner.failure {
+        Some(error) => Err(DesktopError(error)),
+        None => Ok(()),
+    }
+}
+
 /// Runs `app` with a thread-safe wake handle and UI-thread wake callback.
 ///
 /// `on_start` runs once on the UI thread after window initialization. Workers may send app-owned
@@ -212,6 +236,18 @@ pub fn run_with_tick(
 #[cfg(feature = "ci-smoke")]
 #[doc(hidden)]
 pub fn run_ci_smoke() -> Result<(), DesktopError> {
+    run_smoke(false)
+}
+
+/// Same smoke test, presenting through the wgpu presenter.
+#[cfg(feature = "ci-smoke")]
+#[doc(hidden)]
+pub fn run_gpu_ci_smoke() -> Result<(), DesktopError> {
+    run_smoke(true)
+}
+
+#[cfg(feature = "ci-smoke")]
+fn run_smoke(gpu: bool) -> Result<(), DesktopError> {
     let color = Color::from_hex(0x123456);
     let app =
         UiApp::new(rih_widgets::Container::new("native-runtime-smoke").with_background(color));
@@ -230,6 +266,7 @@ pub fn run_ci_smoke() -> Result<(), DesktopError> {
     runner.user_proxy = Some(event_loop.create_proxy());
     runner.ci_smoke_resize_proxy = Some(event_loop.create_proxy());
     runner.ci_smoke_resize_to = Some(target_size);
+    runner.use_gpu = gpu;
     event_loop
         .run_app(&mut runner)
         .map_err(|error| DesktopError(error.to_string()))?;
@@ -253,6 +290,15 @@ pub fn run_ci_smoke() -> Result<(), DesktopError> {
         return Err(DesktopError(
             "native runtime smoke did not deliver and present the requested resize".to_string(),
         ));
+    }
+    if gpu {
+        // The GPU presenter has no CPU framebuffer; a frame was presented.
+        if runner.gpu.is_none() {
+            return Err(DesktopError(
+                "native runtime smoke did not create the GPU presenter".to_string(),
+            ));
+        }
+        return Ok(());
     }
     let framebuffer = runner
         .framebuffer
@@ -380,6 +426,98 @@ type WakeCallback = Box<dyn FnMut(&mut UiApp)>;
 /// Returning `false` stops periodic ticking until the next input or wake event.
 type TickCallback = Box<dyn FnMut(&mut UiApp) -> bool>;
 
+/// wgpu swapchain presentation for the desktop window.
+struct GpuPresenter {
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    renderer: rih_gpu::GpuContext,
+}
+
+/// Creates the wgpu surface/device pair for `window`, preferring an RGBA8
+/// swapchain because the GPU render pipelines target that format.
+fn create_gpu_presenter(window: Arc<Window>) -> Result<GpuPresenter, String> {
+    let instance = wgpu::Instance::default();
+    let surface = instance
+        .create_surface(Arc::clone(&window))
+        .map_err(|error| error.to_string())?;
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::default(),
+        compatible_surface: Some(&surface),
+        force_fallback_adapter: false,
+        apply_limit_buckets: false,
+    }))
+    .map_err(|error| error.to_string())?;
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .map_err(|error| error.to_string())?;
+    let size = window.inner_size();
+    let capabilities = surface.get_capabilities(&adapter);
+    let format = capabilities
+        .formats
+        .iter()
+        .copied()
+        .find(|format| *format == wgpu::TextureFormat::Rgba8Unorm)
+        .ok_or_else(|| "surface does not support Rgba8Unorm".to_string())?;
+    let config = wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format,
+        color_space: wgpu::SurfaceColorSpace::Auto,
+        width: size.width.max(1),
+        height: size.height.max(1),
+        present_mode: wgpu::PresentMode::Fifo,
+        alpha_mode: capabilities.alpha_modes[0],
+        view_formats: vec![],
+        desired_maximum_frame_latency: 2,
+    };
+    surface.configure(&device, &config);
+    let renderer = rih_gpu::GpuContext::from_parts(device.clone(), queue.clone());
+    Ok(GpuPresenter {
+        surface,
+        device,
+        queue,
+        config,
+        renderer,
+    })
+}
+
+/// Draws one frame through the GPU and presents it.
+fn present_gpu(gpu: &mut GpuPresenter, list: &DisplayList, size: (u32, u32)) -> Result<(), String> {
+    if size.0 == 0 || size.1 == 0 {
+        return Ok(());
+    }
+    if gpu.config.width != size.0 || gpu.config.height != size.1 {
+        gpu.config.width = size.0;
+        gpu.config.height = size.1;
+        gpu.surface.configure(&gpu.device, &gpu.config);
+    }
+    let frame = match gpu.surface.get_current_texture() {
+        wgpu::CurrentSurfaceTexture::Success(frame)
+        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+        wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+            gpu.surface.configure(&gpu.device, &gpu.config);
+            return Ok(());
+        }
+        // Timeout, occluded or out of memory: skip this frame.
+        _ => return Ok(()),
+    };
+    let view = frame
+        .texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    gpu.renderer
+        .render_to_view(
+            list,
+            &view,
+            gpu.config.width,
+            gpu.config.height,
+            Color::BLACK,
+        )
+        .ok_or_else(|| "gpu renderer produced no frame".to_string())?;
+    gpu.queue.present(frame);
+    Ok(())
+}
+
 struct DesktopRunner {
     app: UiApp,
     options: DesktopOptions,
@@ -412,6 +550,8 @@ struct DesktopRunner {
     accesskit_ids: HashMap<NodeId, String>,
     last_semantic: Option<rih_render::SemanticNode>,
     user_proxy: Option<EventLoopProxy<DesktopUserEvent>>,
+    gpu: Option<GpuPresenter>,
+    use_gpu: bool,
     #[cfg(feature = "ci-smoke")]
     ci_smoke_resize_proxy: Option<EventLoopProxy<DesktopUserEvent>>,
     #[cfg(feature = "ci-smoke")]
@@ -453,6 +593,8 @@ impl DesktopRunner {
             accesskit_ids: HashMap::new(),
             last_semantic: None,
             user_proxy: None,
+            gpu: None,
+            use_gpu: false,
             #[cfg(feature = "ci-smoke")]
             ci_smoke_resize_proxy: None,
             #[cfg(feature = "ci-smoke")]
@@ -482,6 +624,9 @@ impl DesktopRunner {
             ));
         }
         window.set_visible(true);
+        if self.use_gpu {
+            self.gpu = Some(create_gpu_presenter(Arc::clone(&window))?);
+        }
 
         self.scale_factor = finite_scale(window.scale_factor());
         self.window = Some(Arc::clone(&window));
@@ -594,50 +739,59 @@ impl DesktopRunner {
         }
         scaled_list.push(DrawCommand::PopLayer);
 
-        let resize_framebuffer = self.framebuffer.as_ref().is_none_or(|framebuffer| {
-            framebuffer.width != physical_size.width || framebuffer.height != physical_size.height
-        });
-        if resize_framebuffer {
-            match Framebuffer::try_new(physical_size.width, physical_size.height) {
-                Ok(framebuffer) => self.framebuffer = Some(framebuffer),
-                Err(error) => {
-                    self.fail(
-                        event_loop,
-                        format!("failed to allocate desktop framebuffer: {error}"),
-                    );
-                    return;
-                }
-            }
-        }
-        let framebuffer = self
-            .framebuffer
-            .as_mut()
-            .expect("framebuffer was allocated above");
-        framebuffer.clear(Color::BLACK);
-        self.rasterizer.rasterize(&scaled_list, framebuffer);
-
-        let present_result = match self
-            .surface
-            .as_mut()
-            .expect("surface was checked above")
-            .buffer_mut()
-        {
-            Ok(mut buffer) => {
-                if buffer.len() != framebuffer.pixels.len() / 4 {
-                    Err("desktop surface and framebuffer pixel counts do not match".to_string())
-                } else {
-                    for (destination, rgba) in
-                        buffer.iter_mut().zip(framebuffer.pixels.as_chunks::<4>().0)
-                    {
-                        let [red, green, blue, _alpha] = [rgba[0], rgba[1], rgba[2], rgba[3]];
-                        *destination =
-                            (u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue);
+        let present_result = if let Some(gpu) = &mut self.gpu {
+            present_gpu(
+                gpu,
+                &scaled_list,
+                (physical_size.width, physical_size.height),
+            )
+        } else {
+            let resize_framebuffer = self.framebuffer.as_ref().is_none_or(|framebuffer| {
+                framebuffer.width != physical_size.width
+                    || framebuffer.height != physical_size.height
+            });
+            if resize_framebuffer {
+                match Framebuffer::try_new(physical_size.width, physical_size.height) {
+                    Ok(framebuffer) => self.framebuffer = Some(framebuffer),
+                    Err(error) => {
+                        self.fail(
+                            event_loop,
+                            format!("failed to allocate desktop framebuffer: {error}"),
+                        );
+                        return;
                     }
-                    window.pre_present_notify();
-                    buffer.present().map_err(|error| error.to_string())
                 }
             }
-            Err(error) => Err(format!("failed to acquire desktop buffer: {error}")),
+            let framebuffer = self
+                .framebuffer
+                .as_mut()
+                .expect("framebuffer was allocated above");
+            framebuffer.clear(Color::BLACK);
+            self.rasterizer.rasterize(&scaled_list, framebuffer);
+
+            match self
+                .surface
+                .as_mut()
+                .expect("surface was checked above")
+                .buffer_mut()
+            {
+                Ok(mut buffer) => {
+                    if buffer.len() != framebuffer.pixels.len() / 4 {
+                        Err("desktop surface and framebuffer pixel counts do not match".to_string())
+                    } else {
+                        for (destination, rgba) in
+                            buffer.iter_mut().zip(framebuffer.pixels.as_chunks::<4>().0)
+                        {
+                            let [red, green, blue, _alpha] = [rgba[0], rgba[1], rgba[2], rgba[3]];
+                            *destination =
+                                (u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue);
+                        }
+                        window.pre_present_notify();
+                        buffer.present().map_err(|error| error.to_string())
+                    }
+                }
+                Err(error) => Err(format!("failed to acquire desktop buffer: {error}")),
+            }
         };
         if let Err(error) = present_result {
             self.fail(

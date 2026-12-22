@@ -2615,11 +2615,14 @@ dependencies = [
  "accesskit",
  "accesskit_winit",
  "arboard",
+ "pollster",
  "rih-core",
+ "rih-gpu",
  "rih-layout",
  "rih-render",
  "rih-widgets",
  "softbuffer",
+ "wgpu",
  "winit",
 ]
 

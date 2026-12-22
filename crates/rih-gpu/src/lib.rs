@@ -156,6 +156,97 @@ impl GpuContext {
         self.render_plan(&plan, &quads, &glyphs, &images, width, height, background)
     }
 
+    /// Wraps an existing device and queue, for a surface-based presenter.
+    pub fn from_parts(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        Self { device, queue }
+    }
+
+    /// Renders `list` into an externally owned view (for example a swapchain
+    /// texture) without reading pixels back. Returns `None` for a zero-sized target.
+    pub fn render_to_view(
+        &self,
+        list: &DisplayList,
+        view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        background: Color,
+    ) -> Option<()> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let plan = flatten(list);
+        let mut quads = Vec::new();
+        collect_quads(&plan, &mut quads);
+        let mut glyphs = Vec::new();
+        collect_glyphs(&plan, &mut glyphs);
+        let mut images = Vec::new();
+        collect_images(&plan, &mut images);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("rih-gpu presenter encoder"),
+            });
+        self.encode_plan(
+            &mut encoder,
+            view,
+            &plan,
+            &quads,
+            &glyphs,
+            &images,
+            width,
+            height,
+            background,
+        );
+        self.queue.submit([encoder.finish()]);
+        Some(())
+    }
+
+    /// Encodes the drawing plan into `view`, clearing it to `background` first.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_plan(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        plan: &[Plan],
+        quads: &[&Quad],
+        glyphs: &[&GlyphQuad],
+        images: &[&ImageQuad],
+        width: u32,
+        height: u32,
+        background: Color,
+    ) {
+        let resources = self.create_resources(quads, glyphs, images);
+        let mut cursors = Cursors {
+            quad: 0,
+            text: 0,
+            image: 0,
+        };
+        let stencil = self.stencil_view(width, height);
+        let clear = background.to_rgba8();
+        let clear = wgpu::Color {
+            r: f64::from(clear[0]) / 255.0,
+            g: f64::from(clear[1]) / 255.0,
+            b: f64::from(clear[2]) / 255.0,
+            a: f64::from(clear[3]) / 255.0,
+        };
+        if plan.is_empty() {
+            // Nothing to draw: one empty pass still clears the target.
+            drop(begin_pass(encoder, view, &stencil, Some(clear), false));
+        } else {
+            self.render_plans(
+                encoder,
+                view,
+                &stencil,
+                (width, height),
+                Point::ZERO,
+                Some(clear),
+                plan,
+                &mut cursors,
+                &resources,
+            );
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_plan(
         &self,
@@ -187,33 +278,19 @@ impl GpuContext {
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let resources = self.create_resources(quads, glyphs, images);
-
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("rih-gpu encoder"),
         });
-        let mut cursors = Cursors {
-            quad: 0,
-            text: 0,
-            image: 0,
-        };
-        let stencil = self.stencil_view(width, height);
-        let clear = background.to_rgba8();
-        self.render_plans(
+        self.encode_plan(
             &mut encoder,
             &view,
-            &stencil,
-            (width, height),
-            Point::ZERO,
-            Some(wgpu::Color {
-                r: f64::from(clear[0]) / 255.0,
-                g: f64::from(clear[1]) / 255.0,
-                b: f64::from(clear[2]) / 255.0,
-                a: f64::from(clear[3]) / 255.0,
-            }),
             plan,
-            &mut cursors,
-            &resources,
+            quads,
+            glyphs,
+            images,
+            width,
+            height,
+            background,
         );
 
         let bytes_per_row = (width * 4).div_ceil(256) * 256;
@@ -2089,6 +2166,7 @@ mod tests {
     use std::sync::OnceLock;
 
     use rih_render::{rasterize, Framebuffer, GradientStop, LinearGradient, RadialGradient};
+    use rih_text::TextLayout;
 
     fn context() -> Option<&'static GpuContext> {
         static CONTEXT: OnceLock<Option<GpuContext>> = OnceLock::new();
@@ -2451,6 +2529,207 @@ mod tests {
             brush: Brush::Solid(Color::from_hex(0x44AAFF)),
         });
         compare_interior(&list, 64, 48, 3);
+    }
+
+    /// One glyph mask: a filled circle of coverage, 24x24.
+    fn circle_glyph() -> TextLayout {
+        use rih_text::{
+            FontId, FontMetrics, GlyphId, GlyphRaster, GlyphRun, PositionedGlyph, TextDirection,
+            TextLine,
+        };
+        let size = 24u32;
+        let mut coverage = Vec::with_capacity((size * size) as usize);
+        for y in 0..size {
+            for x in 0..size {
+                let dx = x as f32 - size as f32 * 0.5;
+                let dy = y as f32 - size as f32 * 0.5;
+                coverage.push(if (dx * dx + dy * dy).sqrt() < size as f32 * 0.45 {
+                    255
+                } else {
+                    0
+                });
+            }
+        }
+        TextLayout {
+            size: rih_core::Size::new(size as f32, size as f32),
+            metrics: FontMetrics {
+                ascent: size as f32,
+                descent: 0.0,
+                line_gap: 0.0,
+            },
+            lines: vec![TextLine {
+                source_range: 0..1,
+                baseline: size as f32,
+                advance: size as f32,
+                runs: vec![GlyphRun {
+                    font: FontId(0),
+                    direction: TextDirection::LeftToRight,
+                    source_range: 0..1,
+                    glyphs: vec![PositionedGlyph {
+                        id: GlyphId(1),
+                        cluster: 0,
+                        origin: Point::new(0.0, 0.0),
+                        advance: Point::new(size as f32, 0.0),
+                        raster: Some(GlyphRaster {
+                            width: size,
+                            height: size,
+                            offset: Point::new(0.0, 0.0),
+                            coverage,
+                        }),
+                    }],
+                }],
+            }],
+        }
+    }
+
+    /// A dense 1080p scene touching every supported primitive.
+    fn dense_scene() -> DisplayList {
+        let mut list = DisplayList::new();
+        // 24 gradient cards, each with a border and a soft shadow.
+        for row in 0..4 {
+            for column in 0..6 {
+                list.push(DrawCommand::FillRect {
+                    rect: Rect::new(
+                        20.0 + column as f32 * 320.0,
+                        20.0 + row as f32 * 260.0,
+                        300.0,
+                        240.0,
+                    ),
+                    brush: Brush::LinearGradient(LinearGradient {
+                        start: Point::new(0.0, 0.0),
+                        end: Point::new(1.0, 1.0),
+                        stops: vec![
+                            GradientStop::new(0.0, Color::from_hex(0x223366)),
+                            GradientStop::new(1.0, Color::from_hex(0x66AAFF)),
+                        ],
+                    }),
+                    radius: BorderRadius::all(16.0),
+                    border: Some(rih_render::Border {
+                        width: 2.0,
+                        color: Color::from_hex(0xFFFFFF),
+                    }),
+                    shadows: vec![rih_render::BoxShadow {
+                        offset_x: 0.0,
+                        offset_y: 8.0,
+                        blur_radius: 24.0,
+                        spread: 0.0,
+                        color: Color::rgba(0.0, 0.0, 0.0, 0.5),
+                    }],
+                    backdrop: None,
+                });
+            }
+        }
+        // A full-screen translucent layer of overlapping rounded rects.
+        list.push(DrawCommand::PushLayer {
+            opacity: 0.7,
+            transform: Transform2D::IDENTITY,
+        });
+        for index in 0..12 {
+            list.push(DrawCommand::FillRect {
+                rect: Rect::new(60.0 + index as f32 * 140.0, 120.0, 240.0, 500.0),
+                brush: Brush::Solid(Color::rgba(0.2, 0.6, 0.9, 0.6)),
+                radius: BorderRadius::all(24.0),
+                border: None,
+                shadows: Vec::new(),
+                backdrop: None,
+            });
+        }
+        list.push(DrawCommand::PopLayer);
+        // Text, a path and an image.
+        for index in 0..8 {
+            list.push(DrawCommand::DrawTextLayout {
+                origin: Point::new(40.0 + index as f32 * 90.0, 620.0),
+                text: "x".to_string(),
+                layout: circle_glyph(),
+                color: Color::WHITE,
+                fallback_font_size: 12.0,
+            });
+        }
+        let mut builder = rih_render::PathBuilder::new();
+        builder
+            .move_to(700.0, 620.0)
+            .line_to(1100.0, 660.0)
+            .line_to(760.0, 900.0)
+            .line_to(980.0, 560.0)
+            .line_to(560.0, 820.0)
+            .close();
+        list.push(DrawCommand::FillPath {
+            path: builder.build(),
+            brush: Brush::Solid(Color::from_hex(0xFF8844)),
+        });
+        list.push(DrawCommand::DrawImage {
+            rect: Rect::new(1200.0, 560.0, 400.0, 400.0),
+            image: std::sync::Arc::new(
+                rih_render::Image::solid(64, 64, Color::from_hex(0x33DD88)).expect("solid image"),
+            ),
+            radius: BorderRadius::all(32.0),
+            opacity: 0.9,
+        });
+        list
+    }
+
+    #[test]
+    #[ignore = "timing probe; run with --release --ignored --nocapture"]
+    fn dense_1080p_frame_time() {
+        let Some(context) = context() else {
+            return;
+        };
+        let list = dense_scene();
+        let frames = 10;
+
+        // GPU: render into an offscreen view and wait for completion each frame,
+        // so the measurement is execution time, not just encoding time.
+        let target = context.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("timing target"),
+            size: wgpu::Extent3d {
+                width: 1920,
+                height: 1080,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let wait = || {
+            let _ = context.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
+        };
+        for _ in 0..3 {
+            let _ = context.render_to_view(&list, &view, 1920, 1080, Color::BLACK);
+            wait();
+        }
+        let start = std::time::Instant::now();
+        for _ in 0..frames {
+            let _ = context.render_to_view(&list, &view, 1920, 1080, Color::BLACK);
+            wait();
+        }
+        let gpu = start.elapsed() / frames;
+
+        // Software reference on the same scene.
+        let mut software = Framebuffer::new(1920, 1080);
+        for _ in 0..2 {
+            software.clear(Color::BLACK);
+            rasterize(&list, &mut software);
+        }
+        let start = std::time::Instant::now();
+        for _ in 0..frames {
+            software.clear(Color::BLACK);
+            rasterize(&list, &mut software);
+        }
+        let cpu = start.elapsed() / frames;
+
+        println!("dense 1080p: gpu {gpu:?}, software {cpu:?}");
+        println!(
+            "budget is 12 ms; gpu under budget: {}",
+            gpu.as_secs_f64() < 0.012
+        );
     }
 
     #[test]
