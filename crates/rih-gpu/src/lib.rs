@@ -139,6 +139,11 @@ struct GlyphQuad {
 pub struct GpuContext {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// Pipelines are expensive to build and identical every frame, so they are
+    /// created once and reused for the life of the context.
+    pipeline_cache: std::sync::Mutex<std::collections::HashMap<String, wgpu::RenderPipeline>>,
+    shader_cache: std::sync::Mutex<std::collections::HashMap<String, wgpu::ShaderModule>>,
+    layout_cache: std::sync::Mutex<std::collections::HashMap<String, wgpu::BindGroupLayout>>,
 }
 
 impl GpuContext {
@@ -155,7 +160,13 @@ impl GpuContext {
         .ok()?;
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
-        Some(Self { device, queue })
+        Some(Self {
+            device,
+            queue,
+            pipeline_cache: Default::default(),
+            shader_cache: Default::default(),
+            layout_cache: Default::default(),
+        })
     }
 
     /// Renders `list` into an RGBA8 image of `width` x `height`, or returns `None`
@@ -197,7 +208,67 @@ impl GpuContext {
 
     /// Wraps an existing device and queue, for a surface-based presenter.
     pub fn from_parts(device: wgpu::Device, queue: wgpu::Queue) -> Self {
-        Self { device, queue }
+        Self {
+            device,
+            queue,
+            pipeline_cache: Default::default(),
+            shader_cache: Default::default(),
+            layout_cache: Default::default(),
+        }
+    }
+
+    /// Creates a pipeline the first time a label is seen and reuses it afterwards.
+    fn cached_pipeline(
+        &self,
+        label: &str,
+        descriptor: wgpu::RenderPipelineDescriptor<'_>,
+    ) -> wgpu::RenderPipeline {
+        let mut cache = self
+            .pipeline_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pipeline) = cache.get(label) {
+            return pipeline.clone();
+        }
+        let pipeline = self.device.create_render_pipeline(&descriptor);
+        cache.insert(label.to_string(), pipeline.clone());
+        pipeline
+    }
+
+    /// Compiles a shader module once per label and reuses it afterwards.
+    fn cached_shader(
+        &self,
+        label: &str,
+        descriptor: wgpu::ShaderModuleDescriptor<'_>,
+    ) -> wgpu::ShaderModule {
+        let mut cache = self
+            .shader_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(shader) = cache.get(label) {
+            return shader.clone();
+        }
+        let shader = self.device.create_shader_module(descriptor);
+        cache.insert(label.to_string(), shader.clone());
+        shader
+    }
+
+    /// Creates a bind group layout once per label and reuses it afterwards.
+    fn cached_layout(
+        &self,
+        label: &str,
+        descriptor: wgpu::BindGroupLayoutDescriptor<'_>,
+    ) -> wgpu::BindGroupLayout {
+        let mut cache = self
+            .layout_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(layout) = cache.get(label) {
+            return layout.clone();
+        }
+        let layout = self.device.create_bind_group_layout(&descriptor);
+        cache.insert(label.to_string(), layout.clone());
+        layout
     }
 
     /// Renders `list` into an externally owned view (for example a swapchain
@@ -793,28 +864,37 @@ impl GpuContext {
     ) -> FrameResources {
         let device = &self.device;
 
-        let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rih-gpu quad shader"),
-            source: wgpu::ShaderSource::Wgsl(QUAD_SHADER.into()),
-        });
-        let composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rih-gpu composite shader"),
-            source: wgpu::ShaderSource::Wgsl(COMPOSITE_SHADER.into()),
-        });
+        let quad_shader = self.cached_shader(
+            "quad_shader",
+            wgpu::ShaderModuleDescriptor {
+                label: Some("rih-gpu quad shader"),
+                source: wgpu::ShaderSource::Wgsl(QUAD_SHADER.into()),
+            },
+        );
+        let composite_shader = self.cached_shader(
+            "composite_shader",
+            wgpu::ShaderModuleDescriptor {
+                label: Some("rih-gpu composite shader"),
+                source: wgpu::ShaderSource::Wgsl(COMPOSITE_SHADER.into()),
+            },
+        );
 
-        let quad_bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("rih-gpu quad bind layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
+        let quad_bind_layout = self.cached_layout(
+            "quad_bind_layout",
+            wgpu::BindGroupLayoutDescriptor {
+                label: Some("rih-gpu quad bind layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            },
+        );
         let composite_bind_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("rih-gpu composite bind layout"),
@@ -859,81 +939,87 @@ impl GpuContext {
             immediate_size: 0,
         });
 
-        let quad_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("rih-gpu quad pipeline"),
-            layout: Some(&quad_layout),
-            vertex: wgpu::VertexState {
-                module: &quad_shader,
-                entry_point: Some("vs_quad"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: (28 * 4) as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
-                        3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
-                        6 => Float32x4
-                    ],
-                })],
+        let quad_pipeline = self.cached_pipeline(
+            "quad_pipeline",
+            wgpu::RenderPipelineDescriptor {
+                label: Some("rih-gpu quad pipeline"),
+                layout: Some(&quad_layout),
+                vertex: wgpu::VertexState {
+                    module: &quad_shader,
+                    entry_point: Some("vs_quad"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: (28 * 4) as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
+                            3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
+                            6 => Float32x4
+                        ],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &quad_shader,
+                    entry_point: Some("fs_quad"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &quad_shader,
-                entry_point: Some("fs_quad"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let composite_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("rih-gpu composite pipeline"),
-            layout: Some(&composite_layout),
-            vertex: wgpu::VertexState {
-                module: &composite_shader,
-                entry_point: Some("vs_composite"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: (8 * 4) as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
-                })],
+        );
+        let composite_pipeline = self.cached_pipeline(
+            "composite_pipeline",
+            wgpu::RenderPipelineDescriptor {
+                label: Some("rih-gpu composite pipeline"),
+                layout: Some(&composite_layout),
+                vertex: wgpu::VertexState {
+                    module: &composite_shader,
+                    entry_point: Some("vs_composite"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: (8 * 4) as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &composite_shader,
+                    entry_point: Some("fs_composite"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        // The layer texture holds premultiplied color, so composite
+                        // with premultiplied source-over.
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &composite_shader,
-                entry_point: Some("fs_composite"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    // The layer texture holds premultiplied color, so composite
-                    // with premultiplied source-over.
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
 
         let quad_data = quads
             .iter()
@@ -957,10 +1043,13 @@ impl GpuContext {
 
         // Glyph atlas: one shelf-packed R8 texture per frame (caching is future work).
         const ATLAS_SIZE: u32 = 2048;
-        let text_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rih-gpu text shader"),
-            source: wgpu::ShaderSource::Wgsl(TEXT_SHADER.into()),
-        });
+        let text_shader = self.cached_shader(
+            "text_shader",
+            wgpu::ShaderModuleDescriptor {
+                label: Some("rih-gpu text shader"),
+                source: wgpu::ShaderSource::Wgsl(TEXT_SHADER.into()),
+            },
+        );
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rih-gpu glyph atlas"),
             size: wgpu::Extent3d {
@@ -1061,74 +1150,83 @@ impl GpuContext {
                 usage: wgpu::BufferUsages::VERTEX,
             },
         );
-        let text_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("rih-gpu text pipeline"),
-            layout: Some(&composite_layout),
-            vertex: wgpu::VertexState {
-                module: &text_shader,
-                entry_point: Some("vs_text"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: (12 * 4) as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x4, 1 => Float32x4, 2 => Float32x4
-                    ],
-                })],
+        let text_pipeline = self.cached_pipeline(
+            "text_pipeline",
+            wgpu::RenderPipelineDescriptor {
+                label: Some("rih-gpu text pipeline"),
+                layout: Some(&composite_layout),
+                vertex: wgpu::VertexState {
+                    module: &text_shader,
+                    entry_point: Some("vs_text"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: (12 * 4) as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x4, 1 => Float32x4, 2 => Float32x4
+                        ],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &text_shader,
+                    entry_point: Some("fs_text"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &text_shader,
-                entry_point: Some("fs_text"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
 
         // Images: one texture per drawn image (deduplication is future work).
-        let image_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rih-gpu image shader"),
-            source: wgpu::ShaderSource::Wgsl(IMAGE_SHADER.into()),
-        });
-        let image_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("rih-gpu image pipeline"),
-            layout: Some(&composite_layout),
-            vertex: wgpu::VertexState {
-                module: &image_shader,
-                entry_point: Some("vs_image"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: (12 * 4) as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x4, 1 => Float32x4, 2 => Float32x4
-                    ],
-                })],
+        let image_shader = self.cached_shader(
+            "image_shader",
+            wgpu::ShaderModuleDescriptor {
+                label: Some("rih-gpu image shader"),
+                source: wgpu::ShaderSource::Wgsl(IMAGE_SHADER.into()),
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &image_shader,
-                entry_point: Some("fs_image"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
+        let image_pipeline = self.cached_pipeline(
+            "image_pipeline",
+            wgpu::RenderPipelineDescriptor {
+                label: Some("rih-gpu image pipeline"),
+                layout: Some(&composite_layout),
+                vertex: wgpu::VertexState {
+                    module: &image_shader,
+                    entry_point: Some("vs_image"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: (12 * 4) as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x4, 1 => Float32x4, 2 => Float32x4
+                        ],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &image_shader,
+                    entry_point: Some("fs_image"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            },
+        );
         let mut image_views = Vec::with_capacity(images.len());
         let mut image_data: Vec<f32> = Vec::with_capacity(images.len() * 12);
         for image in images {
@@ -1198,12 +1296,16 @@ impl GpuContext {
         );
 
         // Paths: mark the interior in the stencil, then cover it with the brush.
-        let path_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rih-gpu path shader"),
-            source: wgpu::ShaderSource::Wgsl(PATH_SHADER.into()),
-        });
-        let path_stencil_pipeline =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let path_shader = self.cached_shader(
+            "path_shader",
+            wgpu::ShaderModuleDescriptor {
+                label: Some("rih-gpu path shader"),
+                source: wgpu::ShaderSource::Wgsl(PATH_SHADER.into()),
+            },
+        );
+        let path_stencil_pipeline = self.cached_pipeline(
+            "path_stencil_pipeline",
+            wgpu::RenderPipelineDescriptor {
                 label: Some("rih-gpu path stencil"),
                 layout: Some(&quad_layout),
                 vertex: wgpu::VertexState {
@@ -1232,145 +1334,167 @@ impl GpuContext {
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
-            });
-        let path_cover_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("rih-gpu path cover"),
-            layout: Some(&quad_layout),
-            vertex: wgpu::VertexState {
-                module: &quad_shader,
-                entry_point: Some("vs_quad"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: (28 * 4) as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
-                        3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
-                        6 => Float32x4
-                    ],
-                })],
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &quad_shader,
-                entry_point: Some("fs_quad"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(stencil_state(true, false, wgpu::StencilOperation::Keep)),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
+        let path_cover_pipeline = self.cached_pipeline(
+            "path_cover_pipeline",
+            wgpu::RenderPipelineDescriptor {
+                label: Some("rih-gpu path cover"),
+                layout: Some(&quad_layout),
+                vertex: wgpu::VertexState {
+                    module: &quad_shader,
+                    entry_point: Some("vs_quad"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: (28 * 4) as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
+                            3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
+                            6 => Float32x4
+                        ],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &quad_shader,
+                    entry_point: Some("fs_quad"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(stencil_state(true, false, wgpu::StencilOperation::Keep)),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            },
+        );
 
         // Backdrop blur: copy, separable box blur, then a masked panel.
-        let blur_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rih-gpu blur shader"),
-            source: wgpu::ShaderSource::Wgsl(BLUR_SHADER.into()),
-        });
-        let blur_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("rih-gpu blur pipeline"),
-            layout: Some(&composite_layout),
-            vertex: wgpu::VertexState {
-                module: &blur_shader,
-                entry_point: Some("vs_blur"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[],
+        let blur_shader = self.cached_shader(
+            "blur_shader",
+            wgpu::ShaderModuleDescriptor {
+                label: Some("rih-gpu blur shader"),
+                source: wgpu::ShaderSource::Wgsl(BLUR_SHADER.into()),
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &blur_shader,
-                entry_point: Some("fs_blur"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let backdrop_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rih-gpu backdrop shader"),
-            source: wgpu::ShaderSource::Wgsl(BACKDROP_SHADER.into()),
-        });
-        let backdrop_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("rih-gpu backdrop pipeline"),
-            layout: Some(&composite_layout),
-            vertex: wgpu::VertexState {
-                module: &backdrop_shader,
-                entry_point: Some("vs_backdrop"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: (28 * 4) as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
-                        3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
-                        6 => Float32x4
-                    ],
-                })],
+        );
+        let blur_pipeline = self.cached_pipeline(
+            "blur_pipeline",
+            wgpu::RenderPipelineDescriptor {
+                label: Some("rih-gpu blur pipeline"),
+                layout: Some(&composite_layout),
+                vertex: wgpu::VertexState {
+                    module: &blur_shader,
+                    entry_point: Some("vs_blur"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &blur_shader,
+                    entry_point: Some("fs_blur"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &backdrop_shader,
-                entry_point: Some("fs_backdrop"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
+        let backdrop_shader = self.cached_shader(
+            "backdrop_shader",
+            wgpu::ShaderModuleDescriptor {
+                label: Some("rih-gpu backdrop shader"),
+                source: wgpu::ShaderSource::Wgsl(BACKDROP_SHADER.into()),
+            },
+        );
+        let backdrop_pipeline = self.cached_pipeline(
+            "backdrop_pipeline",
+            wgpu::RenderPipelineDescriptor {
+                label: Some("rih-gpu backdrop pipeline"),
+                layout: Some(&composite_layout),
+                vertex: wgpu::VertexState {
+                    module: &backdrop_shader,
+                    entry_point: Some("vs_backdrop"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: (28 * 4) as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
+                            3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
+                            6 => Float32x4
+                        ],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &backdrop_shader,
+                    entry_point: Some("fs_backdrop"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            },
+        );
 
         // Strokes: one capsule instance per path segment.
-        let stroke_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rih-gpu stroke shader"),
-            source: wgpu::ShaderSource::Wgsl(STROKE_SHADER.into()),
-        });
-        let stroke_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("rih-gpu stroke pipeline"),
-            layout: Some(&quad_layout),
-            vertex: wgpu::VertexState {
-                module: &stroke_shader,
-                entry_point: Some("vs_stroke"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: (12 * 4) as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x4, 1 => Float32x4, 2 => Float32x4
-                    ],
-                })],
+        let stroke_shader = self.cached_shader(
+            "stroke_shader",
+            wgpu::ShaderModuleDescriptor {
+                label: Some("rih-gpu stroke shader"),
+                source: wgpu::ShaderSource::Wgsl(STROKE_SHADER.into()),
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &stroke_shader,
-                entry_point: Some("fs_stroke"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
+        let stroke_pipeline = self.cached_pipeline(
+            "stroke_pipeline",
+            wgpu::RenderPipelineDescriptor {
+                label: Some("rih-gpu stroke pipeline"),
+                layout: Some(&quad_layout),
+                vertex: wgpu::VertexState {
+                    module: &stroke_shader,
+                    entry_point: Some("vs_stroke"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: (12 * 4) as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x4, 1 => Float32x4, 2 => Float32x4
+                        ],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &stroke_shader,
+                    entry_point: Some("fs_stroke"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(stencil_state(false, false, wgpu::StencilOperation::Keep)),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            },
+        );
         let stroke_data = strokes
             .iter()
             .flat_map(|segment| {
@@ -3682,6 +3806,41 @@ mod tests {
         );
     }
 
+    /// Copies `list`, optionally stripping shadows and making layers opaque, to
+    /// attribute frame time to a feature.
+    fn strip(list: &DisplayList, opaque_layers: bool, remove_shadows: bool) -> DisplayList {
+        let mut out = DisplayList::new();
+        for command in list.commands() {
+            match command {
+                DrawCommand::FillRect {
+                    rect,
+                    brush,
+                    radius,
+                    border,
+                    shadows,
+                    backdrop,
+                } => out.push(DrawCommand::FillRect {
+                    rect: *rect,
+                    brush: brush.clone(),
+                    radius: *radius,
+                    border: *border,
+                    shadows: if remove_shadows {
+                        Vec::new()
+                    } else {
+                        shadows.clone()
+                    },
+                    backdrop: *backdrop,
+                }),
+                DrawCommand::PushLayer { opacity, transform } => out.push(DrawCommand::PushLayer {
+                    opacity: if opaque_layers { 1.0 } else { *opacity },
+                    transform: *transform,
+                }),
+                other => out.push(other.clone()),
+            }
+        }
+        out
+    }
+
     #[test]
     #[ignore = "timing probe; run with --release --ignored --nocapture"]
     fn mixed_dashboard_1080p_gpu_frame_time() {
@@ -3694,6 +3853,33 @@ mod tests {
         let list = rih_render::benchmark::mixed_dashboard_scaled(1920, 1080);
         let gpu = time_gpu(context, &list, 1920, 1080);
         println!("mixed dashboard 1080p (GPU): {gpu:?}");
+
+        // Where does the time go? Time stripped-down variants of the same scene.
+        let without_shadows = strip(&list, false, true);
+        println!(
+            "  without shadows: {:?}",
+            time_gpu(context, &without_shadows, 1920, 1080)
+        );
+        let opaque_layers = strip(&list, true, false);
+        println!(
+            "  opaque layers:   {:?}",
+            time_gpu(context, &opaque_layers, 1920, 1080)
+        );
+        // Setup floor: one small rectangle on the same surface.
+        let mut tiny = DisplayList::new();
+        tiny.push(DrawCommand::FillRect {
+            rect: Rect::new(10.0, 10.0, 40.0, 40.0),
+            brush: Brush::Solid(Color::WHITE),
+            radius: BorderRadius::ZERO,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        println!(
+            "  one small rect:  {:?}",
+            time_gpu(context, &tiny, 1920, 1080)
+        );
+
         println!(
             "budget is 12 ms; gpu under budget: {}",
             gpu.as_secs_f64() < 0.012
