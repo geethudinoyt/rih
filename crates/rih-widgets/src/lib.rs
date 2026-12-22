@@ -269,8 +269,8 @@ impl UiApp {
             Point::ZERO,
         );
         #[cfg(debug_assertions)]
-        if let Err(error) = semantic_root.validate_tree() {
-            panic!("invalid semantic tree emitted by widgets: {error}");
+        if let Err(error) = semantic_root.validate_accessible_tree() {
+            panic!("inaccessible semantic tree emitted by widgets: {error}");
         }
 
         FrameOutput {
@@ -1123,7 +1123,7 @@ mod tests {
     #[test]
     fn text_field_edits_ime_input_and_supports_semantic_value_updates() {
         let root = Container::new("root")
-            .with_child(TextField::new("search", "").with_placeholder("Search"));
+            .with_child(TextField::new("search", "").with_accessible_label("search").with_placeholder("Search"));
         let mut app = UiApp::new(root);
         assert!(app.set_value("search", "temporary"));
         assert!(app.set_value("search", ""));
@@ -1180,7 +1180,7 @@ mod tests {
             text: Rc::clone(&text),
             writable: true,
         };
-        let root = Container::new("root").with_child(TextField::new("edit", "a🌏"));
+        let root = Container::new("root").with_child(TextField::new("edit", "a🌏").with_accessible_label("edit"));
         let mut app = UiApp::new(root).with_clipboard(clipboard);
         app.render_frame(Size::new(240.0, 60.0));
         assert!(app.perform_action("edit", SemanticAction::Focus));
@@ -1231,7 +1231,7 @@ mod tests {
         );
 
         let failing_text = Rc::new(RefCell::new(String::new()));
-        let root = Container::new("root").with_child(TextField::new("edit", "keep"));
+        let root = Container::new("root").with_child(TextField::new("edit", "keep").with_accessible_label("edit"));
         let mut app = UiApp::new(root).with_clipboard(MemoryClipboard {
             text: failing_text,
             writable: false,
@@ -1252,7 +1252,7 @@ mod tests {
 
     #[test]
     fn text_field_mouse_drag_selects_text_for_replacement() {
-        let root = Container::new("root").with_child(TextField::new("editor", "abcd"));
+        let root = Container::new("root").with_child(TextField::new("editor", "abcd").with_accessible_label("editor"));
         let mut app = UiApp::new(root);
         app.render_frame(Size::new(300.0, 60.0));
         let pointer = |x, button| PointerEvent {
@@ -1626,7 +1626,7 @@ mod tests {
     #[test]
     fn cursor_at_follows_the_topmost_widget() {
         let root = Container::new("root")
-            .with_child(TextField::new("field", "text"))
+            .with_child(TextField::new("field", "text").with_accessible_label("field"))
             .with_child(Button::new("button", "Go"));
         let mut app = UiApp::new(root);
         app.render_frame(Size::new(300.0, 80.0));

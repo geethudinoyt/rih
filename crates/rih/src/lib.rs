@@ -129,7 +129,7 @@ mod text_pipeline_tests {
             .expect("mixed-script layout should expose an affinity-distinct boundary");
         assert!(index > 0);
 
-        let field = TextField::new("mixed", source)
+        let field = TextField::new("mixed", source).with_accessible_label("mixed")
             .with_shared_shaper(shaper)
             .with_text_style(style);
         let root = Container::new("root").with_child(field);
@@ -169,7 +169,7 @@ mod text_pipeline_tests {
     #[test]
     fn cosmic_shaper_drives_text_field_rendering_and_semantics() {
         let root = Container::new("root").with_child(
-            TextField::new("field", "office café").with_shaper(CosmicTextShaper::new()),
+            TextField::new("field", "office café").with_accessible_label("field").with_shaper(CosmicTextShaper::new()),
         );
         let mut app = UiApp::new(root);
         let frame = app.render_frame(Size::new(300.0, 60.0));
