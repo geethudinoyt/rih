@@ -174,6 +174,8 @@ struct Model {
     playlists: Vec<Playlist>,
     /// Whether search results are grouped by artist.
     group_results: bool,
+    /// Playlist that "+" on a search row adds to.
+    save_target: Option<usize>,
     /// Favorited tracks, persisted next to the library.
     likes: Vec<Row>,
     /// Playlist whose tracks are shown for editing.
@@ -205,6 +207,7 @@ impl Default for Model {
             queue: Vec::new(),
             playlists: Vec::new(),
             group_results: false,
+            save_target: None,
             likes: Vec::new(),
             open_playlist: None,
             current: None,
@@ -1436,6 +1439,32 @@ fn revision_list(
     })
 }
 
+/// A `Dynamic` row rebuilt whenever the model revision changes.
+fn revision_row(
+    model: Shared,
+    id: &'static str,
+    build_items: impl Fn(&Model) -> Vec<Box<dyn Widget>> + 'static,
+) -> Dynamic {
+    let list_model = Rc::clone(&model);
+    Dynamic::new(id, move || {
+        let model = list_model.borrow();
+        let revision = model.revision;
+        let mut row = Container::new(format!("{id}-row")).with_style(LayoutStyle {
+            direction: FlexDirection::Row,
+            align_items: AlignItems::Center,
+            gap: Tokens::dark().space_xs,
+            auto_size: true,
+            ..LayoutStyle::default()
+        });
+        row.children = build_items(&model);
+        (revision, Box::new(row) as Box<dyn Widget>)
+    })
+    .with_style(LayoutStyle {
+        auto_size: true,
+        ..LayoutStyle::default()
+    })
+}
+
 fn home_screen(model: Shared) -> Container {
     let tokens = Tokens::dark();
     screen_column("home")
@@ -1613,6 +1642,40 @@ fn search_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 .with_child(search)
                 .with_child(group),
         )
+        .with_child({
+            let chip_model = Rc::clone(&model);
+            revision_row(Rc::clone(&model), "search-targets", move |model_ref| {
+                if model_ref.playlists.is_empty() {
+                    return Vec::new();
+                }
+                let tokens = Tokens::dark();
+                let mut items: Vec<Box<dyn Widget>> = vec![Box::new(
+                    Text::new("target-hint", "Add to:")
+                        .with_color(tokens.text_muted)
+                        .with_size(tokens.text_caption),
+                )];
+                items.extend(
+                    model_ref
+                        .playlists
+                        .iter()
+                        .enumerate()
+                        .map(|(index, playlist)| {
+                            let click_model = Rc::clone(&chip_model);
+                            Box::new(
+                                Chip::new(format!("save-target-{index}"), playlist.name.clone())
+                                    .with_tokens(Tokens::dark())
+                                    .selected(model_ref.save_target == Some(index))
+                                    .on_click(move |_selected| {
+                                        let mut model = click_model.borrow_mut();
+                                        model.save_target = Some(index);
+                                        model.revision += 1;
+                                    }),
+                            ) as Box<dyn Widget>
+                        }),
+                );
+                items
+            })
+        })
         .with_child(results)
 }
 
@@ -2383,6 +2446,26 @@ impl Rows {
         self.model.borrow().display_rows()
     }
 
+    fn add_to_target(&self, index: usize) -> bool {
+        let mut model = self.model.borrow_mut();
+        let Some(target) = model.save_target else {
+            return false;
+        };
+        let Some(row) = model.display_rows().get(index).cloned() else {
+            return false;
+        };
+        let Some(playlist) = model.playlists.get_mut(target) else {
+            return false;
+        };
+        if playlist.rows.iter().any(|existing| existing.url == row.url) {
+            return false;
+        }
+        playlist.rows.push(row);
+        model.revision += 1;
+        save_playlists(&model.playlists);
+        true
+    }
+
     fn row_at(&self, bounds: Rect, point: Point) -> Option<usize> {
         if !bounds.contains(point) {
             return None;
@@ -2485,7 +2568,7 @@ impl Widget for Rows {
                     .layout_for(&row.duration, 11.0)
                     .map(|layout| layout.size.width)
                     .unwrap_or(0.0);
-                let x = bounds.max_x() - width - 12.0;
+                let x = bounds.max_x() - width - 34.0;
                 match self.layout_for(&row.duration, 11.0) {
                     Some(layout) => list.push(DrawCommand::DrawTextLayout {
                         origin: Point::new(x, y + 3.0),
@@ -2504,6 +2587,20 @@ impl Widget for Rows {
             }
             y += 30.0;
         }
+        if !rows.is_empty() {
+            // The add affordance for each row's right strip.
+            let mut marker_y = bounds.origin.y + 6.0;
+            for _ in &rows {
+                push_text(
+                    list,
+                    Point::new(bounds.max_x() - 22.0, marker_y + 3.0),
+                    "+",
+                    13.0,
+                    Color::from_hex(0x6B7488),
+                );
+                marker_y += 30.0;
+            }
+        }
         if rows.is_empty() {
             list.push(DrawCommand::DrawText {
                 origin: Point::new(bounds.origin.x + 10.0, y + 4.0),
@@ -2521,6 +2618,10 @@ impl Widget for Rows {
             {
                 if let Some(index) = self.row_at(bounds, pointer.position) {
                     self.selected = index;
+                    // The rightmost strip adds to the target playlist instead of playing.
+                    if pointer.position.x >= bounds.max_x() - 30.0 && self.add_to_target(index) {
+                        return true;
+                    }
                     self.play(index);
                     return true;
                 }
@@ -3601,8 +3702,16 @@ fn decode_library(text: &str) -> Vec<Row> {
         .collect()
 }
 
+/// Tests never write a real user library to disk.
+fn persistence_allowed() -> bool {
+    !cfg!(test)
+}
+
 fn save_library(rows: &[Row]) {
     let path = library_path();
+    if !persistence_allowed() {
+        return;
+    }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -3621,6 +3730,9 @@ fn likes_path() -> PathBuf {
 
 fn save_likes(rows: &[Row]) {
     let path = likes_path();
+    if !persistence_allowed() {
+        return;
+    }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -3711,6 +3823,9 @@ fn decode_playlists(text: &str) -> Vec<Playlist> {
 
 fn save_playlists(playlists: &[Playlist]) {
     let path = playlists_path();
+    if !persistence_allowed() {
+        return;
+    }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -4541,6 +4656,37 @@ mod tests {
         assert!(decode_library("").is_empty());
         // Malformed lines are skipped rather than panicking.
         assert!(decode_library("no-tab-here\n\tonly-title").is_empty());
+    }
+
+    #[test]
+    fn a_search_row_adds_to_the_target_playlist_from_the_add_strip() {
+        let model = demo_model();
+        {
+            let mut model_ref = model.borrow_mut();
+            model_ref.screen = Screen::Search;
+            model_ref.save_target = Some(0);
+        }
+        let before = model.borrow().playlists[0].rows.len();
+
+        let mut app = UiApp::new(build(Rc::clone(&model), None));
+        let frame = app.render_frame(Size::new(960.0, 640.0));
+        let rows = bounds_of(&frame.semantic_root, "rows").expect("results list");
+        // Row 3 (Golden Hour) is not in the playlist yet; click its add strip.
+        let position = Point::new(rows.max_x() - 8.0, rows.origin.y + 6.0 + 30.0 * 3.0 + 15.0);
+        assert!(app.dispatch_event(&Event::PointerDown(PointerEvent {
+            id: 1,
+            kind: PointerKind::Mouse,
+            position,
+            button: Some(PointerButton::Primary),
+            modifiers: Modifiers::default(),
+        })));
+
+        let model_ref = model.borrow();
+        assert_eq!(model_ref.playlists[0].rows.len(), before + 1);
+        assert!(model_ref.playlists[0]
+            .rows
+            .iter()
+            .any(|row| row.title == "Golden Hour"));
     }
 
     #[test]
