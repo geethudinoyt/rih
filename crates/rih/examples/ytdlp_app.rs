@@ -776,6 +776,30 @@ fn next_index(current: usize, len: usize, shuffle: bool, repeat: bool, seed: u64
     (current + 1 < len).then_some(current + 1)
 }
 
+/// Moves a queue entry to `to`, keeping `current` on the same track, and persists
+/// the library. Returns whether anything moved.
+fn move_in_queue(model: &mut Model, from: usize, to: usize) -> bool {
+    let len = model.queue.len();
+    if from >= len || to >= len || from == to {
+        return false;
+    }
+    let row = model.queue.remove(from);
+    model.queue.insert(to, row);
+    if let Some(current) = model.current {
+        model.current = Some(if current == from {
+            to
+        } else if from < current && to >= current {
+            current - 1
+        } else if from > current && to <= current {
+            current + 1
+        } else {
+            current
+        });
+    }
+    model.revision += 1;
+    true
+}
+
 /// Returns the next queue index when the current track finished on its own.
 fn next_after_finish(model: &Model) -> Option<usize> {
     let playback = model.playback.as_ref()?;
@@ -1295,17 +1319,42 @@ fn queue_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 let click_runtime = item_runtime.clone();
                 let current = model_ref.current == Some(index);
                 let tokens = Tokens::dark();
-                let item = ListItem::new(format!("queue-{index}"), row.title.clone())
+                let mut item = ListItem::new(format!("queue-{index}"), row.title.clone())
                     .with_subtitle(if current { "Now playing" } else { "In queue" })
                     .with_trailing(format!("{}", index + 1))
                     .with_tokens(tokens)
                     .on_click(move || start_play(&click_model, index, &click_runtime));
-                let mut wrapper = Container::new(format!("queue-wrap-{index}"))
-                    .with_style(LayoutStyle {
+                // Fill the row so the reorder buttons sit at the right edge.
+                item.style.flex_grow = 1.0;
+
+                let up_model = Rc::clone(&item_model);
+                let up =
+                    step_button(format!("queue-up-{index}"), "^", tokens).on_click(move || {
+                        let mut model = up_model.borrow_mut();
+                        if move_in_queue(&mut model, index, index.saturating_sub(1)) {
+                            save_library(&model.queue);
+                        }
+                    });
+                let down_model = Rc::clone(&item_model);
+                let down =
+                    step_button(format!("queue-down-{index}"), "v", tokens).on_click(move || {
+                        let mut model = down_model.borrow_mut();
+                        if move_in_queue(&mut model, index, index + 1) {
+                            save_library(&model.queue);
+                        }
+                    });
+
+                let mut wrapper =
+                    Container::new(format!("queue-wrap-{index}")).with_style(LayoutStyle {
+                        direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        gap: 4.0,
                         auto_size: true,
                         ..LayoutStyle::default()
-                    })
-                    .with_child(item);
+                    });
+                wrapper.children.push(Box::new(item));
+                wrapper.children.push(Box::new(up));
+                wrapper.children.push(Box::new(down));
 
                 if current {
                     wrapper = wrapper.with_background(tokens.surface_raised);
@@ -1327,6 +1376,13 @@ fn queue_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 .with_accessible_label("Queue")
                 .with_child(list),
         )
+}
+
+fn step_button(id: String, label: &str, tokens: Tokens) -> Button {
+    let mut button = Button::new(id, label).with_tokens(tokens);
+    button.style.width = Some(28.0);
+    button.style.height = Some(28.0);
+    button
 }
 
 struct Rows {
@@ -2684,6 +2740,28 @@ mod tests {
             .finished
             .store(true, Ordering::Relaxed);
         assert!(next_after_finish(&model_ref).is_none());
+    }
+
+    #[test]
+    fn moving_queue_entries_keeps_the_current_track() {
+        let model = demo_model();
+        let mut model_ref = model.borrow_mut();
+        assert_eq!(model_ref.current, Some(0));
+        let first_url = model_ref.queue[0].url.clone();
+
+        // Move the current track down two spots.
+        assert!(move_in_queue(&mut model_ref, 0, 2));
+        assert_eq!(model_ref.current, Some(2));
+        assert_eq!(model_ref.queue[2].url, first_url);
+
+        // Moving an entry from below the current one to the top shifts current down.
+        assert!(move_in_queue(&mut model_ref, 3, 0));
+        assert_eq!(model_ref.current, Some(3));
+        assert_eq!(model_ref.queue[3].url, first_url);
+
+        // Out-of-range and no-op moves are ignored.
+        assert!(!move_in_queue(&mut model_ref, 0, 100));
+        assert!(!move_in_queue(&mut model_ref, 2, 2));
     }
 
     #[test]
