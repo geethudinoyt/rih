@@ -947,6 +947,28 @@ fn move_in_queue(model: &mut Model, from: usize, to: usize) -> bool {
     true
 }
 
+/// Removes a queue entry. If it was the playing track, playback stops; otherwise
+/// `current` keeps pointing at the same song. Returns whether anything was removed.
+fn remove_from_queue(model: &mut Model, index: usize) -> bool {
+    if index >= model.queue.len() {
+        return false;
+    }
+    model.queue.remove(index);
+    if let Some(current) = model.current {
+        if current == index {
+            if let Some(playback) = &model.playback {
+                playback.stop.store(true, Ordering::Relaxed);
+            }
+            model.playback = None;
+            model.current = (!model.queue.is_empty()).then(|| index.min(model.queue.len() - 1));
+        } else if current > index {
+            model.current = Some(current - 1);
+        }
+    }
+    model.revision += 1;
+    true
+}
+
 /// Moves a playlist to a new position, keeping the open playlist and save target
 /// pointing at the same entries. Returns whether anything moved.
 fn move_playlist(model: &mut Model, from: usize, to: usize) -> bool {
@@ -2488,6 +2510,22 @@ impl Widget for TrackList {
                     self.activate(self.selected_index());
                     true
                 }
+                "Delete" | "Backspace" => {
+                    let selected = self.selected_index();
+                    match self.source {
+                        TrackSource::Queue => {
+                            let mut model = self.model.borrow_mut();
+                            if remove_from_queue(&mut model, selected) {
+                                save_library(&model.queue);
+                            }
+                            true
+                        }
+                        TrackSource::Playlist(_) => {
+                            self.remove(selected);
+                            true
+                        }
+                    }
+                }
                 _ => false,
             },
             _ => false,
@@ -2529,7 +2567,7 @@ fn queue_screen(model: Shared, runtime: Option<Runtime>) -> Container {
         .with_child(
             Text::new(
                 "queue-hint",
-                "Click to play Â· drag to reorder Â· Ctrl+arrow from the keyboard",
+                "Click to play · drag to reorder · Delete removes · Ctrl+arrow from the keyboard",
             )
             .with_color(tokens.text_muted)
             .with_size(tokens.text_caption),
@@ -4754,6 +4792,27 @@ mod tests {
         let big = bounds_of(&semantics, "now-art").unwrap();
         let small = bounds_of(&semantics, "player-art").unwrap();
         assert!(big.size.width > small.size.width);
+    }
+
+    #[test]
+    fn removing_queue_entries_tracks_the_current_track() {
+        let model = demo_model();
+        let mut model_ref = model.borrow_mut();
+        let playback = model_ref.playback.clone().unwrap();
+        let removed = model_ref.queue[0].title.clone();
+
+        // Removing the playing track stops playback and clamps the index.
+        assert!(remove_from_queue(&mut model_ref, 0));
+        assert!(playback.stop.load(Ordering::Relaxed));
+        assert!(model_ref.playback.is_none());
+        assert_eq!(model_ref.current, Some(0));
+        assert!(model_ref.queue.iter().all(|row| row.title != removed));
+
+        // Removing before the current track shifts the index down.
+        model_ref.current = Some(2);
+        assert!(remove_from_queue(&mut model_ref, 0));
+        assert_eq!(model_ref.current, Some(1));
+        assert!(!remove_from_queue(&mut model_ref, 99));
     }
 
     #[test]
