@@ -7,6 +7,7 @@ pub mod image;
 pub mod scrollable;
 pub mod text;
 pub mod text_field;
+pub mod theme;
 
 pub use button::Button;
 pub use canvas::CustomCanvas;
@@ -15,6 +16,9 @@ pub use image::ImageView;
 pub use scrollable::Scrollable;
 pub use text::Text;
 pub use text_field::TextField;
+pub use theme::Tokens;
+
+use std::time::Duration;
 
 use rih_core::{Event, KeyEvent, Point, Rect, Size};
 use rih_layout::{LayoutStyle, LayoutTree, NodeId};
@@ -97,6 +101,14 @@ pub trait Widget {
     /// Receives this frame's computed bounds and its direct children's bounds after
     /// layout, so a widget can react to measured geometry (for example to clamp scroll).
     fn on_layout(&mut self, _bounds: Rect, _children: &[Rect]) {}
+
+    /// Advances time-based state (transitions, springs) by `delta`.
+    ///
+    /// Returns `true` while the widget is still animating, so the frame loop can
+    /// keep ticking and stop once every widget has settled.
+    fn on_tick(&mut self, _delta: Duration) -> bool {
+        false
+    }
 }
 
 /// Output of a single UI frame: visual `DisplayList` + AI-native `SemanticNode` tree.
@@ -219,6 +231,24 @@ impl UiApp {
             &mut cursor,
             Point::ZERO,
         )
+    }
+
+    /// Advances every widget's time-based state by `delta`.
+    ///
+    /// Returns `true` while anything is still animating; the caller should keep
+    /// requesting frame ticks until it returns `false`. Non-positive or non-finite
+    /// deltas are ignored.
+    pub fn tick(&mut self, delta: Duration) -> bool {
+        if self.root_node.is_none() {
+            return false;
+        }
+        let seconds = delta.as_secs_f32();
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return false;
+        }
+        let mut animating = false;
+        tick_recursive(self.root.as_mut(), delta, &mut animating);
+        animating
     }
 
     fn dispatch_clipboard_shortcut(&mut self, key: &KeyEvent) -> bool {
@@ -707,6 +737,15 @@ fn intersect_clip(clip: Option<Rect>, next: Option<Rect>) -> Option<Rect> {
     }
 }
 
+fn tick_recursive(widget: &mut dyn Widget, delta: Duration, animating: &mut bool) {
+    if widget.on_tick(delta) {
+        *animating = true;
+    }
+    for child in widget.children_mut() {
+        tick_recursive(child.as_mut(), delta, animating);
+    }
+}
+
 /// Walks the widget tree after layout, handing each widget its own bounds and its direct
 /// children's bounds. Bounds are indexed in the same pre-order the layout tree was built in,
 /// so a widget's children occupy the contiguous slice after it, sized by `subtree_sizes`.
@@ -736,7 +775,7 @@ mod tests {
         Color, KeyEvent, Modifiers, Point, PointerButton, PointerEvent, PointerKind, Signal,
     };
     use rih_layout::{Edges, FlexDirection};
-    use rih_render::{rasterize, DrawCommand, Framebuffer, SemanticAction, SemanticRole};
+    use rih_render::{rasterize, Brush, DrawCommand, Framebuffer, SemanticAction, SemanticRole};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -1399,5 +1438,56 @@ mod tests {
                 .y,
             -450.0
         );
+    }
+
+    fn first_rect_brush(frame: &FrameOutput) -> Option<Brush> {
+        frame.display_list.commands().iter().find_map(|command| {
+            if let DrawCommand::FillRect { brush, .. } = command {
+                Some(brush.clone())
+            } else {
+                None
+            }
+        })
+    }
+
+    #[test]
+    fn ticking_animates_button_hover_and_then_settles() {
+        let root = Container::new("root").with_child(Button::new("go", "Go"));
+        let mut app = UiApp::new(root);
+        let initial = app.render_frame(Size::new(200.0, 60.0));
+        let resting_brush = first_rect_brush(&initial).expect("button paints a rect");
+
+        assert!(
+            !app.tick(std::time::Duration::ZERO),
+            "zero delta is ignored"
+        );
+        app.dispatch_event(&Event::PointerMove(PointerEvent {
+            id: 1,
+            kind: PointerKind::Mouse,
+            position: Point::new(10.0, 10.0),
+            button: None,
+            modifiers: Modifiers::default(),
+        }));
+
+        let mut ticks = 0;
+        while app.tick(std::time::Duration::from_millis(16)) {
+            ticks += 1;
+            assert!(ticks < 120, "hover animation never settled");
+        }
+        assert!(ticks > 0, "hovering starts an animation");
+
+        let hovered = app.render_frame(Size::new(200.0, 60.0));
+        let hovered_brush = first_rect_brush(&hovered).expect("button paints a rect");
+        assert_ne!(resting_brush, hovered_brush);
+
+        // Leaving the button animates back to rest.
+        app.dispatch_event(&Event::PointerLeave {
+            id: 1,
+            kind: PointerKind::Mouse,
+        });
+        while app.tick(std::time::Duration::from_millis(16)) {}
+
+        let rested = app.render_frame(Size::new(200.0, 60.0));
+        assert_eq!(first_rect_brush(&rested), Some(resting_brush));
     }
 }

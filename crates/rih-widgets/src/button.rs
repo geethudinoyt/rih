@@ -1,6 +1,6 @@
 //! Interactive web-grade Button widget with hover/press states and AI semantic actions.
 
-use rih_core::{Color, Event, Point, Rect};
+use rih_core::{Color, Event, Point, Rect, Spring};
 use rih_layout::LayoutStyle;
 use rih_render::{
     Border, BorderRadius, BoxShadow, Brush, DisplayList, DrawCommand, SemanticAction, SemanticNode,
@@ -12,6 +12,7 @@ use rih_text::{CosmicTextShaper, TextConstraints, TextShaper, TextStyle};
 #[cfg(feature = "cosmic-text")]
 use std::sync::OnceLock;
 
+use crate::theme::Tokens;
 use crate::Widget;
 
 type ClickHandler = Box<dyn FnMut()>;
@@ -29,6 +30,12 @@ pub struct Button {
     pub hovered: bool,
     pub pressed: bool,
     pub focused: bool,
+    /// Design tokens the button styles itself from.
+    pub tokens: Tokens,
+    /// Animated hover amount in `[0, 1]`.
+    hover: Spring,
+    /// Animated press amount in `[0, 1]`.
+    press: Spring,
     accessible_description: Option<String>,
     pressed_pointer: Option<u64>,
     pressed_by_keyboard: bool,
@@ -37,6 +44,7 @@ pub struct Button {
 
 impl Button {
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        let tokens = Tokens::dark();
         Self {
             id: id.into(),
             label: label.into(),
@@ -45,9 +53,9 @@ impl Button {
                 height: Some(40.0),
                 ..Default::default()
             },
-            background: Brush::Solid(Color::from_hex(0x2563EB)),
-            text_color: Color::WHITE,
-            radius: BorderRadius::all(10.0),
+            background: Brush::Solid(tokens.accent),
+            text_color: tokens.on_accent,
+            radius: tokens.radius_m,
             border: None,
             shadows: vec![BoxShadow {
                 offset_x: 0.0,
@@ -59,10 +67,34 @@ impl Button {
             hovered: false,
             pressed: false,
             focused: false,
+            tokens,
+            hover: Spring::new(0.0),
+            press: Spring::new(0.0),
             accessible_description: None,
             pressed_pointer: None,
             pressed_by_keyboard: false,
             on_click: None,
+        }
+    }
+
+    /// Styles the button from a token set (colors, radius, type size).
+    pub fn with_tokens(mut self, tokens: Tokens) -> Self {
+        self.tokens = tokens;
+        self.background = Brush::Solid(tokens.accent);
+        self.text_color = tokens.on_accent;
+        self.radius = tokens.radius_m;
+        self
+    }
+
+    /// Current painted background after hover/press animation.
+    fn animated_background(&self) -> Brush {
+        match &self.background {
+            Brush::Solid(color) => {
+                let hovered = color.lerp(Color::WHITE, 0.10 * self.hover.value.clamp(0.0, 1.0));
+                let pressed = hovered.lerp(Color::BLACK, 0.12 * self.press.value.clamp(0.0, 1.0));
+                Brush::Solid(pressed)
+            }
+            other => other.clone(),
         }
     }
 
@@ -90,7 +122,7 @@ impl Widget for Button {
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
         list.push(DrawCommand::FillRect {
             rect: bounds,
-            brush: self.background.clone(),
+            brush: self.animated_background(),
             radius: self.radius,
             border: self.border,
             shadows: self.shadows.clone(),
@@ -223,6 +255,15 @@ impl Widget for Button {
         } else {
             false
         }
+    }
+
+    fn on_tick(&mut self, delta: std::time::Duration) -> bool {
+        let hover_target = if self.hovered { 1.0 } else { 0.0 };
+        let press_target = if self.pressed { 1.0 } else { 0.0 };
+        let seconds = delta.as_secs_f32();
+        let hover_moving = self.hover.step(hover_target, seconds);
+        let press_moving = self.press.step(press_target, seconds);
+        hover_moving || press_moving
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {

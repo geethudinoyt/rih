@@ -10,8 +10,8 @@ pub use rih_widgets as widgets;
 
 pub mod prelude {
     pub use rih_core::{
-        Color, Event, KeyEvent, Modifiers, Point, PointerButton, PointerEvent, PointerKind, Rect,
-        Signal, Size,
+        Color, Easing, Event, KeyEvent, Modifiers, Point, PointerButton, PointerEvent, PointerKind,
+        Rect, Signal, Size, Spring,
     };
     pub use rih_layout::{
         AlignItems, Edges, FlexDirection, JustifyContent, LayoutError, LayoutStyle, LayoutTree,
@@ -32,7 +32,7 @@ pub mod prelude {
     pub use rih_text::{CosmicTextShaper, GlyphCacheStats};
     pub use rih_widgets::{
         Button, Container, CustomCanvas, FrameOutput, ImageView, Scrollable, Text, TextField,
-        UiApp, Widget,
+        Tokens, UiApp, Widget,
     };
 }
 
