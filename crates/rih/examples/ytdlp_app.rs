@@ -159,6 +159,8 @@ struct Model {
     rows: Vec<Row>,
     queue: Vec<Row>,
     playlists: Vec<Playlist>,
+    /// Playlist whose tracks are shown for editing.
+    open_playlist: Option<usize>,
     current: Option<usize>,
     playback: Option<Arc<Playback>>,
     art: Option<Arc<Image>>,
@@ -185,6 +187,7 @@ impl Default for Model {
             rows: Vec::new(),
             queue: Vec::new(),
             playlists: Vec::new(),
+            open_playlist: None,
             current: None,
             playback: None,
             art: None,
@@ -433,6 +436,7 @@ fn demo_model() -> Shared {
         name: "Chill mix".to_string(),
         rows: model.rows.iter().take(2).cloned().collect(),
     }];
+    model.open_playlist = Some(0);
     Rc::new(RefCell::new(model))
 }
 
@@ -1462,24 +1466,39 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                     .with_trailing(format!("{}", index + 1))
                     .with_tokens(Tokens::dark())
                     .on_click(move || {
-                        let Some(rows) = click_model
-                            .borrow()
-                            .playlists
-                            .get(index)
-                            .map(|playlist| playlist.rows.clone())
-                        else {
-                            return;
-                        };
-                        let mut first = None;
-                        for row in rows {
-                            let position = enqueue(&click_model, &row);
-                            first.get_or_insert(position);
-                        }
-                        if let Some(first) = first {
-                            start_play(&click_model, first, &click_runtime);
-                        }
+                        let mut model = click_model.borrow_mut();
+                        model.open_playlist = Some(index);
+                        model.revision += 1;
                     });
                 item.style.flex_grow = 1.0;
+                let _ = &click_runtime;
+
+                let play_model = Rc::clone(&playlist_model);
+                let play_runtime = playlist_runtime.clone();
+                let play = label_button(
+                    format!("playlist-play-{index}"),
+                    "Play",
+                    44.0,
+                    Tokens::dark(),
+                )
+                .on_click(move || {
+                    let Some(rows) = play_model
+                        .borrow()
+                        .playlists
+                        .get(index)
+                        .map(|playlist| playlist.rows.clone())
+                    else {
+                        return;
+                    };
+                    let mut first = None;
+                    for row in rows {
+                        let position = enqueue(&play_model, &row);
+                        first.get_or_insert(position);
+                    }
+                    if let Some(first) = first {
+                        start_play(&play_model, first, &play_runtime);
+                    }
+                });
 
                 let tokens = Tokens::dark();
                 let rename_model = Rc::clone(&playlist_model);
@@ -1516,6 +1535,7 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                         ..LayoutStyle::default()
                     });
                 wrapper.children.push(Box::new(item));
+                wrapper.children.push(Box::new(play));
                 wrapper.children.push(Box::new(rename));
                 wrapper.children.push(Box::new(remove));
                 Box::new(wrapper) as Box<dyn Widget>
@@ -1572,13 +1592,90 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 .with_accessible_label("Playlists")
                 .with_style(LayoutStyle {
                     auto_size: true,
-                    max_height: Some(170.0),
+                    max_height: Some(120.0),
                     flex_grow: 0.0,
                     ..LayoutStyle::default()
                 })
                 .with_child(playlists),
         )
         .with_child(Divider::horizontal("library-divider").with_tokens(tokens))
+        .with_child(LiveText::new(
+            "open-playlist",
+            Rc::clone(&model),
+            |model| {
+                model
+                    .open_playlist
+                    .and_then(|index| model.playlists.get(index))
+                    .map(|playlist| format!("Tracks in {}", playlist.name))
+                    .unwrap_or_default()
+            },
+            tokens.text_caption,
+            tokens.text_muted,
+        ))
+        .with_child(
+            Scrollable::new("playlist-tracks-scroll")
+                .with_scrollbar_width(6.0)
+                .with_accessible_label("Playlist tracks")
+                .with_style(LayoutStyle {
+                    auto_size: true,
+                    max_height: Some(110.0),
+                    flex_grow: 0.0,
+                    ..LayoutStyle::default()
+                })
+                .with_child({
+                    let detail_model = Rc::clone(&model);
+                    revision_list(Rc::clone(&model), "playlist-tracks", move |model_ref| {
+                        let Some(open) = model_ref.open_playlist else {
+                            return Vec::new();
+                        };
+                        let Some(playlist) = model_ref.playlists.get(open) else {
+                            return Vec::new();
+                        };
+                        playlist
+                            .rows
+                            .iter()
+                            .enumerate()
+                            .map(|(track, row)| {
+                                let remove_model = Rc::clone(&detail_model);
+                                let item = ListItem::new(
+                                    format!("playlist-track-{track}"),
+                                    row.title.clone(),
+                                )
+                                .with_subtitle(if row.artist.is_empty() {
+                                    "Unknown artist".to_string()
+                                } else {
+                                    row.artist.clone()
+                                })
+                                .with_tokens(Tokens::dark());
+                                let remove = step_button(
+                                    format!("playlist-track-remove-{track}"),
+                                    "x",
+                                    Tokens::dark(),
+                                )
+                                .on_click(move || {
+                                    let mut model = remove_model.borrow_mut();
+                                    if remove_from_playlist(&mut model, open, track) {
+                                        save_playlists(&model.playlists);
+                                        model.status = "track removed from playlist".to_string();
+                                    }
+                                });
+                                let mut wrapper =
+                                    Container::new(format!("playlist-track-wrap-{track}"))
+                                        .with_style(LayoutStyle {
+                                            direction: FlexDirection::Row,
+                                            align_items: AlignItems::Center,
+                                            gap: 4.0,
+                                            auto_size: true,
+                                            ..LayoutStyle::default()
+                                        });
+                                wrapper.children.push(Box::new(item));
+                                wrapper.children.push(Box::new(remove));
+                                Box::new(wrapper) as Box<dyn Widget>
+                            })
+                            .collect()
+                    })
+                }),
+        )
         .with_child(
             Scrollable::new("library-scroll")
                 .with_scrollbar_width(6.0)
@@ -2945,6 +3042,26 @@ fn remove_playlist(model: &mut Model, index: usize) -> bool {
         return false;
     }
     model.playlists.remove(index);
+    if model.open_playlist == Some(index) {
+        model.open_playlist = None;
+    } else if let Some(open) = model.open_playlist {
+        if open > index {
+            model.open_playlist = Some(open - 1);
+        }
+    }
+    model.revision += 1;
+    true
+}
+
+/// Removes one track from a playlist's track list.
+fn remove_from_playlist(model: &mut Model, playlist: usize, track: usize) -> bool {
+    let Some(playlist) = model.playlists.get_mut(playlist) else {
+        return false;
+    };
+    if track >= playlist.rows.len() {
+        return false;
+    }
+    playlist.rows.remove(track);
     model.revision += 1;
     true
 }
@@ -3282,6 +3399,20 @@ mod tests {
         assert!(remove_playlist(&mut model_ref, 0));
         assert_eq!(model_ref.playlists.len(), 1);
         assert!(!remove_playlist(&mut model_ref, 7));
+    }
+
+    #[test]
+    fn tracks_can_be_removed_from_a_playlist() {
+        let model = demo_model();
+        let mut model_ref = model.borrow_mut();
+        assert_eq!(model_ref.playlists[0].rows.len(), 2);
+        assert!(remove_from_playlist(&mut model_ref, 0, 0));
+        assert_eq!(model_ref.playlists[0].rows.len(), 1);
+        assert!(!remove_from_playlist(&mut model_ref, 0, 5), "track index");
+        assert!(
+            !remove_from_playlist(&mut model_ref, 9, 0),
+            "playlist index"
+        );
     }
 
     #[test]
