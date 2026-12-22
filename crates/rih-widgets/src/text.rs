@@ -12,6 +12,9 @@ use std::sync::OnceLock;
 use crate::theme::Tokens;
 use crate::Widget;
 
+/// One-entry measurement cache: content, font-size bits, width bits, shaped layout.
+type MeasureCache = Option<(String, u32, Option<u32>, TextLayout)>;
+
 /// A simple text label widget.
 #[derive(Debug, Clone)]
 pub struct Text {
@@ -26,6 +29,9 @@ pub struct Text {
     /// Wrapping needs an explicit `style.width`; without one the text keeps its
     /// natural single-line width.
     pub wrap: bool,
+    /// One-entry measurement cache: layout asks for the same shaped size several
+    /// times per frame, and shaping is the expensive part of a label.
+    measured: std::cell::RefCell<MeasureCache>,
 }
 
 impl Text {
@@ -41,6 +47,7 @@ impl Text {
                 ..Default::default()
             },
             wrap: false,
+            measured: std::cell::RefCell::new(None),
         }
     }
 
@@ -78,8 +85,28 @@ impl Text {
         self
     }
 
-    /// Shapes with an optional width bound, for measuring and painting.
+    /// Shapes with an optional width bound, memoized for the current content,
+    /// size and width so repeated layout queries cost nothing.
     fn measure(&self, max_width: Option<f32>) -> Option<TextLayout> {
+        let width_key = max_width.map(f32::to_bits);
+        if let Some((content, size, width, layout)) = self.measured.borrow().as_ref() {
+            if content == &self.content && *size == self.font_size.to_bits() && *width == width_key
+            {
+                return Some(layout.clone());
+            }
+        }
+        let shaped = self.shape(max_width)?;
+        *self.measured.borrow_mut() = Some((
+            self.content.clone(),
+            self.font_size.to_bits(),
+            width_key,
+            shaped.clone(),
+        ));
+        Some(shaped)
+    }
+
+    /// Uncached shaping.
+    fn shape(&self, max_width: Option<f32>) -> Option<TextLayout> {
         let _ = max_width;
         #[cfg(feature = "cosmic-text")]
         {
