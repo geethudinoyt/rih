@@ -3,18 +3,22 @@
 pub mod button;
 pub mod canvas;
 pub mod container;
+pub mod image;
+pub mod scrollable;
 pub mod text;
 pub mod text_field;
 
 pub use button::Button;
 pub use canvas::CustomCanvas;
 pub use container::Container;
+pub use image::ImageView;
+pub use scrollable::Scrollable;
 pub use text::Text;
 pub use text_field::TextField;
 
-use rih_core::{Event, KeyEvent, Rect, Size};
+use rih_core::{Event, KeyEvent, Point, Rect, Size};
 use rih_layout::{LayoutStyle, LayoutTree, NodeId};
-use rih_render::{DisplayList, SemanticAction, SemanticNode};
+use rih_render::{BorderRadius, DisplayList, DrawCommand, SemanticAction, SemanticNode};
 
 /// Platform-neutral text clipboard service. A missing value or `false` signals an unavailable
 /// clipboard operation; editing remains usable without a system clipboard.
@@ -73,6 +77,26 @@ pub trait Widget {
     fn children_mut(&mut self) -> &mut [Box<dyn Widget>] {
         &mut []
     }
+
+    /// Offset applied to this widget's children when painting, hit testing, focus
+    /// collection, IME placement and semantics. Scroll containers return their
+    /// negative scroll offset here.
+    fn child_offset(&self) -> Point {
+        Point::ZERO
+    }
+
+    /// Region that clips this widget's children while painting, in this widget's
+    /// coordinate space. Pointer events outside the region never reach the children.
+    fn child_clip(&self, _bounds: Rect) -> Option<(Rect, BorderRadius)> {
+        None
+    }
+
+    /// Paints after this widget's children, for overlays such as scrollbars.
+    fn paint_overlay(&self, _bounds: Rect, _list: &mut DisplayList) {}
+
+    /// Receives this frame's computed bounds and its direct children's bounds after
+    /// layout, so a widget can react to measured geometry (for example to clamp scroll).
+    fn on_layout(&mut self, _bounds: Rect, _children: &[Rect]) {}
 }
 
 /// Output of a single UI frame: visual `DisplayList` + AI-native `SemanticNode` tree.
@@ -141,11 +165,24 @@ impl UiApp {
         self.layout_tree.compute(root_id, viewport);
         self.root_node = Some(root_id);
 
+        let frame_bounds = self
+            .node_map
+            .iter()
+            .map(|node| self.layout_tree.layout(*node))
+            .collect::<Vec<_>>();
+        let mut layout_cursor = 0;
+        notify_layout(
+            self.root.as_mut(),
+            &self.node_subtree_sizes,
+            &frame_bounds,
+            &mut layout_cursor,
+        );
+
         let focus_targets =
             collect_focus_targets(self.root.as_ref(), &self.layout_tree, &self.node_map);
         if self.focused_path.as_ref().is_some_and(|focused| {
             widget_id_at_path(self.root.as_ref(), focused) != self.focused_id.as_deref()
-                || !focus_targets.iter().any(|(path, _)| path == focused)
+                || !focus_targets.iter().any(|target| &target.path == focused)
         }) {
             self.set_focus_path(None);
         }
@@ -158,6 +195,7 @@ impl UiApp {
             &self.node_map,
             &mut cursor,
             &mut display_list,
+            Point::ZERO,
         );
         #[cfg(debug_assertions)]
         if let Err(error) = semantic_root.validate_tree() {
@@ -179,6 +217,7 @@ impl UiApp {
             &self.layout_tree,
             &self.node_map,
             &mut cursor,
+            Point::ZERO,
         )
     }
 
@@ -257,8 +296,11 @@ impl UiApp {
                     collect_focus_targets(self.root.as_ref(), &self.layout_tree, &self.node_map)
                         .into_iter()
                         .rev()
-                        .find(|(_, bounds)| bounds.contains(pointer.position))
-                        .map(|(path, _)| path);
+                        .find(|target| {
+                            target.visible_bounds.contains(pointer.position)
+                                && target.bounds.contains(pointer.position)
+                        })
+                        .map(|target| target.path);
                 self.set_focus_path(target);
             }
         }
@@ -270,6 +312,8 @@ impl UiApp {
             &self.node_map,
             &self.node_subtree_sizes,
             0,
+            Point::ZERO,
+            None,
         )
     }
 
@@ -311,14 +355,14 @@ impl UiApp {
         let current = self
             .focused_path
             .as_ref()
-            .and_then(|focused| targets.iter().position(|(path, _)| path == focused));
+            .and_then(|focused| targets.iter().position(|target| &target.path == focused));
         let next = match (current, reverse) {
             (Some(index), false) => (index + 1) % targets.len(),
             (Some(index), true) => (index + targets.len() - 1) % targets.len(),
             (None, false) => 0,
             (None, true) => targets.len() - 1,
         };
-        self.set_focus_path(Some(targets[next].0.clone()));
+        self.set_focus_path(Some(targets[next].path.clone()));
     }
 
     fn set_focus_path(&mut self, target: Option<Vec<usize>>) {
@@ -389,7 +433,7 @@ fn collect_focus_targets(
     root: &dyn Widget,
     tree: &LayoutTree,
     node_map: &[NodeId],
-) -> Vec<(Vec<usize>, Rect)> {
+) -> Vec<FocusTarget> {
     let mut targets = Vec::new();
     let mut cursor = 0;
     collect_focus_targets_recursive(
@@ -398,27 +442,59 @@ fn collect_focus_targets(
         node_map,
         &mut cursor,
         &mut Vec::new(),
+        Point::ZERO,
+        None,
         &mut targets,
     );
     targets
 }
 
+/// A focusable widget's path plus its painted and visible bounds.
+struct FocusTarget {
+    path: Vec<usize>,
+    bounds: Rect,
+    visible_bounds: Rect,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn collect_focus_targets_recursive(
     widget: &dyn Widget,
     tree: &LayoutTree,
     node_map: &[NodeId],
     cursor: &mut usize,
     path: &mut Vec<usize>,
-    targets: &mut Vec<(Vec<usize>, Rect)>,
+    offset: Point,
+    clip: Option<Rect>,
+    targets: &mut Vec<FocusTarget>,
 ) {
     let node_index = *cursor;
     *cursor += 1;
+    let bounds = translate_rect(tree.layout(node_map[node_index]), offset);
+    let visible_bounds = match clip {
+        Some(clip) => bounds.intersect(&clip).unwrap_or(Rect::ZERO),
+        None => bounds,
+    };
     if widget.is_focusable() {
-        targets.push((path.clone(), tree.layout(node_map[node_index])));
+        targets.push(FocusTarget {
+            path: path.clone(),
+            bounds,
+            visible_bounds,
+        });
     }
+    let child_offset = add_offset(offset, widget.child_offset());
+    let child_clip = intersect_clip(clip, widget.child_clip(bounds).map(|(rect, _)| rect));
     for (index, child) in widget.children().iter().enumerate() {
         path.push(index);
-        collect_focus_targets_recursive(child.as_ref(), tree, node_map, cursor, path, targets);
+        collect_focus_targets_recursive(
+            child.as_ref(),
+            tree,
+            node_map,
+            cursor,
+            path,
+            child_offset,
+            child_clip,
+            targets,
+        );
         path.pop();
     }
 }
@@ -464,13 +540,20 @@ fn paint_and_build_semantics(
     node_map: &[NodeId],
     cursor: &mut usize,
     list: &mut DisplayList,
+    offset: Point,
 ) -> SemanticNode {
     let node_id = node_map[*cursor];
     *cursor += 1;
-    let bounds = tree.layout(node_id);
+    let bounds = translate_rect(tree.layout(node_id), offset);
 
     widget.paint(bounds, list);
 
+    let clip = widget.child_clip(bounds);
+    if let Some((rect, radius)) = clip {
+        list.push(DrawCommand::PushClip { rect, radius });
+    }
+
+    let child_offset = add_offset(offset, widget.child_offset());
     let mut child_semantics = Vec::with_capacity(widget.children().len());
     for child in widget.children() {
         child_semantics.push(paint_and_build_semantics(
@@ -479,7 +562,14 @@ fn paint_and_build_semantics(
             node_map,
             cursor,
             list,
+            child_offset,
         ));
+    }
+
+    widget.paint_overlay(bounds, list);
+
+    if clip.is_some() {
+        list.push(DrawCommand::PopClip);
     }
 
     widget.semantic(bounds, child_semantics)
@@ -501,21 +591,26 @@ fn find_ime_cursor_area(
     tree: &LayoutTree,
     node_map: &[NodeId],
     cursor: &mut usize,
+    offset: Point,
 ) -> Option<Rect> {
     let node_index = *cursor;
     *cursor += 1;
-    let bounds = tree.layout(node_map[node_index]);
+    let bounds = translate_rect(tree.layout(node_map[node_index]), offset);
     if let Some(area) = widget.ime_cursor_area(bounds) {
         return Some(area);
     }
+    let child_offset = add_offset(offset, widget.child_offset());
     for child in widget.children() {
-        if let Some(area) = find_ime_cursor_area(child.as_ref(), tree, node_map, cursor) {
+        if let Some(area) =
+            find_ime_cursor_area(child.as_ref(), tree, node_map, cursor, child_offset)
+        {
             return Some(area);
         }
     }
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch_recursive(
     widget: &mut dyn Widget,
     event: &Event,
@@ -523,8 +618,10 @@ fn dispatch_recursive(
     node_map: &[NodeId],
     subtree_sizes: &[usize],
     node_index: usize,
+    offset: Point,
+    clip: Option<Rect>,
 ) -> bool {
-    let bounds = tree.layout(node_map[node_index]);
+    let bounds = translate_rect(tree.layout(node_map[node_index]), offset);
     let mut next = node_index + 1;
     let child_starts = widget
         .children()
@@ -535,6 +632,14 @@ fn dispatch_recursive(
             start
         })
         .collect::<Vec<_>>();
+
+    let child_offset = add_offset(offset, widget.child_offset());
+    let child_clip = intersect_clip(clip, widget.child_clip(bounds).map(|(rect, _)| rect));
+    if let (Some(position), Some(clip)) = (pointer_position(event), child_clip) {
+        if !clip.contains(position) {
+            return widget.on_event(event, bounds);
+        }
+    }
 
     let broadcast = matches!(
         event,
@@ -552,6 +657,8 @@ fn dispatch_recursive(
             node_map,
             subtree_sizes,
             child_starts[index],
+            child_offset,
+            child_clip,
         ) {
             handled = true;
             if !broadcast {
@@ -564,6 +671,59 @@ fn dispatch_recursive(
         return true;
     }
     widget.on_event(event, bounds)
+}
+
+fn pointer_position(event: &Event) -> Option<Point> {
+    match event {
+        Event::PointerDown(pointer)
+        | Event::PointerMove(pointer)
+        | Event::PointerUp(pointer)
+        | Event::PointerCancel(pointer) => Some(pointer.position),
+        _ => None,
+    }
+}
+
+fn translate_rect(rect: Rect, offset: Point) -> Rect {
+    Rect::new(
+        rect.origin.x + offset.x,
+        rect.origin.y + offset.y,
+        rect.size.width,
+        rect.size.height,
+    )
+}
+
+fn add_offset(base: Point, extra: Point) -> Point {
+    Point::new(base.x + extra.x, base.y + extra.y)
+}
+
+fn intersect_clip(clip: Option<Rect>, next: Option<Rect>) -> Option<Rect> {
+    match (clip, next) {
+        (Some(current), Some(next)) => current.intersect(&next),
+        (Some(current), None) => Some(current),
+        (None, next) => next,
+    }
+}
+
+/// Walks the widget tree after layout, handing each widget its own bounds and its direct
+/// children's bounds. Bounds are indexed in the same pre-order the layout tree was built in,
+/// so a widget's children occupy the contiguous slice after it, sized by `subtree_sizes`.
+fn notify_layout(
+    widget: &mut dyn Widget,
+    subtree_sizes: &[usize],
+    bounds: &[Rect],
+    cursor: &mut usize,
+) {
+    let index = *cursor;
+    *cursor += 1;
+    let Some(own_bounds) = bounds.get(index).copied() else {
+        return;
+    };
+    let end = (index + subtree_sizes.get(index).copied().unwrap_or(1)).min(bounds.len());
+    let child_bounds = bounds.get(index + 1..end).unwrap_or(&[]);
+    widget.on_layout(own_bounds, child_bounds);
+    for child in widget.children_mut() {
+        notify_layout(child.as_mut(), subtree_sizes, bounds, cursor);
+    }
 }
 
 #[cfg(test)]
@@ -1101,5 +1261,140 @@ mod tests {
         let rebuilt = app.render_frame(Size::new(200.0, 60.0));
 
         assert!(!rebuilt.semantic_root.children[0].focused);
+    }
+
+    fn tall_content() -> Scrollable {
+        Scrollable::new("scroll").with_child(
+            Container::new("content")
+                .with_style(LayoutStyle {
+                    height: Some(400.0),
+                    ..LayoutStyle::default()
+                })
+                .with_background(Color::from_hex(0x112233)),
+        )
+    }
+
+    #[test]
+    fn scrollable_pipeline_clips_paints_and_shifts_semantics() {
+        let mut app = UiApp::new(tall_content());
+        let first = app.render_frame(Size::new(200.0, 100.0));
+        let commands = first.display_list.commands();
+        let clip = commands
+            .iter()
+            .position(|command| matches!(command, DrawCommand::PushClip { .. }))
+            .expect("scrollable emits a clip");
+        let content = commands
+            .iter()
+            .position(|command| matches!(command, DrawCommand::FillRect { .. }))
+            .expect("content paints a background");
+        let pop = commands
+            .iter()
+            .rposition(|command| matches!(command, DrawCommand::PopClip))
+            .expect("scrollable closes its clip");
+        assert!(clip < content && content < pop, "clip must wrap content");
+        assert_eq!(first.semantic_root.children[0].bounds.origin.y, 0.0);
+
+        assert!(app.dispatch_event(&Event::Scroll {
+            delta_x: 0.0,
+            delta_y: 50.0
+        }));
+        let second = app.render_frame(Size::new(200.0, 100.0));
+        assert_eq!(second.semantic_root.children[0].bounds.origin.y, -50.0);
+    }
+
+    #[test]
+    fn scrolled_content_hit_tests_at_its_painted_position_and_not_outside_the_clip() {
+        let clicked = Signal::new(false);
+        let clicked_clone = clicked.clone();
+        let mut button = Button::new("play", "Play").on_click(move || clicked_clone.set(true));
+        button.style.margin.top = 300.0;
+        let root = Scrollable::new("scroll").with_child(
+            Container::new("content")
+                .with_style(LayoutStyle {
+                    height: Some(400.0),
+                    ..LayoutStyle::default()
+                })
+                .with_child(button),
+        );
+        let mut app = UiApp::new(root);
+        app.render_frame(Size::new(200.0, 100.0));
+
+        let pointer = |y: f32| PointerEvent {
+            id: 3,
+            kind: PointerKind::Mouse,
+            position: Point::new(10.0, y),
+            button: Some(PointerButton::Primary),
+            modifiers: Modifiers::default(),
+        };
+        let click = |app: &mut UiApp, y: f32| {
+            app.dispatch_event(&Event::PointerDown(pointer(y)));
+            app.dispatch_event(&Event::PointerUp(pointer(y)));
+        };
+
+        // Outside the viewport clip: the button's layout position is there, but it is not
+        // visible, so it must not receive the click.
+        click(&mut app, 320.0);
+        assert!(!clicked.get());
+        // Inside the viewport but above the button.
+        click(&mut app, 20.0);
+        assert!(!clicked.get());
+
+        assert!(app.dispatch_event(&Event::Scroll {
+            delta_x: 0.0,
+            delta_y: 300.0
+        }));
+        app.render_frame(Size::new(200.0, 100.0));
+        click(&mut app, 20.0);
+        assert!(clicked.get());
+    }
+
+    #[test]
+    fn nested_scrollables_chain_the_wheel_at_the_inner_end() {
+        let inner = Scrollable::new("inner")
+            .with_style(LayoutStyle {
+                width: Some(200.0),
+                height: Some(200.0),
+                ..LayoutStyle::default()
+            })
+            .with_child(Container::new("inner-content").with_style(LayoutStyle {
+                height: Some(400.0),
+                ..LayoutStyle::default()
+            }));
+        let root = Scrollable::new("outer").with_child(
+            Container::new("outer-content")
+                .with_style(LayoutStyle {
+                    height: Some(400.0),
+                    ..LayoutStyle::default()
+                })
+                .with_child(inner),
+        );
+        let mut app = UiApp::new(root);
+        app.render_frame(Size::new(200.0, 100.0));
+
+        let wheel = || Event::Scroll {
+            delta_x: 0.0,
+            delta_y: 250.0,
+        };
+        assert!(app.dispatch_event(&wheel()));
+        let after_inner = app.render_frame(Size::new(200.0, 100.0));
+        // Inner scrolled its full 200 px; the outer did not move yet.
+        assert_eq!(
+            after_inner.semantic_root.children[0].children[0].children[0]
+                .bounds
+                .origin
+                .y,
+            -200.0
+        );
+
+        assert!(app.dispatch_event(&wheel()));
+        let after_outer = app.render_frame(Size::new(200.0, 100.0));
+        // Inner is at its end, so the same wheel now scrolls the outer viewport.
+        assert_eq!(
+            after_outer.semantic_root.children[0].children[0].children[0]
+                .bounds
+                .origin
+                .y,
+            -450.0
+        );
     }
 }

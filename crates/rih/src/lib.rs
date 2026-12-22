@@ -19,7 +19,7 @@ pub mod prelude {
     };
     pub use rih_render::{
         rasterize, BackdropFilter, Border, BorderRadius, BoxShadow, Brush, DisplayList,
-        DrawCommand, Framebuffer, FramebufferError, GradientStop, LinearGradient, Path,
+        DrawCommand, Framebuffer, FramebufferError, GradientStop, Image, LinearGradient, Path,
         PathBuilder, PathVerb, RadialGradient, Rasterizer, SemanticAction, SemanticNode,
         SemanticRole, SemanticValidationError, Transform2D,
     };
@@ -31,7 +31,8 @@ pub mod prelude {
     #[cfg(feature = "cosmic-text")]
     pub use rih_text::{CosmicTextShaper, GlyphCacheStats};
     pub use rih_widgets::{
-        Button, Container, CustomCanvas, FrameOutput, Text, TextField, UiApp, Widget,
+        Button, Container, CustomCanvas, FrameOutput, ImageView, Scrollable, Text, TextField,
+        UiApp, Widget,
     };
 }
 
