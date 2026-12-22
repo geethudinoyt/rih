@@ -168,7 +168,7 @@ impl Widget for Checkbox {
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
-        let mut node = SemanticNode::new(&self.id, SemanticRole::Container, bounds);
+        let mut node = SemanticNode::new(&self.id, SemanticRole::Checkbox, bounds);
         node.label = Some(self.label.clone());
         node.value = Some(if self.checked { "checked" } else { "unchecked" }.to_string());
         node.focused = self.focused;
@@ -258,6 +258,7 @@ mod tests {
         assert_eq!(node.value.as_deref(), Some("checked"));
         assert_eq!(node.label.as_deref(), Some("I agree"));
         assert!(node.actions.contains(&SemanticAction::Click));
+        assert_eq!(node.role, SemanticRole::Checkbox);
         assert!(checked.layout_style().width.unwrap() > BOX + GAP);
     }
 }

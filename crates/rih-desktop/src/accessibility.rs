@@ -106,6 +106,10 @@ fn map_role(role: SemanticRole) -> Role {
         SemanticRole::TextInput => Role::TextInput,
         SemanticRole::Image => Role::Image,
         SemanticRole::Canvas => Role::Canvas,
+        SemanticRole::Checkbox => Role::CheckBox,
+        SemanticRole::Switch => Role::Switch,
+        SemanticRole::Slider => Role::Slider,
+        SemanticRole::Link => Role::Link,
     }
 }
 

@@ -168,7 +168,7 @@ impl Widget for Switch {
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
-        let mut node = SemanticNode::new(&self.id, SemanticRole::Container, bounds);
+        let mut node = SemanticNode::new(&self.id, SemanticRole::Switch, bounds);
         node.label = Some(self.id.clone());
         node.value = Some(if self.checked { "on" } else { "off" }.to_string());
         node.focused = self.focused;
@@ -241,6 +241,7 @@ mod tests {
     fn semantics_expose_state_and_actions() {
         let switch = Switch::new("wifi").checked(true);
         let node = switch.semantic(bounds(), Vec::new());
+        assert_eq!(node.role, SemanticRole::Switch);
         assert_eq!(node.label.as_deref(), Some("wifi"));
         assert_eq!(node.value.as_deref(), Some("on"));
         assert!(node.actions.contains(&SemanticAction::Click));

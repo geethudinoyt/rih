@@ -15,6 +15,10 @@ pub enum SemanticRole {
     TextInput,
     Image,
     Canvas,
+    Checkbox,
+    Switch,
+    Slider,
+    Link,
 }
 
 /// Action an AI agent or assistive technology can invoke on a node.
@@ -185,6 +189,10 @@ impl SemanticNode {
                     | SemanticRole::Button
                     | SemanticRole::TextInput
                     | SemanticRole::Image
+                    | SemanticRole::Checkbox
+                    | SemanticRole::Switch
+                    | SemanticRole::Slider
+                    | SemanticRole::Link
             );
             if needs_name
                 && !node
@@ -199,6 +207,10 @@ impl SemanticNode {
             let required_actions: &[SemanticAction] = match node.role {
                 SemanticRole::Button => &[SemanticAction::Click, SemanticAction::Focus],
                 SemanticRole::TextInput => &[SemanticAction::Focus, SemanticAction::SetValue],
+                SemanticRole::Checkbox | SemanticRole::Switch | SemanticRole::Link => {
+                    &[SemanticAction::Click, SemanticAction::Focus]
+                }
+                SemanticRole::Slider => &[SemanticAction::Focus, SemanticAction::SetValue],
                 _ => &[],
             };
             for action in required_actions {

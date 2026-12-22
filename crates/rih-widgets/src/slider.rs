@@ -219,7 +219,7 @@ impl Widget for Slider {
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
-        let mut node = SemanticNode::new(&self.id, SemanticRole::Container, bounds);
+        let mut node = SemanticNode::new(&self.id, SemanticRole::Slider, bounds);
         node.label = Some(self.id.clone());
         node.value = Some(format!("{:.2}", self.value));
         node.focused = self.focused;

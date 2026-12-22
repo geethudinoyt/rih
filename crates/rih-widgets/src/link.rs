@@ -141,7 +141,7 @@ impl Widget for Link {
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
-        let mut node = SemanticNode::new(&self.id, SemanticRole::Container, bounds);
+        let mut node = SemanticNode::new(&self.id, SemanticRole::Link, bounds);
         node.label = Some(self.label.clone());
         node.focused = self.focused;
         node.actions.push(SemanticAction::Click);

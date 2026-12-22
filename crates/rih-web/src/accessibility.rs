@@ -268,7 +268,11 @@ fn create_entry(
         handlers.push(("focus", closure));
     }
 
-    if node.role == SemanticRole::Button && node.actions.contains(&SemanticAction::Click) {
+    if matches!(
+        node.role,
+        SemanticRole::Button | SemanticRole::Checkbox | SemanticRole::Switch | SemanticRole::Link
+    ) && node.actions.contains(&SemanticAction::Click)
+    {
         let callback = Rc::clone(&callback);
         let id = node.id.clone();
         let closure = Closure::<dyn FnMut(Event)>::new(move |_| {
@@ -312,6 +316,9 @@ fn tag_for_role(role: SemanticRole) -> &'static str {
         SemanticRole::Text => "span",
         SemanticRole::TextInput => "input",
         SemanticRole::Image | SemanticRole::Canvas => "div",
+        SemanticRole::Checkbox | SemanticRole::Slider => "input",
+        SemanticRole::Switch => "button",
+        SemanticRole::Link => "a",
     }
 }
 
@@ -324,6 +331,10 @@ fn aria_role(role: SemanticRole, has_name: bool) -> Option<&'static str> {
         SemanticRole::Button => Some("button"),
         SemanticRole::TextInput => Some("textbox"),
         SemanticRole::Image => Some("img"),
+        SemanticRole::Checkbox => Some("checkbox"),
+        SemanticRole::Switch => Some("switch"),
+        SemanticRole::Slider => Some("slider"),
+        SemanticRole::Link => Some("link"),
     }
 }
 
@@ -337,6 +348,10 @@ fn role_name(role: SemanticRole) -> &'static str {
         SemanticRole::TextInput => "text-input",
         SemanticRole::Image => "image",
         SemanticRole::Canvas => "canvas",
+        SemanticRole::Checkbox => "checkbox",
+        SemanticRole::Switch => "switch",
+        SemanticRole::Slider => "slider",
+        SemanticRole::Link => "link",
     }
 }
 
