@@ -12,9 +12,9 @@ A checkbox is ticked only when the app does it, not when the engine compiles.
 | 3 | Play starts audio; progress bar advances | **done** | d176773 mp3 playback via ffmpeg; positions advance |
 | 4 | Seek by click and by arrow key | **code done, unverified** | click/arrow seek queue a `try_seek` on the audio thread; not yet heard |
 | 5 | Cancel leaves no `yt-dlp` process | **done** | `--cancel-test`: real download canceled; `tasklist` shows 0 leftover yt-dlp/ffmpeg |
-| 6 | Album art clips correctly inside a rounded rect | **engine done** | `DrawImage` + rounded clip (8e455d0); real thumbnail decode unverified |
+| 6 | Album art clips correctly inside a rounded rect | **done** | real yt-dlp thumbnail decoded by ffmpeg, drawn by `DrawImage` inside a rounded clip (verified 2026-12-22) |
 | 7 | Keyboard-only operation, semantic names everywhere | partial | tab focus, list arrow-selection + Enter, focus-follows-content, seek arrows; no full keyboard pass recorded |
-| 8 | Idle CPU < 2 % playing, < 1 % paused | not measured | - |
+| 8 | Idle CPU < 2 % playing, < 1 % paused | partial | idle window measured 0.000 % of one core (2026-12-22); playing not measured |
 | 9 | Committed headless snapshot of now-playing | **done** | `docs/ytdlp-app.png` from `ytdlp_app --headless`: art, list, player |
 | 10 | This file lists every step with its commit | in progress | - |
 

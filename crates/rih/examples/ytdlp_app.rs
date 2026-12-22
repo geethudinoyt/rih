@@ -169,7 +169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(rows) => {
                 println!("{} results for {query:?}", rows.len());
                 for row in rows {
-                    println!("  {}", row.title);
+                    println!("  {}\n    {}", row.title, row.url);
                 }
             }
             Err(error) => eprintln!("search failed: {error}"),
@@ -243,8 +243,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             playback.position_ms.store(68_000, Ordering::Relaxed);
             let mut state = model.borrow_mut();
             state.playback = Some(playback);
-            // No network fetch in a snapshot, so preview the art slot with a synthetic cover.
-            state.art = Some(sample_art(128));
+            // `--art <video-url>` decodes a real thumbnail; otherwise preview a
+            // synthetic cover, since a snapshot cannot fetch anything.
+            let art = args
+                .iter()
+                .position(|arg| arg == "--art")
+                .and_then(|i| args.get(i + 1))
+                .and_then(|url| match thumbnail_image(url, 128) {
+                    Ok(art) => Some(art),
+                    Err(error) => {
+                        eprintln!("art failed: {error}");
+                        None
+                    }
+                });
+            state.art = Some(art.unwrap_or_else(|| sample_art(128)));
         }
         let mut app = UiApp::new(build(Rc::clone(&model), || {}, |_, _| {}));
         let size = Size::new(760.0, 580.0);
