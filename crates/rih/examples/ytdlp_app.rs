@@ -1919,7 +1919,18 @@ fn search_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 items
             })
         })
-        .with_child(playlist_target_row(Rc::clone(&model), "search-targets"))
+        .with_child(
+            Scrollable::new("search-targets-scroll")
+                .with_scrollbar_width(4.0)
+                .with_style(LayoutStyle {
+                    direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    flex_grow: 0.0,
+                    height: Some(34.0),
+                    ..LayoutStyle::default()
+                })
+                .with_child(playlist_target_row(Rc::clone(&model), "search-targets")),
+        )
         .with_child(results)
 }
 
@@ -2581,7 +2592,18 @@ fn queue_screen(model: Shared, runtime: Option<Runtime>) -> Container {
             .with_color(tokens.text_muted)
             .with_size(tokens.text_caption),
         )
-        .with_child(playlist_target_row(Rc::clone(&model), "queue-targets"))
+        .with_child(
+            Scrollable::new("queue-targets-scroll")
+                .with_scrollbar_width(4.0)
+                .with_style(LayoutStyle {
+                    direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    flex_grow: 0.0,
+                    height: Some(34.0),
+                    ..LayoutStyle::default()
+                })
+                .with_child(playlist_target_row(Rc::clone(&model), "queue-targets")),
+        )
         .with_child(
             Scrollable::new("queue-scroll")
                 .with_scrollbar_width(6.0)
