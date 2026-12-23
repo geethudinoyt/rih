@@ -8,10 +8,10 @@ use std::{collections::HashSet, error::Error, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DesignNode, DesignValidationError};
+use crate::{DesignBounds, DesignNode, DesignValidationError};
 
 /// Current version of the persisted Studio design-tree schema.
-pub const DESIGN_SCHEMA_VERSION: u32 = 1;
+pub const DESIGN_SCHEMA_VERSION: u32 = 2;
 
 /// Flat, versioned representation of a Studio design tree.
 ///
@@ -32,6 +32,9 @@ pub struct DesignNodeRecord {
     pub id: String,
     pub kind: String,
     pub parent_index: Option<u64>,
+    /// Artboard geometry; absent in schema-v1 documents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<DesignBounds>,
 }
 
 /// Errors reading, validating, or writing a persisted design document.
@@ -120,6 +123,7 @@ impl DesignDocument {
                 id: node.id.clone(),
                 kind: node.kind.clone(),
                 parent_index,
+                bounds: node.bounds,
             });
             pending.extend(node.children.iter().rev().map(|child| (child, Some(index))));
         }
@@ -228,7 +232,11 @@ impl DesignDocument {
         let mut assembled: Vec<Option<DesignNode>> = self
             .nodes
             .into_iter()
-            .map(|record| Some(DesignNode::new(record.id, record.kind)))
+            .map(|record| {
+                let mut node = DesignNode::new(record.id, record.kind);
+                node.bounds = record.bounds;
+                Some(node)
+            })
             .collect();
         for node_index in (1..assembled.len()).rev() {
             let parent_index = parents[node_index].expect("all non-root parents were validated");
@@ -262,8 +270,15 @@ impl DesignDocument {
     }
 
     /// Parses a versioned flat document from JSON.
+    /// Parses a document of any supported schema version, migrating older ones.
+    ///
+    /// Schema v1 had no node geometry; v2 adds optional `bounds`, which defaults
+    /// to `None`, so a v1 document is simply relabeled.
     pub fn from_json(json: &str) -> Result<Self, DesignCodecError> {
-        let document: Self = serde_json::from_str(json).map_err(DesignCodecError::Parse)?;
+        let mut document: Self = serde_json::from_str(json).map_err(DesignCodecError::Parse)?;
+        if document.schema_version == 1 {
+            document.schema_version = DESIGN_SCHEMA_VERSION;
+        }
         document.validate()?;
         Ok(document)
     }
@@ -302,7 +317,7 @@ mod tests {
             .extend([panel, DesignNode::new("footer", "Text")]);
 
         let json = root.to_json_pretty().unwrap();
-        assert!(json.contains("\"schema_version\": 1"));
+        assert!(json.contains("\"schema_version\": 2"));
         let decoded = DesignNode::from_json(&json).unwrap();
         assert_eq!(decoded, root);
         assert_eq!(decoded.children[0].children[0].id, "first");
@@ -312,13 +327,13 @@ mod tests {
     #[test]
     fn rejects_unsupported_versions_and_invalid_parent_indices() {
         let unsupported = r#"{
-            "schema_version": 2,
+            "schema_version": 3,
             "nodes": [{ "id": "root", "kind": "Column", "parent_index": null }]
         }"#;
         assert!(matches!(
             DesignNode::from_json(unsupported),
             Err(DesignCodecError::UnsupportedVersion {
-                found: 2,
+                found: 3,
                 supported: DESIGN_SCHEMA_VERSION
             })
         ));
@@ -389,6 +404,44 @@ mod tests {
     }
 
     #[test]
+    fn bounds_round_trip_and_v1_documents_migrate() {
+        let mut root = DesignNode::new("root", "Column");
+        root.bounds = Some(DesignBounds {
+            x: 4.0,
+            y: 8.0,
+            width: 320.0,
+            height: 200.0,
+        });
+        let mut child = DesignNode::new("child", "Button");
+        child.bounds = Some(DesignBounds {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        root.children.push(child);
+
+        let json = root.to_json().unwrap();
+        assert!(json.contains("\"schema_version\":2"));
+        assert!(json.contains("\"width\":320.0"));
+        assert_eq!(DesignNode::from_json(&json).unwrap(), root);
+
+        // A schema-v1 document has no geometry and migrates on load.
+        let v1 = r#"{
+            "schema_version": 1,
+            "nodes": [
+                { "id": "root", "kind": "Column", "parent_index": null },
+                { "id": "child", "kind": "Text", "parent_index": 0 }
+            ]
+        }"#;
+        let migrated = DesignNode::from_json(v1).unwrap();
+        assert_eq!(migrated.id, "root");
+        assert_eq!(migrated.children[0].id, "child");
+        assert_eq!(migrated.bounds, None);
+        assert_eq!(migrated.children[0].bounds, None);
+    }
+
+    #[test]
     fn rejects_roots_with_parents_and_invalid_tree_data() {
         let root_with_parent = r#"{
             "schema_version": 1,
@@ -450,11 +503,13 @@ mod tests {
             id: "root".to_owned(),
             kind: "Container".to_owned(),
             parent_index: None,
+            bounds: None,
         });
         nodes.extend((0..child_count).map(|index| DesignNodeRecord {
             id: format!("child-{index}"),
             kind: "Text".to_owned(),
             parent_index: Some(0),
+            bounds: None,
         }));
         let document = DesignDocument {
             schema_version: DESIGN_SCHEMA_VERSION,

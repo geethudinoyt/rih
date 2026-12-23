@@ -1613,9 +1613,13 @@ mod tests {
         let button_clicked_for_callback = Arc::clone(&button_clicked);
         let root = Container::new("smoke-root")
             .with_background(Color::from_hex(0x123456))
-            .with_child(TextField::new("input", "").on_change(move |value| {
-                *input_value_for_callback.lock().unwrap() = value.to_string();
-            }))
+            .with_child(
+                TextField::new("input", "")
+                    .with_accessible_label("Smoke input")
+                    .on_change(move |value| {
+                        *input_value_for_callback.lock().unwrap() = value.to_string();
+                    }),
+            )
             .with_child(Button::new("action", "Click").on_click(move || {
                 *button_clicked_for_callback.lock().unwrap() = true;
             }))

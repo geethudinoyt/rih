@@ -19,7 +19,22 @@ pub struct DesignNode {
     pub id: String,
     pub kind: String,
     pub children: Vec<DesignNode>,
+    /// Optional artboard geometry in logical pixels.
+    pub bounds: Option<DesignBounds>,
 }
+
+/// Logical-pixel geometry of a design node on the artboard.
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesignBounds {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+// f32 geometry cannot be reflexive under NaN, but bounds are finite UI coordinates.
+impl Eq for DesignBounds {}
 
 impl fmt::Debug for DesignNode {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -36,8 +51,8 @@ impl fmt::Debug for DesignNode {
                 Step::Node(node) => {
                     write!(
                         formatter,
-                        "DesignNode {{ id: {:?}, kind: {:?}, children: [",
-                        node.id, node.kind
+                        "DesignNode {{ id: {:?}, kind: {:?}, bounds: {:?}, children: [",
+                        node.id, node.kind, node.bounds
                     )?;
                     pending.push(Step::Text("] }"));
                     for (index, child) in node.children.iter().enumerate().rev() {
@@ -60,14 +75,18 @@ impl Clone for DesignNode {
         let mut pending = vec![(self, None::<usize>)];
         while let Some((node, parent_index)) = pending.pop() {
             let index = records.len();
-            records.push((node.id.clone(), node.kind.clone()));
+            records.push((node.id.clone(), node.kind.clone(), node.bounds));
             parents.push(parent_index);
             pending.extend(node.children.iter().rev().map(|child| (child, Some(index))));
         }
 
         let mut assembled: Vec<Option<Self>> = records
             .into_iter()
-            .map(|(id, kind)| Some(Self::new(id, kind)))
+            .map(|(id, kind, bounds)| {
+                let mut node = Self::new(id, kind);
+                node.bounds = bounds;
+                Some(node)
+            })
             .collect();
         for node_index in (1..assembled.len()).rev() {
             let parent_index = parents[node_index].expect("every non-root node has a parent");
@@ -96,6 +115,7 @@ impl PartialEq for DesignNode {
             if left.id != right.id
                 || left.kind != right.kind
                 || left.children.len() != right.children.len()
+                || left.bounds != right.bounds
             {
                 return false;
             }
@@ -123,6 +143,7 @@ impl DesignNode {
             id: id.into(),
             kind: kind.into(),
             children: Vec::new(),
+            bounds: None,
         }
     }
 
@@ -493,7 +514,7 @@ mod tests {
         root.children.push(DesignNode::new("b", "Text"));
         assert_eq!(
             format!("{root:?}"),
-            "DesignNode { id: \"root\", kind: \"Column\", children: [DesignNode { id: \"a\", kind: \"Button\", children: [] }, DesignNode { id: \"b\", kind: \"Text\", children: [] }] }"
+            "DesignNode { id: \"root\", kind: \"Column\", bounds: None, children: [DesignNode { id: \"a\", kind: \"Button\", bounds: None, children: [] }, DesignNode { id: \"b\", kind: \"Text\", bounds: None, children: [] }] }"
         );
     }
 
@@ -511,9 +532,9 @@ mod tests {
 
         // Debug formatting must also survive the depth (the derived impl would recurse).
         let rendered = format!("{root:?}");
-        assert!(
-            rendered.starts_with("DesignNode { id: \"node-0\", kind: \"Container\", children: [")
-        );
+        assert!(rendered.starts_with(
+            "DesignNode { id: \"node-0\", kind: \"Container\", bounds: None, children: ["
+        ));
         assert!(rendered.contains("node-99999"));
 
         cloned.find_mut("node-99999").unwrap().kind = "Different".to_owned();
