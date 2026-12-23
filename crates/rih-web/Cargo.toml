@@ -19,4 +19,5 @@ web-sys = { version = "0.3", features = ["AddEventListenerOptions", "CanvasRende
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-futures = "0.4"
 rih-widgets.workspace = true
+rih-layout.workspace = true
 wasm-bindgen-test = "0.3"

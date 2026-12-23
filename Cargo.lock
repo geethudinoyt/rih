@@ -2674,6 +2674,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "js-sys",
  "rih-core",
+ "rih-layout",
  "rih-render",
  "rih-widgets",
  "wasm-bindgen",
