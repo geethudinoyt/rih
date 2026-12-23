@@ -532,12 +532,20 @@ fn render_with_semantics(model: &Shared) -> (Framebuffer, SemanticNode) {
     (framebuffer, frame.semantic_root)
 }
 
+/// Picks the first search result the downloader will accept: `download_url`
+/// skips videos over an hour, and search already drops live streams.
+fn first_playable(rows: Vec<Row>) -> Result<Row, Box<dyn std::error::Error>> {
+    rows.into_iter()
+        .find(|row| duration_seconds(&row.duration).is_none_or(|seconds| seconds < 3600))
+        .ok_or_else(|| "no result under an hour".into())
+}
+
 /// Starts a real download, cancels it, and checks that no media process survived.
 ///
 ///     cargo run -p rih --example ytdlp_app -- --cancel-test
 fn cancel_test() -> Result<(), Box<dyn std::error::Error>> {
     let rows = search("nujabes")?;
-    let first = rows.into_iter().next().ok_or("no results")?;
+    let first = first_playable(rows)?;
     println!("downloading: {}", first.title);
 
     // A cached file would make the download return instantly.
@@ -582,7 +590,7 @@ fn cancel_test() -> Result<(), Box<dyn std::error::Error>> {
 ///     cargo run -p rih --example ytdlp_app -- --cache-test
 fn cache_test() -> Result<(), Box<dyn std::error::Error>> {
     let rows = search("nujabes")?;
-    let first = rows.into_iter().next().ok_or("no results")?;
+    let first = first_playable(rows)?;
     let id = first.url.rsplit('=').next().unwrap_or_default().to_string();
     remove_cached(&audio_cache_dir(), &id);
     remove_cached(&audio_cache_dir().join("staging"), &id);
@@ -648,7 +656,7 @@ fn media_processes() -> Vec<String> {
 ///     cargo run -p rih --example ytdlp_app -- --seek-test
 fn seek_test() -> Result<(), Box<dyn std::error::Error>> {
     let rows = search("nujabes")?;
-    let first = rows.into_iter().next().ok_or("no results")?;
+    let first = first_playable(rows)?;
     let path = download_url(&first.url, &CancelToken::default())?;
     let open =
         || -> Result<rodio::Decoder<BufReader<std::fs::File>>, Box<dyn std::error::Error>> {
