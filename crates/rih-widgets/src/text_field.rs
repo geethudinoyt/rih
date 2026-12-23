@@ -331,6 +331,57 @@ impl TextField {
         layout
     }
 
+    /// Byte range of the line containing `cursor`.
+    fn line_bounds(value: &str, cursor: usize) -> (usize, usize) {
+        let cursor = cursor.min(value.len());
+        let start = value[..cursor]
+            .rfind('\n')
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        let end = value[start..]
+            .find('\n')
+            .map(|offset| start + offset)
+            .unwrap_or(value.len());
+        (start, end)
+    }
+
+    /// Moves one line up or down, keeping the grapheme column. Multi-line only.
+    fn move_line(&mut self, down: bool, extend_selection: bool) -> bool {
+        if !self.multiline {
+            return false;
+        }
+        let (start, end) = Self::line_bounds(&self.value, self.cursor);
+        let column = self.value[start..self.cursor].graphemes(true).count();
+        let (target_start, target_end) = if down {
+            if end >= self.value.len() {
+                return false;
+            }
+            let next = end + 1;
+            (next, Self::line_bounds(&self.value, next).1)
+        } else {
+            if start == 0 {
+                return false;
+            }
+            let previous_start = Self::line_bounds(&self.value, start - 1).0;
+            (previous_start, start - 1)
+        };
+        let target = if column == 0 {
+            target_start
+        } else {
+            self.value[target_start..target_end]
+                .grapheme_indices(true)
+                .map(|(offset, grapheme)| target_start + offset + grapheme.len())
+                .nth(column - 1)
+                .unwrap_or(target_end)
+        };
+        self.move_cursor(
+            target,
+            affinity_at_text_end(target, self.value.len()),
+            extend_selection,
+        );
+        true
+    }
+
     /// Keeps values legal for this field: one line unless multi-line.
     fn sanitize(&self, value: &str) -> String {
         if self.multiline {
@@ -511,7 +562,8 @@ impl TextField {
         if !matches!(
             name,
             "Backspace" | "Delete" | "ArrowLeft" | "ArrowRight" | "Home" | "End"
-        ) {
+        ) && !(self.multiline && matches!(name, "ArrowUp" | "ArrowDown"))
+        {
             // A focused field owns typing: swallow single printable characters so
             // global shortcuts (Space toggles playback) never fire mid-edit. The
             // text itself arrives as Event::TextInput.
@@ -589,15 +641,29 @@ impl TextField {
                 false
             }
             "Home" => {
-                self.move_cursor(0, CaretAffinity::Downstream, key.modifiers.shift);
+                let target = if self.multiline {
+                    Self::line_bounds(&self.value, self.cursor).0
+                } else {
+                    0
+                };
+                self.move_cursor(target, CaretAffinity::Downstream, key.modifiers.shift);
                 false
             }
             "End" => {
+                let target = if self.multiline {
+                    Self::line_bounds(&self.value, self.cursor).1
+                } else {
+                    self.value.len()
+                };
                 self.move_cursor(
-                    self.value.len(),
-                    affinity_at_text_end(self.value.len(), self.value.len()),
+                    target,
+                    affinity_at_text_end(target, self.value.len()),
                     key.modifiers.shift,
                 );
+                false
+            }
+            "ArrowUp" | "ArrowDown" => {
+                self.move_line(name == "ArrowDown", key.modifiers.shift);
                 false
             }
             _ => false,
@@ -1291,6 +1357,41 @@ mod tests {
             repeat: false,
             modifiers,
         })
+    }
+
+    #[test]
+    fn multiline_arrow_keys_move_between_lines() {
+        let bounds = Rect::new(0.0, 0.0, 240.0, 80.0);
+        let mut field = TextField::multiline("notes", "abc\ndefg\nhi");
+        field.set_focused(true);
+        let key = |name: &str| {
+            Event::Key(KeyEvent {
+                key: name.into(),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::default(),
+            })
+        };
+
+        // The cursor starts at the end: line "hi", column 2.
+        assert!(field.on_event(&key("ArrowUp"), bounds));
+        assert_eq!(field.cursor, 6, "line \"defg\", column 2");
+        assert!(field.on_event(&key("ArrowUp"), bounds));
+        assert_eq!(field.cursor, 2, "line \"abc\", column 2");
+
+        // Home/End act on the current line.
+        assert!(field.on_event(&key("Home"), bounds));
+        assert_eq!(field.cursor, 0);
+        assert!(field.on_event(&key("ArrowDown"), bounds));
+        assert_eq!(field.cursor, 4, "start of the next line");
+        assert!(field.on_event(&key("End"), bounds));
+        assert_eq!(field.cursor, 8, "end of \"defg\"");
+
+        // Single-line fields still ignore Up/Down.
+        let mut single = TextField::new("single", "one line");
+        single.set_focused(true);
+        assert!(!single.on_event(&key("ArrowUp"), bounds));
+        assert_eq!(single.cursor, "one line".len());
     }
 
     #[test]
