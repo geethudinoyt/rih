@@ -27,6 +27,7 @@ struct EditSnapshot {
 
 const MAX_UNDO_STEPS: usize = 100;
 const LEFT_INSET: f32 = 10.0;
+const TOP_INSET: f32 = 8.0;
 const TEXT_ADVANCE: f32 = 6.0;
 const FONT_SIZE: f32 = 14.0;
 
@@ -50,6 +51,10 @@ pub struct TextField {
     preedit: Option<String>,
     drag_pointer: Option<u64>,
     horizontal_scroll: usize,
+    /// Vertical scroll offset in pixels for multi-line fields.
+    vertical_scroll: f32,
+    /// Bounds from the last paint, used to scroll the caret into view on events.
+    last_viewport: std::cell::Cell<Option<Rect>>,
     /// Accepts line breaks and wraps its text.
     multiline: bool,
     on_change: Option<ChangeHandler>,
@@ -57,7 +62,7 @@ pub struct TextField {
     accessible_label: Option<String>,
     accessible_description: Option<String>,
     text_style: TextStyle,
-    layout_cache: RefCell<Option<(String, Option<Arc<TextLayout>>)>>,
+    layout_cache: RefCell<Option<(String, u32, Option<Arc<TextLayout>>)>>,
     undo_stack: Vec<EditSnapshot>,
     redo_stack: Vec<EditSnapshot>,
 }
@@ -105,6 +110,8 @@ impl TextField {
             preedit: None,
             drag_pointer: None,
             horizontal_scroll: 0,
+            vertical_scroll: 0.0,
+            last_viewport: std::cell::Cell::new(None),
             on_change: None,
             text_shaper: None,
             accessible_label: None,
@@ -302,32 +309,33 @@ impl TextField {
         }
     }
 
-    fn shaped_layout_for(&self, source: &str) -> Option<Arc<TextLayout>> {
+    fn shaped_layout_for(&self, source: &str, max_width: Option<f32>) -> Option<Arc<TextLayout>> {
         let shaper = self.text_shaper.as_ref()?;
+        let width_key = max_width.map(f32::to_bits).unwrap_or(u32::MAX);
         {
             let cache = self.layout_cache.borrow();
-            if let Some((cached_source, layout)) = cache.as_ref() {
-                if cached_source == source {
+            if let Some((cached_source, cached_width, layout)) = cache.as_ref() {
+                if cached_source == source && *cached_width == width_key {
                     return layout.clone();
                 }
             }
         }
 
+        let constraints = TextConstraints {
+            max_width,
+            ..TextConstraints::default()
+        };
         let layout = self
             .text_style
             .validate()
             .ok()
-            .and_then(|()| {
-                shaper
-                    .shape(source, &self.text_style, TextConstraints::default())
-                    .ok()
-            })
+            .and_then(|()| shaper.shape(source, &self.text_style, constraints).ok())
             .filter(|layout| {
                 layout.validate_for(source).is_ok()
                     && (!layout.lines.is_empty() || source.is_empty())
             })
             .map(Arc::new);
-        *self.layout_cache.borrow_mut() = Some((source.to_owned(), layout.clone()));
+        *self.layout_cache.borrow_mut() = Some((source.to_owned(), width_key, layout.clone()));
         layout
     }
 
@@ -431,7 +439,7 @@ impl TextField {
     }
 
     fn shaped_cursor_neighbor(&self, visual_right: bool) -> Option<(usize, CaretAffinity)> {
-        let layout = self.shaped_layout_for(&self.value)?;
+        let layout = self.shaped_layout_for(&self.value, None)?;
         let stops = shaped_caret_stops(&layout, &self.value);
         let current = stops
             .iter()
@@ -463,9 +471,26 @@ impl TextField {
     }
 
     fn ensure_cursor_visible(&mut self, visible_chars: usize) {
+        if self.multiline {
+            // Scroll vertically by caret line; the painted viewport bounds the view.
+            if let Some(bounds) = self.last_viewport.get() {
+                let display_value = self.display_value();
+                let cursor = self.visual_cursor_byte_index().min(display_value.len());
+                let line = display_value[..cursor].matches('\n').count();
+                let line_height = FONT_SIZE * 1.4;
+                let top = line as f32 * line_height;
+                let visible = (bounds.size.height - TOP_INSET * 2.0).max(line_height);
+                if top < self.vertical_scroll {
+                    self.vertical_scroll = top;
+                } else if top + line_height > self.vertical_scroll + visible {
+                    self.vertical_scroll = top + line_height - visible;
+                }
+            }
+            return;
+        }
         let visible_chars = visible_chars.max(1);
         let display_value = self.display_value();
-        if let Some(layout) = self.shaped_layout_for(&display_value) {
+        if let Some(layout) = self.shaped_layout_for(&display_value, None) {
             if let Some(caret) = layout
                 .caret_position_for_with_affinity(
                     &display_value,
@@ -683,7 +708,10 @@ impl TextField {
     }
 
     fn cursor_at(&self, bounds: Rect, position: Point) -> (usize, CaretAffinity) {
-        if let Some(layout) = self.shaped_layout_for(&self.value) {
+        let wrap_width = self
+            .multiline
+            .then(|| (bounds.size.width - LEFT_INSET * 2.0).max(1.0));
+        if let Some(layout) = self.shaped_layout_for(&self.value, wrap_width) {
             let stops = shaped_caret_stops(&layout, &self.value);
             let scroll_index = grapheme_to_byte(&self.value, self.horizontal_scroll);
             let scroll_x = layout
@@ -694,9 +722,19 @@ impl TextField {
                     point.x
                 });
             let target_x = position.x - bounds.origin.x - LEFT_INSET + scroll_x;
+            let target_y = if self.multiline {
+                position.y - bounds.origin.y - TOP_INSET + self.vertical_scroll
+            } else {
+                0.0
+            };
             let mut closest = ((0, CaretAffinity::Downstream), f32::INFINITY);
             for (index, affinity, point) in stops {
-                let distance = (point.x - target_x).abs();
+                // On multiple lines, the nearest line wins before the nearest x.
+                let distance = if self.multiline {
+                    (point.y - target_y).abs() * 10_000.0 + (point.x - target_x).abs()
+                } else {
+                    (point.x - target_x).abs()
+                };
                 if distance < closest.1 {
                     closest = ((index, affinity), distance);
                 }
@@ -708,10 +746,30 @@ impl TextField {
 
         let clicked_chars =
             ((position.x - bounds.origin.x - LEFT_INSET).max(0.0) / TEXT_ADVANCE).round() as usize;
-        let index = grapheme_to_byte(
-            &self.value,
-            self.horizontal_scroll.saturating_add(clicked_chars),
-        );
+        let index = if self.multiline {
+            // Without a shaper, map the click row onto the explicit lines.
+            let line_height = FONT_SIZE * 1.4;
+            let target_y = position.y - bounds.origin.y - TOP_INSET + self.vertical_scroll;
+            let line = (target_y / line_height).floor().max(0.0) as usize;
+            let starts: Vec<usize> = std::iter::once(0)
+                .chain(self.value.match_indices('\n').map(|(offset, _)| offset + 1))
+                .collect();
+            let line_start = starts.get(line).copied().unwrap_or(self.value.len());
+            let line_end = starts
+                .get(line + 1)
+                .map(|start| start.saturating_sub(1))
+                .unwrap_or(self.value.len());
+            self.value[line_start..line_end]
+                .grapheme_indices(true)
+                .map(|(offset, _)| line_start + offset)
+                .nth(clicked_chars)
+                .unwrap_or(line_end)
+        } else {
+            grapheme_to_byte(
+                &self.value,
+                self.horizontal_scroll.saturating_add(clicked_chars),
+            )
+        };
         (index, affinity_at_text_end(index, self.value.len()))
     }
 
@@ -756,6 +814,7 @@ impl Widget for TextField {
     }
 
     fn paint(&self, bounds: Rect, list: &mut DisplayList) {
+        self.last_viewport.set(Some(bounds));
         let radius = BorderRadius::all(6.0);
         list.push(DrawCommand::FillRect {
             rect: bounds,
@@ -782,6 +841,8 @@ impl Widget for TextField {
         );
         let shown = if display_value.is_empty() {
             self.placeholder.as_str()
+        } else if self.multiline {
+            display_value.as_str()
         } else {
             &display_value[display_start..display_end]
         };
@@ -790,12 +851,22 @@ impl Widget for TextField {
         } else {
             self.text_color
         };
+        let wrap_width = (bounds.size.width - LEFT_INSET * 2.0).max(1.0);
         let shaped_layout = if display_value.is_empty() {
             None
+        } else if self.multiline {
+            self.shaped_layout_for(&display_value, Some(wrap_width))
         } else {
-            self.shaped_layout_for(&display_value)
+            self.shaped_layout_for(&display_value, None)
         };
         let shaped_origin = shaped_layout.as_ref().map(|layout| {
+            if self.multiline {
+                // Top-aligned and scrolled vertically; the clip hides the rest.
+                return Point::new(
+                    bounds.origin.x + LEFT_INSET,
+                    bounds.origin.y + TOP_INSET - self.vertical_scroll,
+                );
+            }
             let scroll_byte = grapheme_to_byte(&display_value, self.horizontal_scroll);
             let scroll_x = layout
                 .caret_position_for(&display_value, scroll_byte)
@@ -1046,7 +1117,7 @@ impl Widget for TextField {
             return None;
         }
         let display_value = self.display_value();
-        if let Some(layout) = self.shaped_layout_for(&display_value) {
+        if let Some(layout) = self.shaped_layout_for(&display_value, None) {
             if let Some(point) = layout
                 .caret_position_for_with_affinity(
                     &display_value,
@@ -1357,6 +1428,38 @@ mod tests {
             repeat: false,
             modifiers,
         })
+    }
+
+    #[test]
+    fn multiline_pointer_hit_testing_respects_lines() {
+        let bounds = Rect::new(0.0, 0.0, 240.0, 80.0);
+        let field = TextField::multiline("notes", "first\nsecond\nthird");
+        let line_height = FONT_SIZE * 1.4;
+        let y = TOP_INSET + line_height + 2.0;
+        let (index, _) = field.cursor_at(bounds, Point::new(LEFT_INSET + TEXT_ADVANCE * 3.0, y));
+        assert!(
+            (6..12).contains(&index),
+            "index {index} should fall in the second line"
+        );
+    }
+
+    #[test]
+    fn multiline_fields_scroll_vertically_to_the_caret() {
+        let bounds = Rect::new(0.0, 0.0, 240.0, 60.0);
+        let mut field = TextField::multiline("notes", "line\n".repeat(20));
+        field.set_focused(true);
+        let mut list = DisplayList::new();
+        field.paint(bounds, &mut list); // records the viewport for later events
+        assert_eq!(field.vertical_scroll, 0.0);
+
+        // The cursor starts at the end: line 20, far below the 60 px viewport.
+        field.ensure_cursor_visible(TextField::visible_chars(bounds));
+        assert!(field.vertical_scroll > 0.0);
+
+        // Moving back to the top scrolls back up.
+        field.cursor = 0;
+        field.ensure_cursor_visible(TextField::visible_chars(bounds));
+        assert_eq!(field.vertical_scroll, 0.0);
     }
 
     #[test]
