@@ -73,8 +73,8 @@ reader, and survives a monitor change — on Windows, macOS and Linux.
 - [ ] Real second monitor at 100% ↔ 150% ↔ 200%.
 
 ### 2e. Contract
-- [ ] `docs/SUPPORT_MATRIX.md`: one row per claim, with limitations.
-- [ ] Mark every crate `stable` / `experimental` / `internal`.
+- [x] `docs/SUPPORT_MATRIX.md`: one row per claim, with limitations.
+- [x] Mark every crate `stable` / `experimental` / `internal`.
 - [x] Deprecation + semver policy, one page (`docs/VERSIONING.md`).
 - [x] `0.1.0-alpha` versions, not `0.1.0` (workspace is `0.1.0-alpha.1`).
 
