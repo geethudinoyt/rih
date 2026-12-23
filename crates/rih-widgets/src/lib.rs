@@ -716,37 +716,73 @@ fn paint_and_build_semantics(
     list: &mut DisplayList,
     offset: Point,
 ) -> SemanticNode {
-    let node_id = node_map[*cursor];
-    *cursor += 1;
-    let bounds = translate_rect(tree.layout(node_id), offset);
-
-    widget.paint(bounds, list);
-
-    let clip = widget.child_clip(bounds);
-    if let Some((rect, radius)) = clip {
-        list.push(DrawCommand::PushClip { rect, radius });
+    // Explicit post-order stack so deep trees never touch the call stack.
+    struct Frame<'a> {
+        widget: &'a dyn Widget,
+        child_count: usize,
+        next_child: usize,
+        child_semantics: Vec<SemanticNode>,
+        bounds: Rect,
+        clip: Option<(Rect, BorderRadius)>,
+        child_offset: Point,
     }
 
-    let child_offset = add_offset(offset, widget.child_offset());
-    let mut child_semantics = Vec::with_capacity(widget.children().len());
-    for child in widget.children() {
-        child_semantics.push(paint_and_build_semantics(
-            child.as_ref(),
-            tree,
-            node_map,
-            cursor,
-            list,
-            child_offset,
-        ));
+    fn enter<'a>(
+        widget: &'a dyn Widget,
+        tree: &LayoutTree,
+        node_map: &[NodeId],
+        cursor: &mut usize,
+        list: &mut DisplayList,
+        offset: Point,
+    ) -> Frame<'a> {
+        let node_id = node_map[*cursor];
+        *cursor += 1;
+        let bounds = translate_rect(tree.layout(node_id), offset);
+        widget.paint(bounds, list);
+        let clip = widget.child_clip(bounds);
+        if let Some((rect, radius)) = clip {
+            list.push(DrawCommand::PushClip { rect, radius });
+        }
+        Frame {
+            widget,
+            child_count: widget.children().len(),
+            next_child: 0,
+            child_semantics: Vec::with_capacity(widget.children().len()),
+            bounds,
+            clip,
+            child_offset: add_offset(offset, widget.child_offset()),
+        }
     }
 
-    widget.paint_overlay(bounds, list);
+    let mut stack: Vec<Frame<'_>> = vec![enter(widget, tree, node_map, cursor, list, offset)];
+    loop {
+        let (child, child_offset) = {
+            let frame = stack.last_mut().expect("the stack is never empty");
+            if frame.next_child < frame.child_count {
+                let widget_ref: &dyn Widget = frame.widget;
+                let child = widget_ref.children()[frame.next_child].as_ref();
+                frame.next_child += 1;
+                (Some(child), frame.child_offset)
+            } else {
+                (None, Point::ZERO)
+            }
+        };
+        if let Some(child) = child {
+            stack.push(enter(child, tree, node_map, cursor, list, child_offset));
+            continue;
+        }
 
-    if clip.is_some() {
-        list.push(DrawCommand::PopClip);
+        let done = stack.pop().expect("the stack is never empty");
+        done.widget.paint_overlay(done.bounds, list);
+        if done.clip.is_some() {
+            list.push(DrawCommand::PopClip);
+        }
+        let semantic = done.widget.semantic(done.bounds, done.child_semantics);
+        match stack.last_mut() {
+            Some(parent) => parent.child_semantics.push(semantic),
+            None => return semantic,
+        }
     }
-
-    widget.semantic(bounds, child_semantics)
 }
 
 fn widget_at_path_mut<'a>(
@@ -1840,10 +1876,10 @@ mod tests {
     }
     #[test]
     fn deeply_nested_widget_trees_render_without_stack_overflow() {
-        // The runtime's paint/semantic walks are recursive, so the safe depth
-        // depends on the stack the harness provides (measured: thousands of levels
-        // pass on an 8 MiB stack; the parallel suite is stricter). Real interfaces
-        // are tens of levels deep, so this pins a conservative 500.
+        // The layout builder and paint/semantic walk are iterative; dispatch,
+        // focus collection, IME lookup and drop still recurse, so the safe depth
+        // depends on the harness stack (12,000 passed alone but not in the
+        // parallel suite). Real interfaces are tens of levels deep: pin 500.
         let mut current: Box<dyn Widget> = Box::new(Text::new("leaf", "x"));
         for index in 0..500 {
             let mut container = Container::new(format!("c-{index}"));
