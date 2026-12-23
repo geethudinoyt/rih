@@ -3,7 +3,7 @@
 > The only file a new session reads first. Keep it ≤50 lines.
 > One fact per line, only facts with a commit, a run or a command behind them.
 
-**Updated:** 2026-12-23 · **Branch:** `main` · **HEAD:** `4ca2d02` · **Tree:** clean
+**Updated:** 2026-12-23 · **Branch:** `main` · **HEAD:** `81f1728` · **Tree:** clean
 
 ## Where we are
 
@@ -20,6 +20,9 @@
 - Music app: see `docs/MUSIC-APP.md`. All six screens render; 40 app tests.
 - **Studio geometry editing** in the editor model (`103501f`): `set_bounds`,
   `resize`, `translate`, validated and undoable; 25 studio tests.
+- **Studio editor GUI** (`81f1728`): `studio_editor` example with design tree,
+  artboard (select + drag), inspector steppers and keyboard nudges; 8 headless
+  render/interaction tests.
 - **Packaging:** `cargo xtask dist` (`4ca2d02`) builds the release CLI and the
   Windows MSI; the MSI extracts and `rih.exe --version` prints `rih 0.1.0-alpha.1`.
 
@@ -48,7 +51,7 @@
 
 - Push `ci/alsa-headers` once the workflow scope is granted; confirm 9/9 green.
 - Music app UI polish (user feedback: "UI is unfinished") - needs specifics per screen.
-- Studio: interactive editor GUI on top of the editor model.
+- Studio: live preview from the runtime display list, then codegen (M4).
 - Packaging: sign the MSI or add MSIX; macOS `.app`/`.dmg` and Linux AppImage
   installers remain (backlog 2f).
 
