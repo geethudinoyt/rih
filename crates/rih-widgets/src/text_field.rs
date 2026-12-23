@@ -50,6 +50,8 @@ pub struct TextField {
     preedit: Option<String>,
     drag_pointer: Option<u64>,
     horizontal_scroll: usize,
+    /// Accepts line breaks and wraps its text.
+    multiline: bool,
     on_change: Option<ChangeHandler>,
     text_shaper: Option<Arc<dyn TextShaper>>,
     accessible_label: Option<String>,
@@ -62,8 +64,21 @@ pub struct TextField {
 
 impl TextField {
     pub fn new(id: impl Into<String>, value: impl Into<String>) -> Self {
+        Self::build(id, value, false)
+    }
+
+    /// A field that accepts line breaks, wraps its text and navigates lines.
+    pub fn multiline(id: impl Into<String>, value: impl Into<String>) -> Self {
+        Self::build(id, value, true)
+    }
+
+    fn build(id: impl Into<String>, value: impl Into<String>, multiline: bool) -> Self {
         let value = value.into();
-        let value = single_line_value(&value);
+        let value = if multiline {
+            normalize_newlines(&value)
+        } else {
+            single_line_value(&value)
+        };
         let cursor = value.len();
         Self {
             id: id.into(),
@@ -96,9 +111,14 @@ impl TextField {
             accessible_description: None,
             text_style: TextStyle {
                 font_size: FONT_SIZE,
-                wrap: TextWrap::NoWrap,
+                wrap: if multiline {
+                    TextWrap::Word
+                } else {
+                    TextWrap::NoWrap
+                },
                 ..TextStyle::default()
             },
+            multiline,
             layout_cache: RefCell::new(None),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -168,7 +188,7 @@ impl TextField {
 
     /// Replaces the value and moves the cursor to the end. Returns whether it changed.
     pub fn set_value(&mut self, value: &str) -> bool {
-        let value = single_line_value(value);
+        let value = self.sanitize(value);
         if self.value == value {
             return false;
         }
@@ -311,6 +331,15 @@ impl TextField {
         layout
     }
 
+    /// Keeps values legal for this field: one line unless multi-line.
+    fn sanitize(&self, value: &str) -> String {
+        if self.multiline {
+            normalize_newlines(value)
+        } else {
+            single_line_value(value)
+        }
+    }
+
     fn visual_cursor_graphemes(&self) -> usize {
         if let Some(preedit) = &self.preedit {
             let (start, _) = self.composition_range();
@@ -336,7 +365,7 @@ impl TextField {
 
     fn replace_selection(&mut self, inserted: &str) -> bool {
         let (start, end) = self.selection().unwrap_or((self.cursor, self.cursor));
-        let inserted = single_line_value(inserted);
+        let inserted = self.sanitize(inserted);
         if start == end && inserted.is_empty() {
             return false;
         }
@@ -469,6 +498,16 @@ impl TextField {
             }
             return false;
         }
+        if name == "Enter" {
+            if !self.multiline {
+                return false;
+            }
+            if key.pressed && !key.repeat {
+                self.replace_selection("\n");
+                self.ensure_cursor_visible(visible_chars);
+            }
+            return true;
+        }
         if !matches!(
             name,
             "Backspace" | "Delete" | "ArrowLeft" | "ArrowRight" | "Home" | "End"
@@ -568,7 +607,7 @@ impl TextField {
     }
 
     fn handle_text_input(&mut self, text: &str, visible_chars: usize) -> bool {
-        let filtered = single_line_value(text);
+        let filtered = self.sanitize(text);
         if filtered.is_empty() {
             return false;
         }
@@ -1074,6 +1113,11 @@ fn affinity_at_text_end(index: usize, text_len: usize) -> CaretAffinity {
     }
 }
 
+/// Normalizes line endings for a multi-line value.
+fn normalize_newlines(value: &str) -> String {
+    value.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 fn single_line_value(value: &str) -> String {
     value
         .chars()
@@ -1247,6 +1291,33 @@ mod tests {
             repeat: false,
             modifiers,
         })
+    }
+
+    #[test]
+    fn multiline_fields_accept_line_breaks() {
+        let bounds = Rect::new(0.0, 0.0, 240.0, 80.0);
+        let mut field = TextField::multiline("notes", "");
+        field.set_focused(true);
+        let enter = Event::Key(KeyEvent {
+            key: "Enter".into(),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        });
+        assert!(field.on_event(&enter, bounds));
+        assert!(field.on_event(&Event::TextInput("line two".into()), bounds));
+        assert_eq!(field.value, "\nline two");
+
+        // Pasted CRLF text is normalized, not stripped.
+        assert!(field.clipboard_paste_text("a\r\nb"));
+        assert!(field.value.ends_with("a\nb"), "{:?}", field.value);
+
+        // Single-line fields still strip line breaks and ignore Enter.
+        let mut single = TextField::new("single", "x");
+        single.set_focused(true);
+        assert!(!single.on_event(&enter, bounds));
+        assert!(single.on_event(&Event::TextInput("a\nb".into()), bounds));
+        assert_eq!(single.value, "xab");
     }
 
     #[test]
