@@ -12,14 +12,14 @@ use crate::Widget;
 const KEYBOARD_STEP: f32 = 48.0;
 const MIN_THUMB_LENGTH: f32 = 24.0;
 
-/// A vertical scroll viewport.
+/// A scroll viewport on both axes.
 ///
 /// Children are laid out normally and may exceed the viewport; the widget shifts them
-/// up by the scroll offset while painting, hit-testing, collecting focus targets,
-/// placing the IME window and emitting semantics, and clips them to its bounds.
+/// up and left by the scroll offsets while painting, hit-testing, collecting focus
+/// targets, placing the IME window and emitting semantics, and clips them to its bounds.
 ///
 /// Wheel deltas follow the [`Event::Scroll`] convention: positive `delta_y` scrolls
-/// toward the end of the content.
+/// toward the end of the content, positive `delta_x` toward the right.
 pub struct Scrollable {
     pub id: String,
     pub style: LayoutStyle,
@@ -31,11 +31,15 @@ pub struct Scrollable {
     pub track_color: Color,
     pub thumb_color: Color,
     offset: f32,
+    offset_x: f32,
     viewport: Rect,
     content_height: f32,
+    content_width: f32,
     focused: bool,
     /// Grab distance between the pointer and the thumb top while dragging.
     drag_grab: Option<f32>,
+    /// Grab distance along the horizontal scrollbar while dragging.
+    drag_grab_x: Option<f32>,
     accessible_label: Option<String>,
 }
 
@@ -57,10 +61,13 @@ impl Scrollable {
             track_color: Color::rgba(1.0, 1.0, 1.0, 0.05),
             thumb_color: Color::rgba(1.0, 1.0, 1.0, 0.25),
             offset: 0.0,
+            offset_x: 0.0,
             viewport: Rect::ZERO,
             content_height: 0.0,
+            content_width: 0.0,
             focused: false,
             drag_grab: None,
+            drag_grab_x: None,
             accessible_label: None,
         }
     }
@@ -129,6 +136,32 @@ impl Scrollable {
         self.scroll_to(self.offset + delta)
     }
 
+    /// Horizontal scroll offset in logical pixels, from the left of the content.
+    pub fn offset_x(&self) -> f32 {
+        self.offset_x
+    }
+
+    /// Largest valid horizontal offset for the last laid-out frame.
+    pub fn max_offset_x(&self) -> f32 {
+        (self.content_width - self.viewport.size.width).max(0.0)
+    }
+
+    /// Jumps to horizontal `offset`, clamped to the valid range. Returns whether it moved.
+    pub fn scroll_to_x(&mut self, offset: f32) -> bool {
+        if !offset.is_finite() {
+            return false;
+        }
+        let target = offset.clamp(0.0, self.max_offset_x());
+        let moved = target != self.offset_x;
+        self.offset_x = target;
+        moved
+    }
+
+    /// Moves the viewport horizontally by `delta` pixels. Returns whether it moved.
+    pub fn scroll_by_x(&mut self, delta: f32) -> bool {
+        self.scroll_to_x(self.offset_x + delta)
+    }
+
     fn scrollable(&self) -> bool {
         self.max_offset() > 0.0
     }
@@ -163,6 +196,39 @@ impl Scrollable {
         Some((track, thumb))
     }
 
+    /// Horizontal track and thumb rectangles, when the bar is visible.
+    fn thumb_geometry_x(&self) -> Option<(Rect, Rect)> {
+        if self.scrollbar_width <= 0.0
+            || self.max_offset_x() <= 0.0
+            || self.viewport.size.width <= 0.0
+        {
+            return None;
+        }
+        let track = Rect::new(
+            self.viewport.min_x(),
+            self.viewport.max_y() - self.scrollbar_width,
+            self.viewport.size.width,
+            self.scrollbar_width,
+        );
+        let ratio = self.viewport.size.width / self.content_width;
+        let thumb_width = (self.viewport.size.width * ratio)
+            .max(MIN_THUMB_LENGTH)
+            .min(track.size.width);
+        let travel = track.size.width - thumb_width;
+        let progress = if self.max_offset_x() > 0.0 {
+            self.offset_x / self.max_offset_x()
+        } else {
+            0.0
+        };
+        let thumb = Rect::new(
+            track.min_x() + travel * progress,
+            track.min_y(),
+            thumb_width,
+            track.size.height,
+        );
+        Some((track, thumb))
+    }
+
     fn drag_to(&mut self, pointer_y: f32) {
         let Some(grab) = self.drag_grab else {
             return;
@@ -179,6 +245,62 @@ impl Scrollable {
         self.scroll_to(progress * self.max_offset());
     }
 
+    fn drag_to_x(&mut self, pointer_x: f32) {
+        let Some(grab) = self.drag_grab_x else {
+            return;
+        };
+        let Some((track, thumb)) = self.thumb_geometry_x() else {
+            return;
+        };
+        let travel = track.size.width - thumb.size.width;
+        if travel <= 0.0 {
+            return;
+        }
+        let thumb_left = (pointer_x - grab).clamp(track.min_x(), track.min_x() + travel);
+        let progress = (thumb_left - track.min_x()) / travel;
+        self.scroll_to_x(progress * self.max_offset_x());
+    }
+
+    /// Paints one scrollbar (track and thumb).
+    fn paint_bar(
+        &self,
+        list: &mut DisplayList,
+        track: Rect,
+        thumb: Rect,
+        dragging: bool,
+        vertical: bool,
+    ) {
+        let radius = BorderRadius::all(if vertical {
+            track.size.width * 0.5
+        } else {
+            track.size.height * 0.5
+        });
+        list.push(DrawCommand::FillRect {
+            rect: track,
+            brush: self.track_color.into(),
+            radius,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+        let thumb_color = if dragging || self.focused {
+            rih_core::Color {
+                a: (self.thumb_color.a * 1.6).min(1.0),
+                ..self.thumb_color
+            }
+        } else {
+            self.thumb_color
+        };
+        list.push(DrawCommand::FillRect {
+            rect: thumb,
+            brush: thumb_color.into(),
+            radius,
+            border: None,
+            shadows: Vec::new(),
+            backdrop: None,
+        });
+    }
+
     fn handle_key(&mut self, key: &rih_core::KeyEvent) -> bool {
         if !self.focused || !key.pressed {
             return false;
@@ -187,6 +309,8 @@ impl Scrollable {
         match key.key.as_str() {
             "ArrowDown" => self.scroll_by(KEYBOARD_STEP),
             "ArrowUp" => self.scroll_by(-KEYBOARD_STEP),
+            "ArrowRight" => self.scroll_by_x(KEYBOARD_STEP),
+            "ArrowLeft" => self.scroll_by_x(-KEYBOARD_STEP),
             "PageDown" => self.scroll_by(page),
             "PageUp" => self.scroll_by(-page),
             "Home" => self.scroll_to(0.0),
@@ -226,14 +350,22 @@ impl Widget for Scrollable {
             .iter()
             .map(|child| child.max_y())
             .fold(bounds.min_y(), f32::max);
+        let content_right = children
+            .iter()
+            .map(|child| child.max_x())
+            .fold(bounds.min_x(), f32::max);
         self.content_height = (content_bottom - bounds.min_y())
             .max(0.0)
             .max(bounds.size.height);
+        self.content_width = (content_right - bounds.min_x())
+            .max(0.0)
+            .max(bounds.size.width);
         self.offset = self.offset.clamp(0.0, self.max_offset());
+        self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x());
     }
 
     fn child_offset(&self) -> Point {
-        Point::new(0.0, -self.offset)
+        Point::new(-self.offset_x, -self.offset)
     }
 
     fn child_clip(&self, bounds: Rect) -> Option<(Rect, BorderRadius)> {
@@ -242,86 +374,96 @@ impl Widget for Scrollable {
 
     fn reveal(&mut self, target: Rect) -> bool {
         let viewport = self.viewport;
+        let mut moved = false;
         if target.max_y() > viewport.max_y() {
-            self.scroll_by(target.max_y() - viewport.max_y())
+            moved |= self.scroll_by(target.max_y() - viewport.max_y());
         } else if target.min_y() < viewport.min_y() {
-            self.scroll_by(target.min_y() - viewport.min_y())
-        } else {
-            false
+            moved |= self.scroll_by(target.min_y() - viewport.min_y());
         }
+        if target.max_x() > viewport.max_x() {
+            moved |= self.scroll_by_x(target.max_x() - viewport.max_x());
+        } else if target.min_x() < viewport.min_x() {
+            moved |= self.scroll_by_x(target.min_x() - viewport.min_x());
+        }
+        moved
     }
 
     fn paint_overlay(&self, _bounds: Rect, list: &mut DisplayList) {
-        let Some((track, thumb)) = self.thumb_geometry() else {
-            return;
-        };
-        let radius = BorderRadius::all(track.size.width * 0.5);
-        list.push(DrawCommand::FillRect {
-            rect: track,
-            brush: self.track_color.into(),
-            radius,
-            border: None,
-            shadows: Vec::new(),
-            backdrop: None,
-        });
-        let thumb_color = if self.drag_grab.is_some() || self.focused {
-            rih_core::Color {
-                a: (self.thumb_color.a * 1.6).min(1.0),
-                ..self.thumb_color
-            }
-        } else {
-            self.thumb_color
-        };
-        list.push(DrawCommand::FillRect {
-            rect: thumb,
-            brush: thumb_color.into(),
-            radius,
-            border: None,
-            shadows: Vec::new(),
-            backdrop: None,
-        });
+        if let Some((track, thumb)) = self.thumb_geometry() {
+            self.paint_bar(list, track, thumb, self.drag_grab.is_some(), true);
+        }
+        if let Some((track, thumb)) = self.thumb_geometry_x() {
+            self.paint_bar(list, track, thumb, self.drag_grab_x.is_some(), false);
+        }
     }
 
     fn on_event(&mut self, event: &Event, _bounds: Rect) -> bool {
         match event {
-            Event::Scroll { delta_y, .. } => {
-                // Only consume the wheel when this viewport can actually move in that
-                // direction, so an outer scrollable takes over at the edges.
-                let can_move = if *delta_y > 0.0 {
+            Event::Scroll { delta_x, delta_y } => {
+                // Only consume the wheel on an axis this viewport can actually move,
+                // so an outer scrollable takes over at the edges.
+                let can_move_y = if *delta_y > 0.0 {
                     self.offset < self.max_offset()
                 } else if *delta_y < 0.0 {
                     self.offset > 0.0
                 } else {
                     false
                 };
-                can_move && self.scroll_by(*delta_y)
+                let moved_y = can_move_y && self.scroll_by(*delta_y);
+                let can_move_x = if *delta_x > 0.0 {
+                    self.offset_x < self.max_offset_x()
+                } else if *delta_x < 0.0 {
+                    self.offset_x > 0.0
+                } else {
+                    false
+                };
+                let moved_x = can_move_x && self.scroll_by_x(*delta_x);
+                moved_x || moved_y
             }
             Event::Key(key) => self.handle_key(key),
             Event::PointerDown(pointer) if pointer.button == Some(PointerButton::Primary) => {
-                let Some((track, thumb)) = self.thumb_geometry() else {
-                    return false;
-                };
-                if !track.contains(pointer.position) {
-                    return false;
+                if let Some((track, thumb)) = self.thumb_geometry() {
+                    if track.contains(pointer.position) {
+                        self.drag_grab = Some(if thumb.contains(pointer.position) {
+                            pointer.position.y - thumb.min_y()
+                        } else {
+                            thumb.size.height * 0.5
+                        });
+                        self.drag_to(pointer.position.y);
+                        return true;
+                    }
                 }
-                self.drag_grab = Some(if thumb.contains(pointer.position) {
-                    pointer.position.y - thumb.min_y()
-                } else {
-                    thumb.size.height * 0.5
-                });
-                self.drag_to(pointer.position.y);
-                true
+                if let Some((track, thumb)) = self.thumb_geometry_x() {
+                    if track.contains(pointer.position) {
+                        self.drag_grab_x = Some(if thumb.contains(pointer.position) {
+                            pointer.position.x - thumb.min_x()
+                        } else {
+                            thumb.size.width * 0.5
+                        });
+                        self.drag_to_x(pointer.position.x);
+                        return true;
+                    }
+                }
+                false
             }
             Event::PointerMove(pointer) if self.drag_grab.is_some() => {
                 self.drag_to(pointer.position.y);
                 true
             }
-            Event::PointerUp(_) | Event::PointerCancel(_) if self.drag_grab.is_some() => {
+            Event::PointerMove(pointer) if self.drag_grab_x.is_some() => {
+                self.drag_to_x(pointer.position.x);
+                true
+            }
+            Event::PointerUp(_) | Event::PointerCancel(_)
+                if self.drag_grab.is_some() || self.drag_grab_x.is_some() =>
+            {
                 self.drag_grab = None;
+                self.drag_grab_x = None;
                 true
             }
             Event::FocusChanged(false) => {
                 self.drag_grab = None;
+                self.drag_grab_x = None;
                 false
             }
             _ => false,
@@ -335,6 +477,7 @@ impl Widget for Scrollable {
     fn set_focused(&mut self, focused: bool) {
         if !focused {
             self.drag_grab = None;
+            self.drag_grab_x = None;
         }
         self.focused = focused;
     }
@@ -512,5 +655,73 @@ mod tests {
             scrollable.child_clip(VIEWPORT),
             Some((VIEWPORT, BorderRadius::all(6.0)))
         );
+    }
+    #[test]
+    fn horizontal_offsets_follow_wheel_keys_and_layout() {
+        let mut scrollable = Scrollable::new("scroll");
+        scrollable.on_layout(VIEWPORT, &[Rect::new(0.0, 0.0, 500.0, 100.0)]);
+        assert_eq!(scrollable.max_offset_x(), 300.0);
+        assert_eq!(scrollable.max_offset(), 0.0);
+
+        assert!(scrollable.on_event(
+            &Event::Scroll {
+                delta_x: 40.0,
+                delta_y: 0.0,
+            },
+            VIEWPORT
+        ));
+        assert_eq!(scrollable.offset_x(), 40.0);
+        assert_eq!(scrollable.child_offset(), Point::new(-40.0, 0.0));
+
+        scrollable.set_focused(true);
+        assert!(scrollable.on_event(&key("ArrowRight"), VIEWPORT));
+        assert_eq!(scrollable.offset_x(), 40.0 + KEYBOARD_STEP);
+        assert!(scrollable.on_event(&key("ArrowLeft"), VIEWPORT));
+
+        assert!(scrollable.scroll_to_x(10_000.0));
+        assert_eq!(scrollable.offset_x(), 300.0);
+        assert!(!scrollable.scroll_to_x(f32::NAN));
+        // At the end the wheel chains to an outer scrollable.
+        assert!(!scrollable.on_event(
+            &Event::Scroll {
+                delta_x: 10.0,
+                delta_y: 0.0,
+            },
+            VIEWPORT
+        ));
+    }
+
+    #[test]
+    fn horizontal_thumb_drags_the_offset() {
+        let mut scrollable = Scrollable::new("scroll");
+        scrollable.on_layout(VIEWPORT, &[Rect::new(0.0, 0.0, 500.0, 100.0)]);
+
+        // Track: bottom strip 200 px wide. Thumb 80 px (200 / 500 ratio).
+        assert!(scrollable.on_event(&Event::PointerDown(pointer(10.0, 96.0)), VIEWPORT));
+        assert!(scrollable.on_event(&Event::PointerMove(pointer(130.0, 96.0)), VIEWPORT));
+        assert!(scrollable.offset_x() > 0.0);
+        assert!(scrollable.on_event(&Event::PointerUp(pointer(130.0, 96.0)), VIEWPORT));
+        let settled = scrollable.offset_x();
+        assert!(!scrollable.on_event(&Event::PointerMove(pointer(10.0, 96.0)), VIEWPORT));
+        assert_eq!(scrollable.offset_x(), settled);
+    }
+
+    #[test]
+    fn horizontal_and_vertical_axes_are_independent() {
+        let mut scrollable = Scrollable::new("scroll");
+        scrollable.on_layout(VIEWPORT, &[Rect::new(0.0, 0.0, 500.0, 400.0)]);
+        assert_eq!(scrollable.max_offset(), 300.0);
+        assert_eq!(scrollable.max_offset_x(), 300.0);
+
+        assert!(scrollable.on_event(
+            &Event::Scroll {
+                delta_x: 25.0,
+                delta_y: 50.0,
+            },
+            VIEWPORT
+        ));
+        assert_eq!(scrollable.offset_x(), 25.0);
+        assert_eq!(scrollable.offset(), 50.0);
+        assert_eq!(scrollable.child_offset(), Point::new(-25.0, -50.0));
     }
 }
