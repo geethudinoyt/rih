@@ -1221,6 +1221,19 @@ fn format_duration(seconds: f64) -> String {
     }
 }
 
+/// Sums known track durations and formats them; empty when none are known.
+fn total_duration(rows: &[Row]) -> String {
+    let total: u64 = rows
+        .iter()
+        .filter_map(|row| duration_seconds(&row.duration))
+        .sum();
+    if total == 0 {
+        String::new()
+    } else {
+        format_duration(total as f64)
+    }
+}
+
 /// Stable-groups rows by artist, sorted by artist with unknown artists last.
 fn grouped_rows(rows: &[Row]) -> Vec<Row> {
     let mut groups: Vec<(String, Vec<Row>)> = Vec::new();
@@ -1974,7 +1987,14 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 let click_model = Rc::clone(&playlist_model);
                 let click_runtime = playlist_runtime.clone();
                 let mut item = ListItem::new(format!("playlist-{index}"), playlist.name.clone())
-                    .with_subtitle(format!("{} tracks", playlist.rows.len()))
+                    .with_subtitle({
+                        let total = total_duration(&playlist.rows);
+                        if total.is_empty() {
+                            format!("{} tracks", playlist.rows.len())
+                        } else {
+                            format!("{} tracks · {total}", playlist.rows.len())
+                        }
+                    })
                     .with_trailing(format!("{}", index + 1))
                     .with_tokens(Tokens::dark())
                     .on_click(move || {
@@ -2144,7 +2164,14 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 model
                     .open_playlist
                     .and_then(|index| model.playlists.get(index))
-                    .map(|playlist| format!("Tracks in {}", playlist.name))
+                    .map(|playlist| {
+                        let total = total_duration(&playlist.rows);
+                        if total.is_empty() {
+                            format!("Tracks in {}", playlist.name)
+                        } else {
+                            format!("Tracks in {} · {total}", playlist.name)
+                        }
+                    })
                     .unwrap_or_default()
             },
             tokens.text_caption,
@@ -5347,6 +5374,33 @@ mod tests {
         model.borrow_mut().filter_short = false;
         let model_ref = model.borrow();
         assert_eq!(model_ref.display_rows().len(), model_ref.rows.len());
+    }
+
+    #[test]
+    fn playlist_totals_sum_known_durations() {
+        let rows = vec![
+            Row {
+                duration: "3:00".into(),
+                ..Row::default()
+            },
+            Row {
+                duration: "1:30".into(),
+                ..Row::default()
+            },
+            Row {
+                duration: String::new(),
+                ..Row::default()
+            },
+        ];
+        assert_eq!(total_duration(&rows), "4:30");
+        assert_eq!(total_duration(&[]), "");
+        assert_eq!(
+            total_duration(&[Row {
+                duration: "n/a".into(),
+                ..Row::default()
+            }]),
+            ""
+        );
     }
 
     #[test]
