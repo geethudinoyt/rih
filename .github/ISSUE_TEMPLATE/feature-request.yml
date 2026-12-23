@@ -1,0 +1,44 @@
+name: Feature request
+description: Propose a capability or an improvement
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [`docs/BACKLOG.md`](../blob/main/docs/BACKLOG.md) first - it may already be planned.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to build, and what stops you today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: The API or behavior you would like, if you have one in mind.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Layout
+        - Rendering (software)
+        - Rendering (GPU)
+        - Widgets / runtime
+        - Text
+        - Accessibility
+        - Desktop backend
+        - Web backend
+        - Studio / design tree
+        - CLI / tooling
+        - Docs
+        - Other
+    validations:
+      required: true

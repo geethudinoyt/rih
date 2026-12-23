@@ -134,7 +134,8 @@ does not corrupt the frame; all 8 desktop gates ticked with evidence links.
 ## M6 — Release
 
 - [ ] Publish `rih-core`, `rih-layout`, `rih-render`, `rih-text` as `0.1.0-alpha.1`.
-- [ ] docs.rs clean · example gallery · CONTRIBUTING · issue templates.
+- [x] CONTRIBUTING and issue templates (CONTRIBUTING.md, .github/ISSUE_TEMPLATE/).
+- [ ] docs.rs clean · example gallery.
 - [ ] README "what this is not" section.
 
 **Acceptance:** a stranger clones and runs `cargo run -p rih-desktop --example basic`

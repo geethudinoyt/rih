@@ -50,6 +50,10 @@ Clippy, tests, selected optional text-backend checks, desktop smoke/build jobs,
 browser tests, and CLI scaffolding checks. A configured check does not establish
 that a specific commit passed; use the Actions page to inspect its run.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the quality gate and commit conventions.
+
 ## Project notes
 
 - [Status](docs/STATUS.md)
