@@ -5,7 +5,7 @@
 //! - `FillRect` with solid or two-stop gradient brushes, per-corner radii,
 //!   inward borders, soft box shadows and backdrop blur,
 //! - positioned glyph masks from `DrawTextLayout`, packed into a per-frame glyph
-//!   atlas (the bitmap `DrawText` fallback is skipped),
+//!   atlas, plus the bitmap `DrawText` fallback as solid 5x7 pixel quads,
 //! - `DrawImage` with rounded-corner masking and opacity,
 //! - even-odd path fills (`FillPath`) through a stencil-then-cover pass,
 //! - clips (`PushClip`/`PopClip`): rects are scissored, and the innermost clip's
@@ -14,11 +14,10 @@
 //!   rendered into offscreen targets and composited as a group, matching the
 //!   software rasterizer's group-opacity semantics.
 //!
-//! Not yet supported: the bitmap `DrawText` fallback (only shaped
-//! `DrawTextLayout` glyphs reach the GPU). Everything unsupported is skipped,
-//! not approximated. The software rasterizer in `rih-render` remains the
-//! reference implementation, and the tests here compare GPU output against it
-//! pixel by pixel.
+//! Every command in the display list has a GPU path; malformed commands
+//! (non-finite geometry, empty paint) are skipped, not approximated. The
+//! software rasterizer in `rih-render` remains the reference implementation,
+//! and the tests here compare GPU output against it pixel by pixel.
 
 use rih_core::{Color, Point, Rect};
 use rih_render::{BorderRadius, Brush, DisplayList, DrawCommand, Transform2D};
@@ -2087,6 +2086,88 @@ fn flatten(list: &DisplayList) -> (Vec<Plan>, Vec<(Color, f32)>) {
                         .push(Plan::Text(glyphs));
                 }
             }
+            DrawCommand::DrawText {
+                origin,
+                text,
+                color,
+                font_size,
+            } => {
+                // The bitmap fallback is drawn as solid pixel quads with the same
+                // 5x7 geometry the software rasterizer uses, so the two stay equal.
+                let font_size = *font_size;
+                if !origin.x.is_finite()
+                    || !origin.y.is_finite()
+                    || !font_size.is_finite()
+                    || font_size <= 0.0
+                {
+                    continue;
+                }
+                let scissor = current_clip(&clips);
+                let scale = font_size / 7.0;
+                let advance = 6.0 * scale;
+                let line_height = 9.0 * scale;
+                let mut pen_x = origin.x;
+                let mut pen_y = origin.y;
+                for character in text.chars() {
+                    match character {
+                        '\n' => {
+                            pen_x = origin.x;
+                            pen_y += line_height;
+                            if let Some(clip) = scissor {
+                                if pen_y >= clip.max_y() + font_size {
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
+                        '\r' => continue,
+                        '\t' => {
+                            pen_x += advance * 4.0;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    if !pen_x.is_finite() || !pen_y.is_finite() {
+                        break;
+                    }
+                    for (row, bits) in rih_render::raster::glyph_rows(character)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        for column in 0..5 {
+                            if bits & (1 << (4 - column)) == 0 {
+                                continue;
+                            }
+                            let rect = Rect::new(
+                                pen_x + column as f32 * scale,
+                                pen_y + row as f32 * scale,
+                                scale,
+                                scale,
+                            );
+                            let Some(rect) = transform_rect(rect, transform) else {
+                                continue;
+                            };
+                            if let Some(clip) = scissor {
+                                if rect.intersect(&clip).is_none() {
+                                    continue;
+                                }
+                            }
+                            frames
+                                .last_mut()
+                                .expect("root frame is always present")
+                                .plans
+                                .push(Plan::Quad(Quad {
+                                    rect,
+                                    radii: [0.0; 4],
+                                    brush: QuadBrush::Solid(*color),
+                                    border: None,
+                                    scissor,
+                                }));
+                        }
+                    }
+                    pen_x += advance;
+                }
+            }
             DrawCommand::FillPath { path, brush } => {
                 let Some(brush) = quad_brush(brush, &mut stops) else {
                     continue;
@@ -2276,7 +2357,6 @@ fn flatten(list: &DisplayList) -> (Vec<Plan>, Vec<(Color, f32)>) {
                 }
                 pop(&mut frames);
             }
-            _ => {}
         }
     }
 
@@ -3541,24 +3621,27 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_commands_are_skipped_not_approximated() {
-        let Some(context) = context() else {
-            return;
-        };
+    fn bitmap_text_matches_the_software_rasterizer() {
         let mut list = DisplayList::new();
-        // The bitmap DrawText fallback has no GPU path, so it is skipped.
         list.push(DrawCommand::DrawText {
-            origin: Point::new(0.0, 0.0),
-            text: "hello".to_string(),
-            color: Color::WHITE,
+            origin: Point::new(3.0, 2.0),
+            text: "Hello, RIH!\nbit 5x7\tTab".to_string(),
+            color: Color::from_hex(0x33CCFF),
             font_size: 14.0,
         });
-        let gpu = context.render(&list, 32, 32, Color::BLACK).unwrap();
-        assert!(gpu
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|pixel| *pixel == [0, 0, 0, 255]));
+        // A clip must cut bitmap text exactly like the software path does.
+        list.push(DrawCommand::PushClip {
+            rect: Rect::new(0.0, 42.0, 42.0, 8.0),
+            radius: BorderRadius::ZERO,
+        });
+        list.push(DrawCommand::DrawText {
+            origin: Point::new(0.0, 38.0),
+            text: "clipped".to_string(),
+            color: Color::from_hex(0xFFAA00),
+            font_size: 7.0,
+        });
+        list.push(DrawCommand::PopClip);
+        compare_with_tolerance(&list, 80, 56, 1);
     }
 
     #[test]

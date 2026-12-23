@@ -2613,7 +2613,10 @@ fn draw_glyph_raster(
 
 /// Compact 5x7 fallback font. Lowercase Latin letters use their uppercase glyph;
 /// unsupported characters map to a question mark. Bits are ordered left-to-right.
-fn glyph_rows(character: char) -> [u8; 7] {
+///
+/// Public so alternate backends (for example `rih-gpu`) can reproduce the
+/// software rasterizer's bitmap-text fallback exactly.
+pub fn glyph_rows(character: char) -> [u8; 7] {
     match character.to_ascii_uppercase() {
         'A' => [
             0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,

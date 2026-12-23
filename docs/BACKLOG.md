@@ -47,9 +47,9 @@ Target: a release binary that opens, lays out, types, tabs, reads with a screen
 reader, and survives a monitor change — on Windows, macOS and Linux.
 
 ### 2a. Stack safety
-- [ ] Iterative `Debug` for `DesignNode` (clone/eq already are).
-- [ ] Iterative `Drop` if the tree is deep-owned.
-- [ ] Regression at 100,000 depth for build/clone/eq/debug/drop.
+- [x] Iterative `Debug` for `DesignNode` (clone/eq already are).
+- [x] Iterative `Drop` if the tree is deep-owned.
+- [x] Regression at 100,000 depth for build/clone/eq/debug/drop.
 
 ### 2b. Accessibility (the gate that actually blocks "production")
 - [x] Decide the bridge: `accesskit` (recommended) or hand-rolled; record the
@@ -99,7 +99,7 @@ does not corrupt the frame; all 8 desktop gates ticked with evidence links.
 - [ ] DOM mirror boxes match rasterized boxes within 1 px at 100/125/150% zoom.
 - [ ] Two-way focus/selection sync in a real browser.
 - [ ] IME: composition → preedit → commit, Chrome and Firefox.
-- [ ] A real embedding example (todo app or form builder), not `web_demo`.
+- [x] A real embedding example (todo app or form builder), not `web_demo`.
 - [ ] Budgets: wasm < 2 MB gz, first paint < 1 s.
 - [ ] Keyboard-only + screen-reader pass on the example, recorded.
 
