@@ -3,7 +3,7 @@
 > The only file a new session reads first. Keep it ≤50 lines.
 > One fact per line, only facts with a commit, a run or a command behind them.
 
-**Updated:** 2026-12-23 · **Branch:** `main` · **HEAD:** `6514ff0` · **Tree:** clean
+**Updated:** 2026-12-23 · **Branch:** `main` · **HEAD:** `00bd0c7` · **Tree:** clean
 
 ## Where we are
 
@@ -41,9 +41,9 @@
 ## Next four turns (order matters)
 
 - Push `ci/alsa-headers` once the workflow scope is granted; confirm 9/9 green.
-- Music app UI polish (user feedback: "UI is unfinished") - `docs/MUSIC-APP.md`.
-- Contract pass (backlog 2e): one row per claim in `docs/SUPPORT_MATRIX.md`.
+- Music app UI polish (user feedback: "UI is unfinished") - needs specifics per screen.
 - Studio: geometry editing (resize, constraints) on schema-v2 node bounds.
+- Packaging: MSIX/signing or `cargo xtask dist` (backlog 2f).
 
 ## Budget
 
