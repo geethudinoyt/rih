@@ -48,4 +48,4 @@ The editor model (`rih_studio::Editor`) can edit a node's bounds with full undo/
 - `resize(id, width, height)` keeps the origin; a node without bounds starts as a zero box at the origin.
 - `translate(id, dx, dy)` keeps the size.
 
-Bounds are constrained to finite coordinates and a non-negative size; anything else returns `DesignMutationError::InvalidBounds` and records no history. The interactive editor GUI is not implemented yet: these are model operations only.
+Bounds are constrained to finite coordinates and a non-negative size; anything else returns `DesignMutationError::InvalidBounds` and records no history. The interactive editor GUI is the `studio_editor` example (`cargo run -p rih --example studio_editor`): a design tree, an artboard with click-to-select and drag-to-move, an inspector with steppers, and keyboard nudges, all over this model.

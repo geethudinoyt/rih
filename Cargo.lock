@@ -2591,6 +2591,7 @@ dependencies = [
  "rih-desktop",
  "rih-layout",
  "rih-render",
+ "rih-studio",
  "rih-text",
  "rih-widgets",
  "rodio",

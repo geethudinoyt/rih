@@ -112,7 +112,9 @@ does not corrupt the frame; all 8 desktop gates ticked with evidence links.
       (`rih_studio::Editor`, 7 tests).
 - [x] Geometry editing in the editor model: set/resize/translate bounds, validated
       and undoable (`Editor`, 25 tests).
-- [ ] Interactive editor GUI on top of the editor model.
+- [x] Interactive editor GUI on top of the editor model (`cargo run -p rih
+      --example studio_editor`): design tree, artboard with selection/drag, inspector
+      with steppers, keyboard nudges; 8 headless render/interaction tests.
 - [ ] Live preview from the same display list as the runtime.
 - [ ] Codegen: design tree → Rust, golden-file tested.
 - [ ] Schema migrations v1 → v2 with a fixture.
