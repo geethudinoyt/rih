@@ -20,6 +20,9 @@ pub enum SemanticRole {
     Slider,
     Link,
     ProgressBar,
+    TabList,
+    Tab,
+    ListItem,
 }
 
 /// Action an AI agent or assistive technology can invoke on a node.
@@ -194,6 +197,7 @@ impl SemanticNode {
                     | SemanticRole::Switch
                     | SemanticRole::Slider
                     | SemanticRole::Link
+                    | SemanticRole::Tab
             );
             if needs_name
                 && !node
@@ -211,6 +215,7 @@ impl SemanticNode {
                 SemanticRole::Checkbox | SemanticRole::Switch | SemanticRole::Link => {
                     &[SemanticAction::Click, SemanticAction::Focus]
                 }
+                SemanticRole::Tab => &[SemanticAction::Click, SemanticAction::Focus],
                 SemanticRole::Slider => &[SemanticAction::Focus, SemanticAction::SetValue],
                 _ => &[],
             };

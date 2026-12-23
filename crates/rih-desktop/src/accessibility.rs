@@ -122,6 +122,9 @@ fn map_role(role: SemanticRole) -> Role {
         SemanticRole::Slider => Role::Slider,
         SemanticRole::Link => Role::Link,
         SemanticRole::ProgressBar => Role::ProgressIndicator,
+        SemanticRole::TabList => Role::TabList,
+        SemanticRole::Tab => Role::Tab,
+        SemanticRole::ListItem => Role::ListItem,
     }
 }
 
@@ -215,6 +218,29 @@ mod tests {
         assert_eq!(field.role(), Role::TextInput);
         assert_eq!(field.value(), Some("lofi"));
         assert!(field.supports_action(Action::SetValue));
+    }
+
+    #[test]
+    fn maps_interactive_roles_to_accesskit() {
+        for (semantic, expected) in [
+            (SemanticRole::Checkbox, Role::CheckBox),
+            (SemanticRole::Switch, Role::Switch),
+            (SemanticRole::Slider, Role::Slider),
+            (SemanticRole::Link, Role::Link),
+            (SemanticRole::TabList, Role::TabList),
+            (SemanticRole::Tab, Role::Tab),
+            (SemanticRole::ListItem, Role::ListItem),
+        ] {
+            let mapped = map_tree(&SemanticNode::new("x", semantic, Rect::ZERO), "RIH");
+            let node = mapped
+                .update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == node_id("x"))
+                .map(|(_, node)| node)
+                .expect("node is present");
+            assert_eq!(node.role(), expected, "role for {semantic:?}");
+        }
     }
 
     #[test]

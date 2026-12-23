@@ -319,7 +319,8 @@ fn tag_for_role(role: SemanticRole) -> &'static str {
         SemanticRole::Checkbox | SemanticRole::Slider => "input",
         SemanticRole::Switch => "button",
         SemanticRole::Link => "a",
-        SemanticRole::ProgressBar => "div",
+        SemanticRole::ProgressBar | SemanticRole::TabList | SemanticRole::ListItem => "div",
+        SemanticRole::Tab => "button",
     }
 }
 
@@ -337,6 +338,9 @@ fn aria_role(role: SemanticRole, has_name: bool) -> Option<&'static str> {
         SemanticRole::Slider => Some("slider"),
         SemanticRole::Link => Some("link"),
         SemanticRole::ProgressBar => Some("progressbar"),
+        SemanticRole::TabList => Some("tablist"),
+        SemanticRole::Tab => Some("tab"),
+        SemanticRole::ListItem => Some("listitem"),
     }
 }
 
@@ -355,6 +359,9 @@ fn role_name(role: SemanticRole) -> &'static str {
         SemanticRole::Slider => "slider",
         SemanticRole::Link => "link",
         SemanticRole::ProgressBar => "progress-bar",
+        SemanticRole::TabList => "tab-list",
+        SemanticRole::Tab => "tab",
+        SemanticRole::ListItem => "list-item",
     }
 }
 

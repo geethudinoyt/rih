@@ -110,7 +110,7 @@ impl Widget for Spinner {
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
-        let mut node = SemanticNode::new(&self.id, SemanticRole::Container, bounds);
+        let mut node = SemanticNode::new(&self.id, SemanticRole::ProgressBar, bounds);
         node.label = Some("Loading".to_string());
         node
     }

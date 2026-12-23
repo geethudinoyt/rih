@@ -151,12 +151,36 @@ impl Widget for Tabs {
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
-        let mut node = SemanticNode::new(&self.id, SemanticRole::Container, bounds);
+        let mut node = SemanticNode::new(&self.id, SemanticRole::TabList, bounds);
         node.label = Some("Tabs".to_string());
         node.value = self.labels.get(self.selected).cloned();
         node.focused = self.focused;
         node.actions.push(SemanticAction::Click);
         node.actions.push(SemanticAction::Focus);
+        node.children = self
+            .labels
+            .iter()
+            .enumerate()
+            .map(|(index, label)| {
+                let mut tab = SemanticNode::new(
+                    format!("{}-tab-{index}", self.id),
+                    SemanticRole::Tab,
+                    bounds,
+                );
+                tab.label = Some(label.clone());
+                tab.value = Some(
+                    if index == self.selected {
+                        "selected"
+                    } else {
+                        "unselected"
+                    }
+                    .to_string(),
+                );
+                tab.actions.push(SemanticAction::Click);
+                tab.actions.push(SemanticAction::Focus);
+                tab
+            })
+            .collect();
         node
     }
 }
@@ -233,6 +257,15 @@ mod tests {
         let mut list = DisplayList::new();
         Tabs::new("tabs", ["A", "B", "C"]).paint(bounds(), &mut list);
         assert_eq!(list.commands().len(), 4, "3 labels + 1 underline");
+
+        let node = Tabs::new("tabs", ["A", "B", "C"])
+            .selected(2)
+            .semantic(bounds(), Vec::new());
+        assert_eq!(node.role, SemanticRole::TabList);
+        assert_eq!(node.children.len(), 3);
+        assert_eq!(node.children[2].role, SemanticRole::Tab);
+        assert_eq!(node.children[2].value.as_deref(), Some("selected"));
+        assert_eq!(node.children[0].value.as_deref(), Some("unselected"));
 
         let node = Tabs::new("tabs", ["A", "B", "C"])
             .selected(2)

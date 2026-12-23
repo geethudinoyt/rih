@@ -196,7 +196,7 @@ impl Widget for ListItem {
     }
 
     fn semantic(&self, bounds: Rect, _children: Vec<SemanticNode>) -> SemanticNode {
-        let mut node = SemanticNode::new(&self.id, SemanticRole::Container, bounds);
+        let mut node = SemanticNode::new(&self.id, SemanticRole::ListItem, bounds);
         node.label = Some(self.title.clone());
         node.description.clone_from(&self.subtitle);
         node.focused = self.focused;
