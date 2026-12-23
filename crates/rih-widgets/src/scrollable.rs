@@ -46,6 +46,13 @@ pub struct Scrollable {
 impl Scrollable {
     /// Creates a scroll view that grows to fill available main-axis space and stretches
     /// children across the cross axis.
+    ///
+    /// ```
+    /// use rih_widgets::{Scrollable, Text};
+    ///
+    /// // Content larger than the viewport scrolls with the wheel, keys and scrollbar.
+    /// let list = Scrollable::new("feed").with_child(Text::new("row", "Hello"));
+    /// ```
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             id: id.into(),

@@ -43,6 +43,13 @@ pub struct Button {
 }
 
 impl Button {
+    /// A styled button with a label; attach behavior with [`Button::on_click`].
+    ///
+    /// ```
+    /// use rih_widgets::Button;
+    ///
+    /// let button = Button::new("save", "Save").on_click(|| println!("saved"));
+    /// ```
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
         let tokens = Tokens::dark();
         Self {

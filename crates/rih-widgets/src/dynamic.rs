@@ -1,6 +1,10 @@
 //! Dynamic widget: rebuilds its subtree from state when a generation counter changes.
 //!
-//! ```ignore
+//! ```
+//! use std::cell::Cell;
+//! use std::rc::Rc;
+//! use rih_widgets::{Dynamic, Text, Widget};
+//!
 //! let clicks = Rc::new(Cell::new(0u64));
 //! let state = Rc::clone(&clicks);
 //! let dynamic = Dynamic::new("counter", move || {
@@ -10,6 +14,9 @@
 //!         Box::new(Text::new("label", format!("Clicks: {count}"))) as Box<dyn Widget>,
 //!     )
 //! });
+//! // Return the new generation from wherever state changes:
+//! clicks.set(1);
+//! assert_eq!(dynamic.generation(), 0);
 //! ```
 //!
 //! The builder runs once per frame; a new widget is only swapped in when the

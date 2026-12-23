@@ -24,6 +24,13 @@ pub struct Container {
 }
 
 impl Container {
+    /// A flexbox container; children are laid out by its [`LayoutStyle`].
+    ///
+    /// ```
+    /// use rih_widgets::{Container, Text};
+    ///
+    /// let card = Container::new("card").with_child(Text::new("title", "Hello"));
+    /// ```
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             id: id.into(),
