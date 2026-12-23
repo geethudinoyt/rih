@@ -507,6 +507,7 @@ fn demo_model() -> Shared {
         rows: model.rows.iter().take(2).cloned().collect(),
     }];
     model.open_playlist = Some(0);
+    model.likes = model.rows.iter().take(2).cloned().collect();
     model.recent_queries = vec!["lofi hip hop".to_string(), "nujabes".to_string()];
     Rc::new(RefCell::new(model))
 }
@@ -2079,6 +2080,34 @@ fn library_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 .with_size(tokens.text_title)
                 .with_tokens(tokens),
         )
+        .with_child({
+            let liked_model = Rc::clone(&model);
+            let liked_runtime = runtime.clone();
+            revision_list(Rc::clone(&model), "liked-list", move |model_ref| {
+                if model_ref.likes.is_empty() {
+                    return Vec::new();
+                }
+                let click_model = Rc::clone(&liked_model);
+                let click_runtime = liked_runtime.clone();
+                let count = model_ref.likes.len();
+                vec![Box::new(
+                    ListItem::new("liked-row", format!("Liked · {count}"))
+                        .with_subtitle("Play everything you liked")
+                        .with_tokens(Tokens::dark())
+                        .on_click(move || {
+                            let rows = click_model.borrow().likes.clone();
+                            let mut first = None;
+                            for row in rows {
+                                let position = enqueue(&click_model, &row);
+                                first.get_or_insert(position);
+                            }
+                            if let Some(first) = first {
+                                start_play(&click_model, first, &click_runtime);
+                            }
+                        }),
+                ) as Box<dyn Widget>]
+            })
+        })
         .with_child(
             Container::new("playlist-create-row")
                 .with_style(LayoutStyle {
@@ -5402,6 +5431,42 @@ mod tests {
                 .any(|command| matches!(command, DrawCommand::DrawImage { .. })),
             "decoded artwork is painted in the row"
         );
+    }
+
+    #[test]
+    fn the_library_lists_likes_and_queues_them() {
+        let model = demo_model();
+        let liked = Row {
+            title: "Only Liked".to_string(),
+            url: "https://liked".to_string(),
+            ..Row::default()
+        };
+        {
+            let mut model_ref = model.borrow_mut();
+            model_ref.likes.push(liked);
+            model_ref.screen = Screen::Library;
+        }
+
+        let mut app = UiApp::new(build(Rc::clone(&model), None));
+        let frame = app.render_frame(Size::new(960.0, 640.0));
+        let bounds = bounds_of(&frame.semantic_root, "liked-row").expect("liked row");
+        let position = Point::new(bounds.min_x() + 10.0, bounds.min_y() + 10.0);
+        let pointer = PointerEvent {
+            id: 2,
+            kind: PointerKind::Mouse,
+            position,
+            button: Some(PointerButton::Primary),
+            modifiers: Modifiers::default(),
+        };
+        app.dispatch_event(&Event::PointerDown(pointer));
+        app.dispatch_event(&Event::PointerUp(pointer));
+
+        // Clicking the Liked row enqueues the liked tracks.
+        assert!(model
+            .borrow()
+            .queue
+            .iter()
+            .any(|row| row.title == "Only Liked"));
     }
 
     #[test]
