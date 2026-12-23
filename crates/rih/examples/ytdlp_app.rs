@@ -5036,6 +5036,7 @@ mod tests {
     fn likes_toggle_and_round_trip_through_the_library_format() {
         let model = demo_model();
         let mut model_ref = model.borrow_mut();
+        model_ref.likes.clear();
         let row = model_ref.queue[1].clone();
         assert!(!is_liked(&model_ref, &row.url));
         assert!(toggle_like(&mut model_ref, &row));
