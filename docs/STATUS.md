@@ -3,7 +3,7 @@
 > The only file a new session reads first. Keep it ≤50 lines.
 > One fact per line, only facts with a commit, a run or a command behind them.
 
-**Updated:** 2026-12-22 · **Branch:** `main` · **HEAD:** `7aa171d` · **Tree:** clean
+**Updated:** 2026-12-23 · **Branch:** `main` · **HEAD:** `6514ff0` · **Tree:** clean
 
 ## Where we are
 
@@ -11,44 +11,39 @@
 - **CLI works:** `rih new` scaffolds a project that compiles; `rih run` launches it;
   `rih run --watch` restarts on save. Orphans fixed via Windows Job Object.
 - **Async wake path** merged: `WakeHandle` + `run_with_wake`, no runtime dependency.
-- **Engine gate closed** (the three primitives `docs/PLAN.md` named): frame tick
-  runner (`abd5533`), `DrawImage` (`8e455d0`), `Scrollable` (`8373c4f`).
-- Music app: multi-screen shell (Home/Search/Library/Queue), scrollable results,
-  album art decoded from the yt-dlp thumbnail with ffmpeg, click and arrow-key seek,
-  cancelable downloads, prefetch (`7def22e`, later commits).
+- **GPU backend covers the whole display list**: quads (solid, gradients, shadows,
+  borders, backdrop blur), glyphs, images, paths, strokes, clips, layers, and now
+  the bitmap `DrawText` fallback as 5x7 pixel quads (`6514ff0`). Parity tests
+  compare it against the software rasterizer pixel by pixel.
+- **Design tree stack safety done** (backlog M2a): iterative Debug/Clone/Eq/Drop,
+  100k-depth regression test.
+- Music app: see `docs/MUSIC-APP.md`. All six screens render; 40 app tests.
 
 ## Verified on Windows (not just claimed)
 
-- Full gate green: fmt, clippy `-D warnings`, 252 workspace tests, wasm check,
-  desktop smoke (`native_runtime_smoke` exits 0).
-- `cargo check -p rih-web --target wasm32-unknown-unknown --example web_demo` passes.
-- 23 wasm browser tests pass in headless Chrome (ChromeDriver 159, wasm-bindgen-cli 0.2.130).
-- `ytdlp_app --headless` renders real search results into `docs/ytdlp-app.png`.
-- Renderer baseline gate passes on this machine: 5.553 ms/frame vs 8.992 baseline
-  (`docs/PERFORMANCE_BASELINE.md`).
-- `rih-cli` MSI builds with cargo-wix + WiX 3.14; extracted `rih.exe` runs
-  (`docs/PACKAGING.md`).
+- Full gate green: fmt, clippy `-D warnings`, workspace tests.
+- Music preview PNG regenerates byte-identical (`music_preview` example).
+- Music app self-tests on real downloads: seek (280 s track, ±250 ms), cache
+  hit 0.2 ms, cancel leaves 0 processes.
+- Renderer baseline gate passes on this machine (`docs/PERFORMANCE_BASELINE.md`).
 
 ## Known red / stale
 
-- The repository is public and Actions now runs. Run `51275168780`: 8 of 9 jobs
-  pass (including the Linux X11 input smoke, the macOS runtime smoke, both
-  browser suites and the benchmark gate). Only `check-and-test` fails, and only
-  because the Ubuntu runner lacks ALSA dev headers for the audio example
-  (`alsa-sys` build script): adding `sudo apt-get install -y libasound2-dev` to
-  that job's workflow (or granting `workflow` scope) fixes it.
+- CI: 8 of 9 jobs green. `check-and-test` fails only because Ubuntu lacks ALSA
+  headers for the audio example. The fix is committed on local branch
+  `ci/alsa-headers` (installs `libasound2-dev`) but **cannot be pushed**: the
+  GitHub token lacks the `workflow` scope. User action:
+  `gh auth refresh -s workflow`, then push that branch.
 - Screen-reader acceptance, manual macOS/Linux runtime checks and multi-monitor
-  DPI changes have not been run; they need hardware or people beyond this machine.
-- Seek is implemented and its skip mechanism is verified, but it was not heard
-  on real audio, and playing CPU is unmeasured.
+  DPI changes need hardware or people beyond this machine.
+- Playback heard on real audio is unverified; playing CPU is unmeasured.
 
 ## Next four turns (order matters)
 
-- Grow `rih-gpu` toward the fast path the budgets need: text glyphs, gradients,
-  translucent layers, then a wgpu desktop presenter.
-- Manual screen-reader acceptance for the AccessKit bridge (NVDA on Windows).
-- Verify seek on real audio; measure playing CPU.
-- Studio: geometry editing on a schema-v2 design node.
+- Push `ci/alsa-headers` once the workflow scope is granted; confirm 9/9 green.
+- Music app UI polish (user feedback: "UI is unfinished") - `docs/MUSIC-APP.md`.
+- Contract pass (backlog 2e): one row per claim in `docs/SUPPORT_MATRIX.md`.
+- Studio: geometry editing (resize, constraints) on schema-v2 node bounds.
 
 ## Budget
 
@@ -58,4 +53,4 @@
 ## Blocked
 
 - Multi-language UI bindings: **rejected** — see `docs/POSITIONING.md`.
-- `wgpu` backend and mobile shells: after desktop alpha.
+- Mobile shells (Android/iOS): after desktop alpha.
