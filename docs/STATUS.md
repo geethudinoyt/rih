@@ -3,7 +3,7 @@
 > The only file a new session reads first. Keep it ≤50 lines.
 > One fact per line, only facts with a commit, a run or a command behind them.
 
-**Updated:** 2026-12-23 · **Branch:** `main` · **HEAD:** `00bd0c7` · **Tree:** clean
+**Updated:** 2026-12-23 · **Branch:** `main` · **HEAD:** `103501f` · **Tree:** clean
 
 ## Where we are
 
@@ -18,6 +18,8 @@
 - **Design tree stack safety done** (backlog M2a): iterative Debug/Clone/Eq/Drop,
   100k-depth regression test.
 - Music app: see `docs/MUSIC-APP.md`. All six screens render; 40 app tests.
+- **Studio geometry editing** in the editor model (`103501f`): `set_bounds`,
+  `resize`, `translate`, validated and undoable; 25 studio tests.
 
 ## Verified on Windows (not just claimed)
 
@@ -29,10 +31,10 @@
 
 ## Known red / stale
 
-- CI: 8 of 9 jobs green. `check-and-test` fails only because Ubuntu lacks ALSA
-  headers for the audio example. The fix is committed on local branch
-  `ci/alsa-headers` (installs `libasound2-dev`) but **cannot be pushed**: the
-  GitHub token lacks the `workflow` scope. User action:
+- CI run `51282723590`: 8 of 9 jobs green. `check-and-test` fails only at clippy
+  because Ubuntu lacks ALSA headers for the audio example. The fix is committed
+  on local branch `ci/alsa-headers` (installs `libasound2-dev`) but **cannot be
+  pushed**: the GitHub token lacks the `workflow` scope. User action:
   `gh auth refresh -s workflow`, then push that branch.
 - Screen-reader acceptance, manual macOS/Linux runtime checks and multi-monitor
   DPI changes need hardware or people beyond this machine.
@@ -42,7 +44,7 @@
 
 - Push `ci/alsa-headers` once the workflow scope is granted; confirm 9/9 green.
 - Music app UI polish (user feedback: "UI is unfinished") - needs specifics per screen.
-- Studio: geometry editing (resize, constraints) on schema-v2 node bounds.
+- Studio: interactive editor GUI on top of the editor model.
 - Packaging: MSIX/signing or `cargo xtask dist` (backlog 2f).
 
 ## Budget
