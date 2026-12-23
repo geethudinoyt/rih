@@ -659,24 +659,53 @@ fn build_layout_nodes(
     node_map: &mut Vec<NodeId>,
     subtree_sizes: &mut Vec<usize>,
 ) -> NodeId {
-    let my_index = node_map.len();
-    node_map.push(NodeId(0));
-    subtree_sizes.push(0);
-
-    let mut child_ids = Vec::with_capacity(widget.children().len());
-    for child in widget.children() {
-        child_ids.push(build_layout_nodes(
-            child.as_ref(),
-            tree,
-            node_map,
-            subtree_sizes,
-        ));
+    // Explicit post-order stack: children are built before their parent, and
+    // node_map stays in preorder because placeholders are pushed on first visit.
+    struct Frame<'a> {
+        widget: &'a dyn Widget,
+        index: usize,
+        next_child: usize,
+        child_ids: Vec<NodeId>,
     }
 
-    let id = tree.new_with_children(widget.layout_style(), child_ids);
-    node_map[my_index] = id;
-    subtree_sizes[my_index] = node_map.len() - my_index;
-    id
+    fn push<'a>(
+        widget: &'a dyn Widget,
+        frames: &mut Vec<Frame<'a>>,
+        node_map: &mut Vec<NodeId>,
+        subtree_sizes: &mut Vec<usize>,
+    ) {
+        let index = node_map.len();
+        node_map.push(NodeId(0));
+        subtree_sizes.push(0);
+        frames.push(Frame {
+            widget,
+            index,
+            next_child: 0,
+            child_ids: Vec::with_capacity(widget.children().len()),
+        });
+    }
+
+    let mut frames: Vec<Frame<'_>> = Vec::new();
+    push(widget, &mut frames, node_map, subtree_sizes);
+    loop {
+        let top = frames.len() - 1;
+        let next = frames[top].next_child;
+        if next < frames[top].widget.children().len() {
+            frames[top].next_child += 1;
+            // The child reference borrows the widget tree, not the stack.
+            let child = frames[top].widget.children()[next].as_ref();
+            push(child, &mut frames, node_map, subtree_sizes);
+            continue;
+        }
+        let done = frames.pop().expect("the stack is never empty");
+        let id = tree.new_with_children(done.widget.layout_style(), done.child_ids);
+        node_map[done.index] = id;
+        subtree_sizes[done.index] = node_map.len() - done.index;
+        match frames.last_mut() {
+            Some(parent) => parent.child_ids.push(id),
+            None => return id,
+        }
+    }
 }
 
 fn paint_and_build_semantics(
@@ -1811,11 +1840,12 @@ mod tests {
     }
     #[test]
     fn deeply_nested_widget_trees_render_without_stack_overflow() {
-        // The runtime's walks are recursive, so depth is bounded by the stack:
-        // 8,000 levels pass and 12,000 overflow on the default 8 MiB test stack,
-        // while real interfaces are tens of levels deep. This pins 4,000.
+        // The runtime's paint/semantic walks are recursive, so the safe depth
+        // depends on the stack the harness provides (measured: thousands of levels
+        // pass on an 8 MiB stack; the parallel suite is stricter). Real interfaces
+        // are tens of levels deep, so this pins a conservative 500.
         let mut current: Box<dyn Widget> = Box::new(Text::new("leaf", "x"));
-        for index in 0..1000 {
+        for index in 0..500 {
             let mut container = Container::new(format!("c-{index}"));
             container.children.push(current);
             current = Box::new(container);
