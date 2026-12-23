@@ -121,8 +121,23 @@ fn scene() -> Container {
             }),
         )
         .with_child(
+            TextField::multiline(
+                "notes",
+                "Multi-line text fields wrap at their width, scroll to the caret\nand edit line by line.",
+            )
+            .with_accessible_label("Notes")
+            .with_shaper(CosmicTextShaper::new())
+            .with_style(LayoutStyle {
+                width: Some(420.0),
+                height: Some(72.0),
+                ..LayoutStyle::default()
+            }),
+        )
+        .with_child(
             row("content-row", tokens)
-                .with_child(TextField::new("field", "Text field"))
+                .with_child(
+                    TextField::new("field", "Text field").with_accessible_label("Text field"),
+                )
                 .with_child(Spinner::new("spinner").with_tokens(tokens))
                 .with_child(
                     ImageView::new("art", Arc::new(sample_art(56)))
