@@ -109,8 +109,9 @@ does not corrupt the frame; all 8 desktop gates ticked with evidence links.
 
 - [x] Editor model: selection, insert/remove/move/rename, bounded undo/redo
       (`rih_studio::Editor`, 7 tests).
-- [ ] Interactive editor GUI, and geometry editing (resize, constraints) - needs a
-      schema-v2 design node with bounds.
+- [x] Geometry editing in the editor model: set/resize/translate bounds, validated
+      and undoable (`Editor`, 25 tests).
+- [ ] Interactive editor GUI on top of the editor model.
 - [ ] Live preview from the same display list as the runtime.
 - [ ] Codegen: design tree → Rust, golden-file tested.
 - [ ] Schema migrations v1 → v2 with a fixture.

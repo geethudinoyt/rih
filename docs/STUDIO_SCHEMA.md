@@ -39,3 +39,13 @@ The flat node list is preorder. The first item is the only root and must have a 
 The codec preserves the design model's `id`, `kind`, optional `bounds` and parent/child structure. It does not yet persist component properties, layout/style values, assets, bindings, or editor metadata. The schema is still a prototype, not a compatibility promise: the migration above is the only supported upgrade path so far, and a forward/backward compatibility policy is not settled.
 
 Deep-tree encoding and reconstruction are iterative. Tests cover ordered round-trips, v1 migration, bounds round-trips, invalid versions and parent references, duplicate IDs, malformed/unknown fields, and a 12,000-node chain. These tests do not establish durable storage, crash recovery, concurrent edits, or Studio editor behavior.
+
+## Editor geometry operations
+
+The editor model (`rih_studio::Editor`) can edit a node's bounds with full undo/redo:
+
+- `set_bounds(id, Some(bounds))` sets exact geometry; `set_bounds(id, None)` clears it.
+- `resize(id, width, height)` keeps the origin; a node without bounds starts as a zero box at the origin.
+- `translate(id, dx, dy)` keeps the size.
+
+Bounds are constrained to finite coordinates and a non-negative size; anything else returns `DesignMutationError::InvalidBounds` and records no history. The interactive editor GUI is not implemented yet: these are model operations only.

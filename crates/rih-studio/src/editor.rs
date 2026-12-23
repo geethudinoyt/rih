@@ -1,10 +1,12 @@
 //! Interactive design-tree editor: selection, validated mutations and undo/redo.
 //!
 //! Every mutation records its inverse on an undo stack (bounded by a history
-//! limit), so the editor can walk backward and forward exactly. Geometry editing
-//! (resize, constraints) needs a schema-v2 design node and is not part of this model.
+//! limit), so the editor can walk backward and forward exactly. Geometry edits
+//! (`set_bounds`, `resize`, `translate`) work on the schema-v2 node bounds.
 
-use crate::{DesignCodecError, DesignMutationError, DesignNode, DesignValidationError};
+use crate::{
+    DesignBounds, DesignCodecError, DesignMutationError, DesignNode, DesignValidationError,
+};
 
 /// Default number of undoable steps kept in history.
 pub const DEFAULT_HISTORY_LIMIT: usize = 100;
@@ -36,6 +38,11 @@ enum Edit {
         previous: String,
         next: String,
     },
+    SetBounds {
+        id: String,
+        previous: Option<DesignBounds>,
+        next: Option<DesignBounds>,
+    },
 }
 
 impl Edit {
@@ -56,6 +63,11 @@ impl Edit {
                     node.kind.clone_from(next);
                 }
             }
+            Self::SetBounds { id, next, .. } => {
+                if let Some(node) = root.find_mut(id) {
+                    node.bounds = *next;
+                }
+            }
         }
     }
 
@@ -74,6 +86,11 @@ impl Edit {
             Self::SetKind { id, previous, .. } => {
                 if let Some(node) = root.find_mut(id) {
                     node.kind.clone_from(previous);
+                }
+            }
+            Self::SetBounds { id, previous, .. } => {
+                if let Some(node) = root.find_mut(id) {
+                    node.bounds = *previous;
                 }
             }
         }
@@ -258,6 +275,69 @@ impl Editor {
             next: kind.to_string(),
         });
         Ok(())
+    }
+
+    /// Sets a node's artboard geometry, or clears it with `None`.
+    ///
+    /// Bounds must be finite with a non-negative size; anything else is rejected.
+    pub fn set_bounds(
+        &mut self,
+        id: &str,
+        bounds: Option<DesignBounds>,
+    ) -> Result<(), DesignMutationError> {
+        if bounds.is_some_and(|bounds| !bounds.is_valid()) {
+            return Err(DesignMutationError::InvalidBounds { id: id.to_string() });
+        }
+        let Some(node) = self.root.find_mut(id) else {
+            return Err(DesignMutationError::NodeNotFound { id: id.to_string() });
+        };
+        let previous = node.bounds;
+        if previous == bounds {
+            return Ok(());
+        }
+        node.bounds = bounds;
+        self.record(Edit::SetBounds {
+            id: id.to_string(),
+            previous,
+            next: bounds,
+        });
+        Ok(())
+    }
+
+    /// Resizes a node, keeping its origin; a node without bounds starts at the origin.
+    pub fn resize(&mut self, id: &str, width: f32, height: f32) -> Result<(), DesignMutationError> {
+        let current = self
+            .root
+            .find(id)
+            .ok_or_else(|| DesignMutationError::NodeNotFound { id: id.to_string() })?
+            .bounds
+            .unwrap_or_default();
+        self.set_bounds(
+            id,
+            Some(DesignBounds {
+                width,
+                height,
+                ..current
+            }),
+        )
+    }
+
+    /// Moves a node's bounds by `(dx, dy)`, keeping its size.
+    pub fn translate(&mut self, id: &str, dx: f32, dy: f32) -> Result<(), DesignMutationError> {
+        let current = self
+            .root
+            .find(id)
+            .ok_or_else(|| DesignMutationError::NodeNotFound { id: id.to_string() })?
+            .bounds
+            .unwrap_or_default();
+        self.set_bounds(
+            id,
+            Some(DesignBounds {
+                x: current.x + dx,
+                y: current.y + dy,
+                ..current
+            }),
+        )
     }
 
     /// Reverts the most recent mutation; returns whether anything was undone.
@@ -493,8 +573,117 @@ mod tests {
         editor
             .insert("root", DesignNode::new("title", "Text"))
             .unwrap();
+        editor.resize("title", 80.0, 20.0).unwrap();
+        editor.translate("title", 4.0, 6.0).unwrap();
         let json = editor.to_json_pretty().unwrap();
         let reloaded = Editor::from_json(&json).unwrap();
         assert_eq!(*reloaded.root(), *editor.root());
+        assert_eq!(
+            reloaded.root().find("title").unwrap().bounds,
+            Some(DesignBounds {
+                x: 4.0,
+                y: 6.0,
+                width: 80.0,
+                height: 20.0
+            })
+        );
+    }
+
+    #[test]
+    fn geometry_edits_apply_and_undo_exactly() {
+        let mut editor = sample();
+        // No bounds yet: resizing starts from a zero box at the origin.
+        editor.resize("panel", 120.0, 40.0).unwrap();
+        assert_eq!(
+            editor.root().find("panel").unwrap().bounds,
+            Some(DesignBounds {
+                x: 0.0,
+                y: 0.0,
+                width: 120.0,
+                height: 40.0
+            })
+        );
+        editor.translate("panel", 10.0, 5.0).unwrap();
+        editor
+            .set_bounds(
+                "panel",
+                Some(DesignBounds {
+                    x: 1.0,
+                    y: 2.0,
+                    width: 3.0,
+                    height: 4.0,
+                }),
+            )
+            .unwrap();
+
+        assert!(editor.undo());
+        assert!(editor.undo());
+        assert_eq!(
+            editor.root().find("panel").unwrap().bounds,
+            Some(DesignBounds {
+                x: 0.0,
+                y: 0.0,
+                width: 120.0,
+                height: 40.0
+            })
+        );
+        assert!(editor.undo());
+        assert_eq!(
+            editor.root().find("panel").unwrap().bounds,
+            None,
+            "undo restores the absence of bounds"
+        );
+        assert!(editor.redo());
+        assert_eq!(
+            editor.root().find("panel").unwrap().bounds,
+            Some(DesignBounds {
+                x: 0.0,
+                y: 0.0,
+                width: 120.0,
+                height: 40.0
+            })
+        );
+    }
+
+    #[test]
+    fn invalid_geometry_is_rejected_without_history() {
+        let mut editor = sample();
+        let nan = DesignBounds {
+            x: f32::NAN,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+        };
+        assert!(matches!(
+            editor.set_bounds("panel", Some(nan)),
+            Err(DesignMutationError::InvalidBounds { .. })
+        ));
+        let negative = DesignBounds {
+            x: 0.0,
+            y: 0.0,
+            width: -1.0,
+            height: 1.0,
+        };
+        assert!(matches!(
+            editor.set_bounds("panel", Some(negative)),
+            Err(DesignMutationError::InvalidBounds { .. })
+        ));
+        assert!(matches!(
+            editor.resize("panel", f32::INFINITY, 10.0),
+            Err(DesignMutationError::InvalidBounds { .. })
+        ));
+        assert!(matches!(
+            editor.translate("panel", f32::NAN, 0.0),
+            Err(DesignMutationError::InvalidBounds { .. })
+        ));
+        assert!(matches!(
+            editor.set_bounds("missing", None),
+            Err(DesignMutationError::NodeNotFound { .. })
+        ));
+        assert!(matches!(
+            editor.resize("missing", 10.0, 10.0),
+            Err(DesignMutationError::NodeNotFound { .. })
+        ));
+        assert!(!editor.can_undo(), "rejected edits record no history");
     }
 }

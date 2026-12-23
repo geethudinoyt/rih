@@ -36,6 +36,18 @@ pub struct DesignBounds {
 // f32 geometry cannot be reflexive under NaN, but bounds are finite UI coordinates.
 impl Eq for DesignBounds {}
 
+impl DesignBounds {
+    /// Whether these bounds can round-trip through JSON: finite coordinates and
+    /// a non-negative size.
+    pub fn is_valid(&self) -> bool {
+        [self.x, self.y, self.width, self.height]
+            .iter()
+            .all(|value| value.is_finite())
+            && self.width >= 0.0
+            && self.height >= 0.0
+    }
+}
+
 impl fmt::Debug for DesignNode {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Matches the derived compact output: `DesignNode { id: .., kind: .., children: [..] }`.
@@ -309,6 +321,7 @@ pub enum DesignMutationError {
     RootCannotMove { id: String },
     WouldCreateCycle { id: String, parent_id: String },
     DuplicateId { id: String },
+    InvalidBounds { id: String },
 }
 
 impl fmt::Display for DesignMutationError {
@@ -332,6 +345,10 @@ impl fmt::Display for DesignMutationError {
             Self::DuplicateId { id } => {
                 write!(formatter, "inserted subtree duplicates node ID {id:?}")
             }
+            Self::InvalidBounds { id } => write!(
+                formatter,
+                "bounds for node {id:?} must be finite with a non-negative size"
+            ),
         }
     }
 }
