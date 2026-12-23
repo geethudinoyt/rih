@@ -188,6 +188,8 @@ struct Model {
     likes: Vec<Row>,
     /// Playlist whose tracks are shown for editing.
     open_playlist: Option<usize>,
+    /// Artist whose tracks are shown on the Artists screen.
+    open_artist: Option<String>,
     current: Option<usize>,
     playback: Option<Arc<Playback>>,
     art: Option<Arc<Image>>,
@@ -225,6 +227,7 @@ impl Default for Model {
             save_target: None,
             likes: Vec::new(),
             open_playlist: None,
+            open_artist: None,
             current: None,
             playback: None,
             art: None,
@@ -508,6 +511,7 @@ fn demo_model() -> Shared {
     }];
     model.open_playlist = Some(0);
     model.likes = model.rows.iter().take(2).cloned().collect();
+    model.open_artist = Some("Neon Harbor".to_string());
     model.recent_queries = vec!["lofi hip hop".to_string(), "nujabes".to_string()];
     Rc::new(RefCell::new(model))
 }
@@ -2661,17 +2665,16 @@ fn grouped_by_artist(rows: &[Row]) -> Vec<(String, Vec<Row>)> {
 fn artists_screen(model: Shared, runtime: Option<Runtime>) -> Container {
     let tokens = Tokens::dark();
     let item_model = Rc::clone(&model);
-    let item_runtime = runtime.clone();
     let list = revision_list(Rc::clone(&model), "artist-list", move |model_ref| {
         grouped_by_artist(&model_ref.queue)
             .into_iter()
             .enumerate()
             .map(|(index, (artist, tracks))| {
                 let click_model = Rc::clone(&item_model);
-                let click_runtime = item_runtime.clone();
                 let count = tracks.len();
+                let name = artist.clone();
                 Box::new(
-                    ListItem::new(format!("artist-{index}"), artist.clone())
+                    ListItem::new(format!("artist-{index}"), artist)
                         .with_subtitle(format!(
                             "{count} track{}",
                             if count == 1 { "" } else { "s" }
@@ -2679,15 +2682,44 @@ fn artists_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                         .with_trailing(format!("{}", index + 1))
                         .with_tokens(Tokens::dark())
                         .on_click(move || {
-                            let mut first = None;
-                            for row in &tracks {
-                                let position = enqueue(&click_model, row);
-                                first.get_or_insert(position);
-                            }
-                            if let Some(first) = first {
-                                start_play(&click_model, first, &click_runtime);
-                            }
+                            let mut model = click_model.borrow_mut();
+                            model.open_artist = Some(name.clone());
+                            model.revision += 1;
                         }),
+                ) as Box<dyn Widget>
+            })
+            .collect()
+    });
+
+    let detail_model = Rc::clone(&model);
+    let detail_runtime = runtime;
+    let detail = revision_list(Rc::clone(&model), "artist-tracks", move |model_ref| {
+        let Some(artist) = model_ref.open_artist.clone() else {
+            return Vec::new();
+        };
+        model_ref
+            .queue
+            .iter()
+            .filter(|row| row.artist == artist)
+            .enumerate()
+            .map(|(index, row)| {
+                let click_model = Rc::clone(&detail_model);
+                let click_runtime = detail_runtime.clone();
+                let play_row = row.clone();
+                Box::new(
+                    ListItem::new(format!("artist-track-{index}"), row.title.clone())
+                        .with_subtitle(if row.album.is_empty() {
+                            "Single".to_string()
+                        } else {
+                            row.album.clone()
+                        })
+                        .with_trailing(if row.duration.is_empty() {
+                            String::new()
+                        } else {
+                            row.duration.clone()
+                        })
+                        .with_tokens(Tokens::dark())
+                        .on_click(move || play_now(&click_model, &play_row, &click_runtime)),
                 ) as Box<dyn Widget>
             })
             .collect()
@@ -2709,6 +2741,31 @@ fn artists_screen(model: Shared, runtime: Option<Runtime>) -> Container {
                 .with_scrollbar_width(6.0)
                 .with_accessible_label("Artists")
                 .with_child(list),
+        )
+        .with_child(LiveText::new(
+            "open-artist",
+            Rc::clone(&model),
+            |model| {
+                model
+                    .open_artist
+                    .as_ref()
+                    .map(|artist| format!("Tracks by {artist}"))
+                    .unwrap_or_default()
+            },
+            tokens.text_caption,
+            tokens.text_muted,
+        ))
+        .with_child(
+            Scrollable::new("artist-tracks-scroll")
+                .with_scrollbar_width(6.0)
+                .with_accessible_label("Artist tracks")
+                .with_style(LayoutStyle {
+                    auto_size: true,
+                    max_height: Some(150.0),
+                    flex_grow: 0.0,
+                    ..LayoutStyle::default()
+                })
+                .with_child(detail),
         )
 }
 
@@ -5468,6 +5525,39 @@ mod tests {
             .queue
             .iter()
             .any(|row| row.title == "Only Liked"));
+    }
+
+    #[test]
+    fn opening_an_artist_lists_their_tracks() {
+        let model = demo_model();
+        {
+            let mut model_ref = model.borrow_mut();
+            model_ref.screen = Screen::Artists;
+            model_ref.open_artist = Some("Neon Harbor".to_string());
+        }
+        let (framebuffer, semantics) = render_with_semantics(&model);
+        let background = Color::from_hex(0x0B0F19).to_rgba8();
+
+        // The demo library has two Neon Harbor tracks.
+        let first = bounds_of(&semantics, "artist-track-0").expect("first artist track");
+        assert!(painted(&framebuffer, first, background));
+        assert!(bounds_of(&semantics, "artist-track-1").is_some());
+        assert!(bounds_of(&semantics, "artist-track-2").is_none());
+
+        // Clicking an artist row opens it instead of playing it.
+        let row = bounds_of(&semantics, "artist-0").expect("first artist");
+        let position = Point::new(row.min_x() + 5.0, row.min_y() + 5.0);
+        let mut app = UiApp::new(build(Rc::clone(&model), None));
+        app.render_frame(Size::new(960.0, 640.0));
+        app.dispatch_event(&Event::PointerDown(PointerEvent {
+            id: 3,
+            kind: PointerKind::Mouse,
+            position,
+            button: Some(PointerButton::Primary),
+            modifiers: Modifiers::default(),
+        }));
+        // Artists are sorted: Aria Vale is first.
+        assert_eq!(model.borrow().open_artist.as_deref(), Some("Aria Vale"));
     }
 
     #[test]
