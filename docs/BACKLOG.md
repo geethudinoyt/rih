@@ -82,7 +82,8 @@ reader, and survives a monitor change — on Windows, macOS and Linux.
 - [ ] Windows MSI/MSIX · macOS `.app`+dmg · Linux AppImage/Flatpak.
       Windows MSI for the `rih` CLI is verified (`docs/PACKAGING.md`); MSIX, signing,
       and the macOS/Linux artifacts are open.
-- [ ] One command: `cargo xtask dist`.
+- [x] One command: `cargo xtask dist` (Windows builds the MSI; other OSes build
+      the release binary and report that installers are not configured).
 
 ### 2g. Performance budgets
 - [ ] `docs/PERFORMANCE_BASELINE.md`: 1080p dashboard, release build, stated machine.

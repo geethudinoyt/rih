@@ -12,6 +12,7 @@ members = [
     "crates/rih-desktop",
     "crates/rih-cli",
     "crates/rih-gpu",
+    "tools/xtask",
 ]
 
 [workspace.package]

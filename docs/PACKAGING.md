@@ -12,9 +12,19 @@ Setup once:
 
 1. `cargo install cargo-wix`
 2. Download the WiX 3 binaries (`wix314-binaries.zip` from the wix3 releases)
-   and put the folder containing `candle.exe` and `light.exe` on `PATH`.
+   and put the folder containing `candle.exe` and `light.exe` on `PATH`
+   (or point `RIH_WIX_BIN` at it; `xtask` also reuses Tauri's cached
+   `WixTools-3.14.1` when present).
 
-Build:
+Build with one command:
+
+```powershell
+cargo xtask dist
+```
+
+That runs `cargo build --release -p rih-cli` and then
+`cargo wix -p rih-cli --no-build --target-bin-dir <release dir>`. The manual
+equivalent is:
 
 ```powershell
 cargo wix init -p rih-cli                                    # only if wix/main.wxs is missing
@@ -40,5 +50,6 @@ binary target).
 ## macOS and Linux
 
 Not produced yet: a macOS `.app` + `.dmg` and a Linux AppImage or Flatpak are
-still open in `docs/BACKLOG.md` (M2 2f). There is no `cargo xtask dist` command;
-each platform is built by hand as above.
+still open in `docs/BACKLOG.md` (M2 2f). `cargo xtask dist` builds the release
+binary there and prints that installers are not configured; on Windows it also
+builds the MSI above.
