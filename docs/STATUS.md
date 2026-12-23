@@ -3,7 +3,7 @@
 > The only file a new session reads first. Keep it ≤50 lines.
 > One fact per line, only facts with a commit, a run or a command behind them.
 
-**Updated:** 2026-12-23 · **Branch:** `main` · **HEAD:** `103501f` · **Tree:** clean
+**Updated:** 2026-12-23 · **Branch:** `main` · **HEAD:** `4ca2d02` · **Tree:** clean
 
 ## Where we are
 
@@ -20,6 +20,8 @@
 - Music app: see `docs/MUSIC-APP.md`. All six screens render; 40 app tests.
 - **Studio geometry editing** in the editor model (`103501f`): `set_bounds`,
   `resize`, `translate`, validated and undoable; 25 studio tests.
+- **Packaging:** `cargo xtask dist` (`4ca2d02`) builds the release CLI and the
+  Windows MSI; the MSI extracts and `rih.exe --version` prints `rih 0.1.0-alpha.1`.
 
 ## Verified on Windows (not just claimed)
 
@@ -28,6 +30,8 @@
 - Music app self-tests on real downloads: seek (280 s track, ±250 ms), cache
   hit 0.2 ms, cancel leaves 0 processes.
 - Renderer baseline gate passes on this machine (`docs/PERFORMANCE_BASELINE.md`).
+- wasm `web_demo`: 1.26 MB raw, 292 KiB gzip - inside the 2 MB budget; first
+  paint is still unmeasured.
 
 ## Known red / stale
 
@@ -45,7 +49,8 @@
 - Push `ci/alsa-headers` once the workflow scope is granted; confirm 9/9 green.
 - Music app UI polish (user feedback: "UI is unfinished") - needs specifics per screen.
 - Studio: interactive editor GUI on top of the editor model.
-- Packaging: MSIX/signing or `cargo xtask dist` (backlog 2f).
+- Packaging: sign the MSI or add MSIX; macOS `.app`/`.dmg` and Linux AppImage
+  installers remain (backlog 2f).
 
 ## Budget
 
