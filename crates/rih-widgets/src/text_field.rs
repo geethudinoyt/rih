@@ -28,6 +28,9 @@ struct EditSnapshot {
 const MAX_UNDO_STEPS: usize = 100;
 const LEFT_INSET: f32 = 10.0;
 const TOP_INSET: f32 = 8.0;
+
+/// Cached shaped layout: source text, width bits (`u32::MAX` when unbounded), layout.
+type LayoutCache = Option<(String, u32, Option<Arc<TextLayout>>)>;
 const TEXT_ADVANCE: f32 = 6.0;
 const FONT_SIZE: f32 = 14.0;
 
@@ -62,7 +65,7 @@ pub struct TextField {
     accessible_label: Option<String>,
     accessible_description: Option<String>,
     text_style: TextStyle,
-    layout_cache: RefCell<Option<(String, u32, Option<Arc<TextLayout>>)>>,
+    layout_cache: RefCell<LayoutCache>,
     undo_stack: Vec<EditSnapshot>,
     redo_stack: Vec<EditSnapshot>,
 }
