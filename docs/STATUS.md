@@ -31,9 +31,14 @@
 
 ## Known red / stale
 
-- GitHub Actions has failed on every push since at least 2026-12-13: all jobs
-  fail in 3-8 s with zero steps run and no runner assigned (account-level
-  quota/billing/runner issue, not code - run `51063717615`). Local gate is green.
+- The repository is public and Actions now runs. Run `51275168780`: 8 of 9 jobs
+  pass (including the Linux X11 input smoke, the macOS runtime smoke, both
+  browser suites and the benchmark gate). Only `check-and-test` fails, and only
+  because the Ubuntu runner lacks ALSA dev headers for the audio example
+  (`alsa-sys` build script): adding `sudo apt-get install -y libasound2-dev` to
+  that job's workflow (or granting `workflow` scope) fixes it.
+- Screen-reader acceptance, manual macOS/Linux runtime checks and multi-monitor
+  DPI changes have not been run; they need hardware or people beyond this machine.
 - Seek is implemented and its skip mechanism is verified, but it was not heard
   on real audio, and playing CPU is unmeasured.
 
