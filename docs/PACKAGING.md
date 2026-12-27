@@ -76,10 +76,21 @@ ad-hoc `codesign --sign -` when available), verifies
 
 `.github/workflows/package.yml` runs the script on `macos-latest`, zips the app
 (`ditto -c -k --keepParent`) and uploads `rih-macos-app` (`RIH.dmg` +
-`RIH.app.zip`). Signing with a Developer ID certificate and notarization still
-require Apple credentials and are not done yet.
+`RIH.app.zip`). CI run `52148949207` (rerun) job `macos-app` passed:
+`RIH.app/Contents/MacOS/rih --version` printed `rih 0.1.0-alpha.1`,
+`hdiutil verify` reported the checksum VALID, `RIH.dmg` 647,235 bytes and
+`RIH.app.zip` 307,145 bytes were uploaded.
+
+Signing with a Developer ID certificate and notarization still require Apple
+credentials and are not done yet.
 
 The same workflow can be triggered manually (`workflow_dispatch`).
+
+## CI status note
+
+GitHub-hosted macOS runners are occasionally unavailable ("The job was not
+acquired by Runner of type hosted"); a rerun of the same workflow succeeded.
+Re-run the failed jobs before treating a macOS job as a code failure.
 
 Not produced: macOS signed/notarized artifacts, Flatpak, tray/desktop entries
 for the GUI examples.

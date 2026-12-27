@@ -77,9 +77,9 @@
       </div>
       <div class="card overall">
         <h2>Overall project progress (production-ready target)</h2>
-        <div class="value">60%</div>
+        <div class="value">61%</div>
         <p class="muted">Weighted estimate across engine, backends, Studio, tooling, accessibility, mobile, packaging, and real acceptance evidence. This is not a production certification.</p>
-        <div class="bar"><span style="width:60%"></span></div>
+        <div class="bar"><span style="width:61%"></span></div>
         <div class="legend">
           <span><span class="dot" style="background:#34d399"></span>Complete/verified</span>
           <span><span class="dot" style="background:#fbbf24"></span>In progress / partial</span>
@@ -99,11 +99,11 @@
         <div class="subbar-row"><div class="name">Web manual acceptance<span class="meta">keyboard-only/screen-reader pass, first-paint, real embedding acceptance</span></div><div class="bar pending"><span style="width:25%"></span></div><div class="pct">25%</div></div>
         <div class="subbar-row"><div class="name">Studio / editor<span class="meta">design tree, editor GUI, live preview, codegen, migration fixture</span></div><div class="bar good"><span style="width:78%"></span></div><div class="pct">78%</div></div>
         <div class="subbar-row"><div class="name">CLI / docs / developer workflow<span class="meta">CLI, docs, examples, gates, status tracking</span></div><div class="bar warn"><span style="width:74%"></span></div><div class="pct">74%</div></div>
-        <div class="subbar-row"><div class="name">Packaging / signing / distribution<span class="meta">Windows MSI + Linux AppImage verified; macOS .app/.dmg CI job queued; signing not started</span></div><div class="bar pending"><span style="width:50%"></span></div><div class="pct">50%</div></div>
+        <div class="subbar-row"><div class="name">Packaging / signing / distribution<span class="meta">Windows MSI + Linux AppImage + macOS .app/.dmg verified (unsigned); signing/notarization not started</span></div><div class="bar pending"><span style="width:60%"></span></div><div class="pct">60%</div></div>
         <div class="subbar-row"><div class="name">Mobile backends (Android/iOS)<span class="meta">Android prototype runs on API 34 emulator (ANativeWindow, touch, back, IME text input); iOS not started</span></div><div class="bar pending"><span style="width:36%"></span></div><div class="pct">36%</div></div>
         <div class="subbar-row"><div class="name">Release / admin / publishing<span class="meta">release policy, CI/admin, publish flow, support commitments</span></div><div class="bar pending"><span style="width:30%"></span></div><div class="pct">30%</div></div>
       </div>
-      <p class="muted" style="margin-top:14px;">Overall 60% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
+      <p class="muted" style="margin-top:14px;">Overall 61% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
     </div>
 
     <div class="grid">
@@ -135,7 +135,7 @@
           <li><span class="pill warn">Prototype</span> Android backend: cargo-apk APK runs on API 34 emulator (ANativeWindow RGBA_8888, touch counter, Back exits); Gradle sample, IME text input and TalkBack bridge pending.</li>
           <li><span class="pill pending">Not started</span> iOS backend/sample (UIWindow + CAMetalLayer not implemented; scaffold crate only).</li>
           <li><span class="pill pending">Not started</span> TalkBack/VoiceOver mobile accessibility bridges.</li>
-          <li><span class="pill warn">Scaffold</span> macOS .app packaging script added (unsigned; not run on macOS).</li>
+          <li><span class="pill good">Verified (unsigned)</span> macOS .app + .dmg built and hdiutil-verified in CI run 52148949207; signing/notarization still needs Apple credentials.</li>
           <li><span class="pill warn">Scaffold</span> Linux AppImage script added (unsigned; not run on Linux).</li>
           <li><span class="pill pending">Pending</span> Signing/release publishing flow.</li>
           <li><span class="pill pending">Manual</span> NVDA/VoiceOver/Orca screen-reader acceptance evidence.</li>
@@ -176,6 +176,10 @@ Web first paint (Chrome 159 headless via CDP, localhost)
 cargo xtask dist / msiexec extract
 => MSI produced (516,096 bytes), extract exit 0
 => rih.exe --version -> rih 0.1.0-alpha.1
+
+macOS .app/.dmg (GitHub Actions, macos-latest, run 52148949207 rerun)
+=> RIH.app/Contents/MacOS/rih --version -> rih 0.1.0-alpha.1
+=> hdiutil verify VALID; RIH.dmg 647,235 bytes; RIH.app.zip 307,145 bytes; unsigned + ad-hoc codesign
 
 Linux AppImage (GitHub Actions, ubuntu-latest, run 52148949207)
 => RIH-x86_64.AppImage 1,382,904 bytes built with appimagetool
