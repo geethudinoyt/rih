@@ -1,11 +1,21 @@
 //! NativeActivity host for RIH on Android: builds a widget tree, renders it
 //! through the software rasterizer and presents it via `ANativeWindow` lock/post.
+//!
+//! Input paths:
+//! - touch motion events become `PointerDown`/`PointerMove`/`PointerUp`/`PointerCancel`
+//! - hardware key events are mapped through the device `KeyCharacterMap` to
+//!   `TextInput` characters and named editing keys (`Backspace`, arrows, ...)
+//! - soft-keyboard input arrives as `InputEvent::TextEvent` and is applied to the
+//!   focused `TextField` (committed text + preedit for the composing region)
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
+use android_activity::input::{
+    ImeOptions, InputEvent, InputType, KeyAction, KeyMapChar, Keycode, MetaState, MotionAction,
+    TextInputAction, TextInputState, TextSpan,
+};
 use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
 use ndk::hardware_buffer_format::HardwareBufferFormat;
 use ndk::native_window::NativeWindow;
@@ -14,11 +24,15 @@ use rih_core::{
 };
 use rih_layout::{AlignItems, Edges, FlexDirection, LayoutStyle};
 use rih_render::{Brush, Framebuffer, Rasterizer};
-use rih_widgets::{Button, Container, Dynamic, Text, Tokens, UiApp, Widget};
+use rih_widgets::{Button, Container, Dynamic, Text, TextField, Tokens, UiApp, Widget};
+
+const NAME_FIELD_ID: &str = "name";
 
 struct Model {
     taps: u64,
     revision: u64,
+    name: String,
+    name_revision: u64,
 }
 
 fn build_ui(model: Rc<RefCell<Model>>, inset_left: f32, inset_top: f32) -> UiApp {
@@ -52,6 +66,40 @@ fn build_ui(model: Rc<RefCell<Model>>, inset_left: f32, inset_top: f32) -> UiApp
             model.revision += 1;
         });
 
+    let name_model = Rc::clone(&model);
+    let name_field = TextField::new(NAME_FIELD_ID, "")
+        .with_tokens(tokens)
+        .with_placeholder("Type your name")
+        .with_accessible_label("Name")
+        .on_change(move |value| {
+            let mut model = name_model.borrow_mut();
+            model.name = value.to_string();
+            model.name_revision += 1;
+        });
+
+    let echo_model = Rc::clone(&model);
+    let echo = Dynamic::new("echo", move || {
+        let current = echo_model.borrow();
+        let text = if current.name.is_empty() {
+            "Hello, stranger!".to_string()
+        } else {
+            format!("Hello, {}!", current.name)
+        };
+        let revision = current.name_revision;
+        (
+            revision,
+            Box::new(
+                Text::new("echo-text", text)
+                    .with_size(tokens.text_caption)
+                    .with_color(tokens.text),
+            ) as Box<dyn Widget>,
+        )
+    })
+    .with_style(LayoutStyle {
+        auto_size: true,
+        ..LayoutStyle::default()
+    });
+
     let root = Container::new("root")
         .with_background(Brush::Solid(tokens.background))
         .with_style(LayoutStyle {
@@ -73,8 +121,10 @@ fn build_ui(model: Rc<RefCell<Model>>, inset_left: f32, inset_top: f32) -> UiApp
         )
         .with_child(counter)
         .with_child(tap)
+        .with_child(name_field)
+        .with_child(echo)
         .with_child(
-            Text::new("hint", "Touch the button. Back closes the loop.")
+            Text::new("hint", "Tap the field to type. Back closes the loop.")
                 .with_size(tokens.text_caption)
                 .with_color(tokens.text_muted),
         );
@@ -144,7 +194,7 @@ fn present(window: &NativeWindow, framebuffer: &Framebuffer) -> Result<(), Strin
     Ok(())
 }
 
-fn modifiers(meta: android_activity::input::MetaState) -> Modifiers {
+fn modifiers(meta: MetaState) -> Modifiers {
     Modifiers {
         shift: meta.shift_on(),
         ctrl: meta.ctrl_on(),
@@ -163,11 +213,23 @@ fn pointer_event(id: u64, position: Point, down: bool, modifiers: Modifiers) -> 
     }
 }
 
+/// A hardware key capture used to map printable characters after the input
+/// iterator has released its borrow of the app.
+struct PendingKey {
+    device_id: i32,
+    code: Keycode,
+    meta: MetaState,
+    action: KeyAction,
+    repeat: bool,
+}
+
 /// Runs the RIH Android UI loop until the activity is destroyed or Back is pressed.
 pub fn run(app: AndroidApp) {
     let model = Rc::new(RefCell::new(Model {
         taps: 0,
         revision: 0,
+        name: String::new(),
+        name_revision: 0,
     }));
     let mut insets = (0.0_f32, 0.0_f32);
     let mut insets_dirty = true;
@@ -175,6 +237,7 @@ pub fn run(app: AndroidApp) {
     let mut redraw = true;
     let mut exit = false;
     let mut configured = false;
+    let mut soft_input_shown = false;
 
     loop {
         app.poll_events(Some(Duration::from_millis(16)), |event| match event {
@@ -195,9 +258,7 @@ pub fn run(app: AndroidApp) {
             PollEvent::Main(MainEvent::WindowResized { .. }) => {
                 redraw = true;
             }
-            PollEvent::Main(MainEvent::InputAvailable) => {
-                log::info!("rih: input available");
-            }
+            PollEvent::Main(MainEvent::InputAvailable) => {}
             PollEvent::Main(MainEvent::Destroy) => {
                 exit = true;
             }
@@ -216,6 +277,7 @@ pub fn run(app: AndroidApp) {
             redraw = true;
         }
 
+        let mut pending_keys: Vec<PendingKey> = Vec::new();
         match app.input_events_iter() {
             Ok(mut iterator) => loop {
                 let read = iterator.next(|event| match event {
@@ -224,13 +286,9 @@ pub fn run(app: AndroidApp) {
                         let position = Point::new(pointer.x(), pointer.y());
                         let id = u64::try_from(pointer.pointer_id()).unwrap_or(0);
                         let mods = modifiers(motion.meta_state());
-                        log::info!(
-                            "rih: touch {:?} at ({}, {})",
-                            motion.action(),
-                            position.x,
-                            position.y
-                        );
-                        let event = match motion.action() {
+                        let action = motion.action();
+                        log::info!("rih: touch {action:?} at ({}, {})", position.x, position.y);
+                        let event = match action {
                             MotionAction::Down | MotionAction::PointerDown => {
                                 Some(Event::PointerDown(pointer_event(id, position, true, mods)))
                             }
@@ -271,7 +329,31 @@ pub fn run(app: AndroidApp) {
                             redraw = true;
                             return InputStatus::Handled;
                         }
-                        InputStatus::Unhandled
+                        pending_keys.push(PendingKey {
+                            device_id: key.device_id(),
+                            code,
+                            meta: key.meta_state(),
+                            action,
+                            repeat: key.repeat_count() > 0,
+                        });
+                        InputStatus::Handled
+                    }
+                    InputEvent::TextEvent(state) => {
+                        let (committed, composing) = crate::split_ime_text(
+                            &state.text,
+                            state.compose_region.map(|span| (span.start, span.end)),
+                        );
+                        log::info!(
+                            "rih: text event committed={committed:?} composing={composing:?}"
+                        );
+                        ui.set_value(NAME_FIELD_ID, &committed);
+                        ui.dispatch_event(&Event::ImePreedit(composing));
+                        redraw = true;
+                        InputStatus::Handled
+                    }
+                    InputEvent::TextAction(action) => {
+                        log::info!("rih: text action {action:?}");
+                        InputStatus::Handled
                     }
                     _ => InputStatus::Unhandled,
                 });
@@ -280,6 +362,61 @@ pub fn run(app: AndroidApp) {
                 }
             },
             Err(error) => log::info!("rih: input events unavailable: {error}"),
+        }
+
+        // Map hardware key presses into text/named-key events once the input
+        // iterator has been dropped (the key character map needs `&app`).
+        for key in pending_keys {
+            let mods = modifiers(key.meta);
+            let pressed = key.action != KeyAction::Up;
+            if let Some(name) = crate::named_key(key.code.into()) {
+                ui.dispatch_event(&Event::Key(KeyEvent {
+                    key: name.to_string(),
+                    pressed,
+                    repeat: key.repeat,
+                    modifiers: mods,
+                }));
+                redraw = true;
+                continue;
+            }
+            if key.action == KeyAction::Down {
+                if let Ok(map) = app.device_key_character_map(key.device_id) {
+                    if let Ok(KeyMapChar::Unicode(ch)) = map.get(key.code, key.meta) {
+                        if !ch.is_control() {
+                            ui.dispatch_event(&Event::TextInput(ch.to_string()));
+                            redraw = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Show the soft keyboard while the text field owns focus and keep the
+        // IME in sync with the field's current contents.
+        let text_focused = ui.ime_cursor_area().is_some();
+        if text_focused && !soft_input_shown {
+            app.set_ime_editor_info(
+                InputType::TYPE_CLASS_TEXT,
+                TextInputAction::Done,
+                ImeOptions::IME_NULL,
+            );
+            let current = model.borrow().name.clone();
+            let caret = current.chars().count();
+            app.set_text_input_state(TextInputState {
+                text: current,
+                selection: TextSpan {
+                    start: caret,
+                    end: caret,
+                },
+                compose_region: None,
+            });
+            app.show_soft_input(true);
+            soft_input_shown = true;
+            log::info!("rih: soft keyboard shown");
+        } else if !text_focused && soft_input_shown {
+            app.hide_soft_input(true);
+            soft_input_shown = false;
+            log::info!("rih: soft keyboard hidden");
         }
 
         if exit {
