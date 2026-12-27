@@ -87,6 +87,7 @@ pub fn start() -> Result<(), JsValue> {
     let canvas: HtmlCanvasElement = document.create_element("canvas")?.dyn_into()?;
     canvas.set_attribute("class", "rih-canvas")?;
     canvas.set_attribute("tabindex", "0")?;
+    canvas.set_attribute("aria-label", "RIH web demo canvas")?;
     document
         .get_element_by_id("rih-root")
         .ok_or_else(|| JsValue::from_str("demo mount point is missing"))?

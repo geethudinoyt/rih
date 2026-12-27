@@ -101,6 +101,8 @@ Run this checklist against the actual embedding application, not just the standa
 
 Record failures and fix them before describing the bridge as supported; this checklist is a project acceptance aid, not a conformance certification.
 
+For automated evidence on the standalone wasm demo, [`WEB_A11Y_AUDIT.md`](WEB_A11Y_AUDIT.md) records a Chrome DevTools Protocol pass over the accessibility tree and initial Tab order (`tools/web-a11y-audit.mjs`). It checks accessible names and Tab reachability only; it does not complete the manual checklist above or replace screen-reader acceptance.
+
 ## Text input and IME
 
 Use a focused `<textarea>` (it may be visually hidden if the product's interaction model permits that) with `TextInputListeners` to receive committed `TextInput` and IME `ImePreedit` events. `attach_detailed` additionally reports full post-edit value/input-type snapshots—including deletion events where `InputEvent.data` is null—and UTF-8 selection changes, including caret-only moves while the textarea is active. Keep this textarea as the browser's actual text-input target; the canvas listener does not automatically mirror key events from a separately focused textarea.
