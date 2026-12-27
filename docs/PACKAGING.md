@@ -47,9 +47,39 @@ Not done yet: code signing, MSIX, upgrade/downgrade policy, a per-machine vs
 per-user decision, and an installer for the music app (it is an example, not a
 binary target).
 
-## macOS and Linux
+## Linux - AppImage for the `rih` CLI (unsigned, CI-verified)
 
-Not produced yet: a macOS `.app` + `.dmg` and a Linux AppImage or Flatpak are
-still open in `docs/BACKLOG.md` (M2 2f). `cargo xtask dist` builds the release
-binary there and prints that installers are not configured; on Windows it also
-builds the MSI above.
+Script: `tools/packaging/build-linux-appimage.sh`. It builds the release
+binary, assembles `target/release/AppDir` (binary, `AppRun`, `.desktop`, icon
+from `tools/packaging/rih.png`) and, when `APPIMAGETOOL` or `appimagetool` on
+`PATH` is available, packages `target/release/RIH-x86_64.AppImage` and runs it
+with `APPIMAGE_EXTRACT_AND_RUN=1 ... --version`.
+
+CI job `linux-appimage` in `.github/workflows/package.yml` (run `52148949207`):
+
+- downloads the continuous `appimagetool` AppImage and extracts it
+  (`./appimagetool --appimage-extract`) so no FUSE is needed;
+- builds `RIH-x86_64.AppImage` (1,382,904 bytes) with `appimagetool`;
+- verifies `APPIMAGE_EXTRACT_AND_RUN=1 RIH-x86_64.AppImage --version` prints
+  `rih 0.1.0-alpha.1`;
+- uploads the artifact `rih-linux-appimage`.
+
+Not done yet: Flatpak, signing.
+
+## macOS - `.app` + `.dmg` (unsigned, CI job `macos-app`)
+
+Script: `tools/packaging/build-macos-app.sh`. It builds the release binary,
+creates `target/release/RIH.app` (`Contents/MacOS/rih`, `Info.plist`,
+ad-hoc `codesign --sign -` when available), verifies
+`RIH.app/Contents/MacOS/rih --version`, then creates and verifies
+`target/release/RIH.dmg` with `hdiutil`.
+
+`.github/workflows/package.yml` runs the script on `macos-latest`, zips the app
+(`ditto -c -k --keepParent`) and uploads `rih-macos-app` (`RIH.dmg` +
+`RIH.app.zip`). Signing with a Developer ID certificate and notarization still
+require Apple credentials and are not done yet.
+
+The same workflow can be triggered manually (`workflow_dispatch`).
+
+Not produced: macOS signed/notarized artifacts, Flatpak, tray/desktop entries
+for the GUI examples.

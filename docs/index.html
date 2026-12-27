@@ -77,9 +77,9 @@
       </div>
       <div class="card overall">
         <h2>Overall project progress (production-ready target)</h2>
-        <div class="value">59%</div>
+        <div class="value">60%</div>
         <p class="muted">Weighted estimate across engine, backends, Studio, tooling, accessibility, mobile, packaging, and real acceptance evidence. This is not a production certification.</p>
-        <div class="bar"><span style="width:59%"></span></div>
+        <div class="bar"><span style="width:60%"></span></div>
         <div class="legend">
           <span><span class="dot" style="background:#34d399"></span>Complete/verified</span>
           <span><span class="dot" style="background:#fbbf24"></span>In progress / partial</span>
@@ -99,11 +99,11 @@
         <div class="subbar-row"><div class="name">Web manual acceptance<span class="meta">keyboard-only/screen-reader pass, first-paint, real embedding acceptance</span></div><div class="bar pending"><span style="width:25%"></span></div><div class="pct">25%</div></div>
         <div class="subbar-row"><div class="name">Studio / editor<span class="meta">design tree, editor GUI, live preview, codegen, migration fixture</span></div><div class="bar good"><span style="width:78%"></span></div><div class="pct">78%</div></div>
         <div class="subbar-row"><div class="name">CLI / docs / developer workflow<span class="meta">CLI, docs, examples, gates, status tracking</span></div><div class="bar warn"><span style="width:74%"></span></div><div class="pct">74%</div></div>
-        <div class="subbar-row"><div class="name">Packaging / signing / distribution<span class="meta">Windows MSI verified; macOS/Linux packaging scripts added (unsigned, not run on macOS/Linux)</span></div><div class="bar pending"><span style="width:40%"></span></div><div class="pct">40%</div></div>
+        <div class="subbar-row"><div class="name">Packaging / signing / distribution<span class="meta">Windows MSI + Linux AppImage verified; macOS .app/.dmg CI job queued; signing not started</span></div><div class="bar pending"><span style="width:50%"></span></div><div class="pct">50%</div></div>
         <div class="subbar-row"><div class="name">Mobile backends (Android/iOS)<span class="meta">Android prototype runs on API 34 emulator (ANativeWindow, touch, back, IME text input); iOS not started</span></div><div class="bar pending"><span style="width:36%"></span></div><div class="pct">36%</div></div>
         <div class="subbar-row"><div class="name">Release / admin / publishing<span class="meta">release policy, CI/admin, publish flow, support commitments</span></div><div class="bar pending"><span style="width:30%"></span></div><div class="pct">30%</div></div>
       </div>
-      <p class="muted" style="margin-top:14px;">Overall 59% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
+      <p class="muted" style="margin-top:14px;">Overall 60% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
     </div>
 
     <div class="grid">
@@ -176,6 +176,11 @@ Web first paint (Chrome 159 headless via CDP, localhost)
 cargo xtask dist / msiexec extract
 => MSI produced (516,096 bytes), extract exit 0
 => rih.exe --version -> rih 0.1.0-alpha.1
+
+Linux AppImage (GitHub Actions, ubuntu-latest, run 52148949207)
+=> RIH-x86_64.AppImage 1,382,904 bytes built with appimagetool
+=> APPIMAGE_EXTRACT_AND_RUN=1 RIH-x86_64.AppImage --version -> rih 0.1.0-alpha.1
+=> artifact rih-linux-appimage uploaded
 
 Android emulator (API 34, x86_64)
 => cargo apk build -p rih-android -> signed APK
