@@ -1,0 +1,64 @@
+name: Package artifacts
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+    paths:
+      - 'tools/packaging/**'
+      - 'crates/rih-cli/**'
+      - '.github/workflows/package.yml'
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux-appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Install AppImage tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes squashfs-tools
+          curl -fsSL -o /tmp/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+          (cd /tmp && ./appimagetool --appimage-extract >/dev/null)
+      - name: Build and verify AppImage
+        run: |
+          APPIMAGETOOL=/tmp/squashfs-root/AppRun bash tools/packaging/build-linux-appimage.sh
+          ls -l target/release/RIH-x86_64.AppImage
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: rih-linux-appimage
+          path: target/release/RIH-x86_64.AppImage
+          if-no-files-found: error
+
+  macos-app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Build and verify .app and .dmg
+        run: |
+          bash tools/packaging/build-macos-app.sh
+          ditto -c -k --keepParent target/release/RIH.app target/release/RIH.app.zip
+          ls -l target/release/RIH.dmg target/release/RIH.app.zip
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rih-macos-app
+          path: |
+            target/release/RIH.dmg
+            target/release/RIH.app.zip
+          if-no-files-found: error
