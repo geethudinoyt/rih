@@ -18,6 +18,7 @@ platform**; they are not products:
 | Harness | What it proves |
 | --- | --- |
 | `crates/rih/examples/studio_editor.rs` | The built-in Studio editor (tree, artboard, inspector, live preview, Export to Rust) built on `rih-widgets` |
+| `crates/rih/examples/form_app.rs` + `form_app.studio.json` | A three-screen form defined by a Studio document and run by a small runtime — no `.rs` edit to change fields or screens |
 | `crates/rih/examples/gallery.rs`, `music_preview.rs`, `hero.rs` | All widgets / text shaping / pixel regression render deterministically through the display list |
 | `crates/rih-web/examples/web_demo.rs` + `docs/web-demo/index.html` | The browser backend (Canvas 2D software rendering, DOM accessibility bridge, input/IME) |
 | `crates/rih-android` (`android_main`) | The Android backend (NativeActivity + `ANativeWindow` presentation, touch, Back, soft-keyboard/hardware-key text input) |

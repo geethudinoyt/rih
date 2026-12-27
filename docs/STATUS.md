@@ -26,6 +26,16 @@
 - **Packaging:** `cargo xtask dist` (`4ca2d02`) builds the release CLI and the
   Windows MSI; the MSI extracts and `rih.exe --version` prints `rih 0.1.0-alpha.1`.
 
+## Studio three-screen form app
+
+- `crates/rih/examples/form_app.rs` runs a three-screen form whose screens,
+  labels, fields, checkboxes and buttons come from a Studio schema-v3 document
+  (`crates/rih/examples/form_app.studio.json`). The runtime maps Studio kinds
+  (`Title`, `TextField`, `Checkbox`, `Button`) to RIH widgets, navigates
+  Next/Back, keeps typed/checkbox state and shows a confirmation computed from
+  it. 3 interaction tests pass; `--headless out-dir` writes 4 PNGs. See
+  `docs/FORM_APP.md`.
+
 ## Published on crates.io (2026-12-27)
 
 - `rih-core`, `rih-layout`, `rih-text`, `rih-render`, `rih-widgets`,

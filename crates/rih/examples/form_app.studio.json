@@ -1,0 +1,22 @@
+{
+  "schema_version": 3,
+  "nodes": [
+    { "id": "app", "kind": "App", "parent_index": null },
+    { "id": "screen-1", "kind": "Screen", "parent_index": 0, "bounds": { "x": 40.0, "y": 40.0, "width": 420.0, "height": 520.0 }, "text": "Account" },
+    { "id": "s1-title", "kind": "Title", "parent_index": 1, "bounds": { "x": 60.0, "y": 80.0, "width": 380.0, "height": 28.0 }, "text": "Create account" },
+    { "id": "name", "kind": "TextField", "parent_index": 1, "bounds": { "x": 60.0, "y": 130.0, "width": 380.0, "height": 40.0 }, "text": "Full name" },
+    { "id": "email", "kind": "TextField", "parent_index": 1, "bounds": { "x": 60.0, "y": 190.0, "width": 380.0, "height": 40.0 }, "text": "Email address" },
+    { "id": "next-1", "kind": "Button", "parent_index": 1, "bounds": { "x": 60.0, "y": 480.0, "width": 160.0, "height": 40.0 }, "text": "Next" },
+    { "id": "screen-2", "kind": "Screen", "parent_index": 0, "bounds": { "x": 500.0, "y": 40.0, "width": 420.0, "height": 520.0 }, "text": "Preferences" },
+    { "id": "s2-title", "kind": "Title", "parent_index": 6, "bounds": { "x": 520.0, "y": 80.0, "width": 380.0, "height": 28.0 }, "text": "Preferences" },
+    { "id": "notify", "kind": "Checkbox", "parent_index": 6, "bounds": { "x": 520.0, "y": 130.0, "width": 380.0, "height": 28.0 }, "text": "Email me product updates" },
+    { "id": "dark", "kind": "Checkbox", "parent_index": 6, "bounds": { "x": 520.0, "y": 170.0, "width": 380.0, "height": 28.0 }, "text": "Use the dark theme" },
+    { "id": "back-2", "kind": "Button", "parent_index": 6, "bounds": { "x": 520.0, "y": 480.0, "width": 140.0, "height": 40.0 }, "text": "Back" },
+    { "id": "next-2", "kind": "Button", "parent_index": 6, "bounds": { "x": 680.0, "y": 480.0, "width": 140.0, "height": 40.0 }, "text": "Next" },
+    { "id": "screen-3", "kind": "Screen", "parent_index": 0, "bounds": { "x": 960.0, "y": 40.0, "width": 420.0, "height": 520.0 }, "text": "Review" },
+    { "id": "s3-title", "kind": "Title", "parent_index": 12, "bounds": { "x": 980.0, "y": 80.0, "width": 380.0, "height": 28.0 }, "text": "Review your details" },
+    { "id": "notes", "kind": "TextField", "parent_index": 12, "bounds": { "x": 980.0, "y": 130.0, "width": 380.0, "height": 40.0 }, "text": "Anything else?" },
+    { "id": "back-3", "kind": "Button", "parent_index": 12, "bounds": { "x": 980.0, "y": 480.0, "width": 140.0, "height": 40.0 }, "text": "Back" },
+    { "id": "submit", "kind": "Button", "parent_index": 12, "bounds": { "x": 1140.0, "y": 480.0, "width": 160.0, "height": 40.0 }, "text": "Submit" }
+  ]
+}

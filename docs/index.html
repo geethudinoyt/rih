@@ -77,9 +77,9 @@
       </div>
       <div class="card overall">
         <h2>Overall project progress (production-ready target)</h2>
-        <div class="value">62%</div>
+        <div class="value">64%</div>
         <p class="muted">Weighted estimate across engine, backends, Studio, tooling, accessibility, mobile, packaging, and real acceptance evidence. This is not a production certification.</p>
-        <div class="bar"><span style="width:62%"></span></div>
+        <div class="bar"><span style="width:64%"></span></div>
         <div class="legend">
           <span><span class="dot" style="background:#34d399"></span>Complete/verified</span>
           <span><span class="dot" style="background:#fbbf24"></span>In progress / partial</span>
@@ -103,7 +103,7 @@
         <div class="subbar-row"><div class="name">Mobile backends (Android/iOS)<span class="meta">Android prototype runs on API 34 emulator (ANativeWindow, touch, back, IME text input); iOS not started</span></div><div class="bar pending"><span style="width:36%"></span></div><div class="pct">36%</div></div>
         <div class="subbar-row"><div class="name">Release / admin / publishing<span class="meta">4 core crates published 0.1.0-alpha.1 on crates.io; signing and GitHub release flow still open</span></div><div class="bar pending"><span style="width:45%"></span></div><div class="pct">45%</div></div>
       </div>
-      <p class="muted" style="margin-top:14px;">Overall 62% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
+      <p class="muted" style="margin-top:14px;">Overall 64% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
     </div>
 
     <div class="grid">
@@ -126,7 +126,8 @@
           <li>Web IME composition browser integration test.</li>
           <li>Gallery smoke and framebuffer failure-path tests.</li>
           <li>Docs: support matrix, versioning, readiness, status, backlog, mobile decision.</li>
-          <li>crates.io: rih-core, rih-layout, rih-text, rih-render, rih-widgets, rih-studio, rih-gpu, rih-web, rih-desktop 0.1.0-alpha.1 published; docs.rs built for the core four.</li>
+          <li>crates.io: rih-core, rih-layout, rih-text, rih-render, rih-widgets, rih-studio, rih-gpu, rih-web, rih-desktop, rih 0.1.0-alpha.1 published; docs.rs built for the core four.</li>
+          <li>Studio three-screen form app (form_app): screens from a Studio v3 document, Next/Back/Submit, typed + checkbox state; 3 tests + headless PNGs.</li>
           <li>Android prototype: APK built with cargo-apk + NDK 29, runs on API 34 emulator, renders via ANativeWindow, touch updates counter, Back exits, soft-keyboard IME + hardware-key text input edits a TextField.</li>
         </ul>
       </div>
@@ -179,8 +180,13 @@ cargo xtask dist / msiexec extract
 => rih.exe --version -> rih 0.1.0-alpha.1
 
 crates.io (2026-12-27)
-=> rih-core, rih-layout, rih-text, rih-render, rih-widgets, rih-studio, rih-gpu, rih-web, rih-desktop 0.1.0-alpha.1 published
+=> rih-core, rih-layout, rih-text, rih-render, rih-widgets, rih-studio, rih-gpu, rih-web, rih-desktop, rih 0.1.0-alpha.1 published
 => docs.rs built docs pages for the four core crates
+
+Studio three-screen form app (form_app example, STUDIO_SCHEMA v3)
+=> screens/labels/widgets come from form_app.studio.json (Studio v3 document)
+=> cargo test -p rih --example form_app -> 3 passed (nav Next/Back/Submit/Reset, typed + checkbox state)
+=> --headless writes 01-account, 02-preferences, 03-review, 04-done PNGs
 
 macOS .app/.dmg (GitHub Actions, macos-latest, run 52148949207 rerun)
 => RIH.app/Contents/MacOS/rih --version -> rih 0.1.0-alpha.1
