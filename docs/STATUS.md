@@ -59,11 +59,11 @@
 
 ## Published on crates.io (2026-12-27)
 
-- `rih-core`, `rih-layout`, `rih-text`, `rih-render`, `rih-widgets`,
-  `rih-studio`, `rih-gpu`, `rih-web`, `rih-desktop` `0.1.0-alpha.1` are live on
-  crates.io (docs.rs built the four core crates). crates.io rate-limits new
-  crates (~one per 10-minute window), so `rih` (umbrella), `rih-cli`,
-  `rih-android`, `rih-ios` are paced behind it.
+- 11 crates live on crates.io at `0.1.0-alpha.1`: `rih-core`, `rih-layout`,
+  `rih-text`, `rih-render`, `rih-widgets`, `rih-studio`, `rih-gpu`, `rih-web`,
+  `rih-desktop`, `rih` (umbrella) and `rih-cli` (`cargo install rih-cli` works;
+  templates renamed `*.tmpl` so they are packaged). docs.rs built the four core
+  crates and `rih`. `rih-android`/`rih-ios` stay unpublished (prototype/scaffold).
 - Workspace path deps carry `version = "0.1.0-alpha.1"` (`6c2d145`).
 
 ## Android prototype (emulator-verified)

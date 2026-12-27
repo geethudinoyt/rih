@@ -6,11 +6,12 @@ deprecated. Short on purpose: this is a promise, not a roadmap.
 ## Versioning
 
 - The workspace ships as one version: currently `0.1.0-alpha.1`.
-- Published to crates.io (2026-12-27) at `0.1.0-alpha.1`: `rih-core`,
-  `rih-layout`, `rih-text`, `rih-render` (docs.rs builds all four),
-  `rih-widgets`, `rih-studio`, `rih-gpu`, `rih-web`, `rih-desktop`. Still to
-  publish (`rih` umbrella, `rih-cli`, `rih-android`, `rih-ios`): crates.io
-  limits new crates to roughly one per 10-minute window, so they are paced.
+- Published to crates.io at `0.1.0-alpha.1`: `rih-core`, `rih-layout`,
+  `rih-text`, `rih-render` (docs.rs builds all four), `rih-widgets`,
+  `rih-studio`, `rih-gpu`, `rih-web`, `rih-desktop`, `rih` (umbrella), and
+  `rih-cli` (so `cargo install rih-cli` works; templates are packaged via
+  `templates/Cargo.toml.tmpl`). Not published: `rih-android`, `rih-ios`
+  (prototype / scaffold).
 - While the major version is `0`, anything may change between minor versions
   (standard Cargo semver: `0.x.y` is a breaking series). Pre-release suffixes
   (`-alpha.N`) mark that nothing is stable yet.

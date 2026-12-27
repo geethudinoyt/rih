@@ -77,9 +77,9 @@
       </div>
       <div class="card overall">
         <h2>Overall project progress (production-ready target)</h2>
-        <div class="value">66%</div>
+        <div class="value">67%</div>
         <p class="muted">Weighted estimate across engine, backends, Studio, tooling, accessibility, mobile, packaging, and real acceptance evidence. This is not a production certification.</p>
-        <div class="bar"><span style="width:66%"></span></div>
+        <div class="bar"><span style="width:67%"></span></div>
         <div class="legend">
           <span><span class="dot" style="background:#34d399"></span>Complete/verified</span>
           <span><span class="dot" style="background:#fbbf24"></span>In progress / partial</span>
@@ -101,9 +101,9 @@
         <div class="subbar-row"><div class="name">CLI / docs / developer workflow<span class="meta">CLI, docs, examples, gates, status tracking</span></div><div class="bar warn"><span style="width:74%"></span></div><div class="pct">74%</div></div>
         <div class="subbar-row"><div class="name">Packaging / signing / distribution<span class="meta">Windows MSI + Linux AppImage + macOS .app/.dmg verified (unsigned); signing/notarization not started</span></div><div class="bar pending"><span style="width:60%"></span></div><div class="pct">60%</div></div>
         <div class="subbar-row"><div class="name">Mobile backends (Android/iOS)<span class="meta">Android prototype + Gradle sample run on API 34 emulator (ANativeWindow, touch, IME, caret); arm64/TalkBack pending; iOS not started</span></div><div class="bar pending"><span style="width:42%"></span></div><div class="pct">42%</div></div>
-        <div class="subbar-row"><div class="name">Release / admin / publishing<span class="meta">10 crates on crates.io + tag-triggered GitHub Release with MSI/AppImage/dmg; code signing not started</span></div><div class="bar pending"><span style="width:60%"></span></div><div class="pct">60%</div></div>
+        <div class="subbar-row"><div class="name">Release / admin / publishing<span class="meta">11 crates on crates.io (incl. rih-cli) + GitHub Release with MSI/AppImage/dmg + optional signing hooks wired; certificates not available</span></div><div class="bar pending"><span style="width:65%"></span></div><div class="pct">65%</div></div>
       </div>
-      <p class="muted" style="margin-top:14px;">Overall 66% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
+      <p class="muted" style="margin-top:14px;">Overall 67% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
     </div>
 
     <div class="grid">
@@ -126,7 +126,8 @@
           <li>Web IME composition browser integration test.</li>
           <li>Gallery smoke and framebuffer failure-path tests.</li>
           <li>Docs: support matrix, versioning, readiness, status, backlog, mobile decision.</li>
-          <li>crates.io: rih-core, rih-layout, rih-text, rih-render, rih-widgets, rih-studio, rih-gpu, rih-web, rih-desktop, rih 0.1.0-alpha.1 published; docs.rs built for the core four and rih.</li>
+          <li>crates.io: 11 crates 0.1.0-alpha.1 published (core four, widgets, studio, gpu, web, desktop, rih, rih-cli); docs.rs built for the core four and rih.</li>
+          <li>Optional CI signing hooks: Windows signtool + macOS Developer ID codesign/notarytool gated on repo secrets (untested, no certificates yet). Studio Editor::set_text undoable + inspector TEXT row.</li>
           <li>GitHub Release v0.1.0-alpha.1: tag-triggered workflow attaches Windows MSI, Linux AppImage, macOS dmg + app zip (unsigned).</li>
           <li>Studio three-screen form app (form_app): screens from a Studio v3 document, Next/Back/Submit, typed + checkbox state; 3 tests + headless PNGs.</li>
           <li>Android prototype: APK built with cargo-apk + NDK 29, runs on API 34 emulator, renders via ANativeWindow, touch updates counter, Back exits, soft-keyboard IME + hardware-key text input edits a TextField; Gradle sample (AGP 8.7.3 + cargo-ndk) builds app-debug.apk and runs on the emulator.</li>
@@ -186,7 +187,7 @@ GitHub Release v0.1.0-alpha.1 (tag-triggered, run 52162340713)
 => https://github.com/geethudinoyt/rih/releases/tag/v0.1.0-alpha.1
 
 crates.io (2026-12-27)
-=> rih-core, rih-layout, rih-text, rih-render, rih-widgets, rih-studio, rih-gpu, rih-web, rih-desktop, rih 0.1.0-alpha.1 published
+=> 11 crates 0.1.0-alpha.1 published: rih-core, rih-layout, rih-text, rih-render, rih-widgets, rih-studio, rih-gpu, rih-web, rih-desktop, rih, rih-cli (templates packaged via *.tmpl; cargo publish --dry-run ok)
 => docs.rs built docs pages for the four core crates
 
 Studio three-screen form app (form_app example, STUDIO_SCHEMA v3)
