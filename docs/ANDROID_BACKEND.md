@@ -1,0 +1,46 @@
+# Android backend (prototype)
+
+`rih-android` is a NativeActivity prototype that renders a RIH widget tree with
+the software rasterizer and presents it through `ANativeWindow`.
+
+## What works (verified on API 34 x86_64 emulator)
+
+- `cargo apk build -p rih-android` builds and signs an APK (cargo-apk 0.10,
+  NDK 29, `x86_64-linux-android`).
+- `android_main` builds a `UiApp` (title, tap counter via `Dynamic`, `Button`,
+  hint), rasters to a framebuffer and copies it into the window buffer
+  (`R8G8B8A8_UNORM`, RGB565 fallback).
+- Touch motion events become `Event::PointerDown/PointerMove/PointerUp`; tapping
+  the button increments the counter (screenshot evidence: `TAPS: 3`).
+- Back key logs `back pressed, closing` and exits the event loop.
+- The content rect inset keeps the UI below the status bar.
+
+## Build and run
+
+Requirements: Android SDK (`platform-tools`, `build-tools;34.0.0`, `platforms;android-34`),
+NDK 29, Rust targets `x86_64-linux-android`/`aarch64-linux-android`, and `cargo-apk`.
+
+```sh
+export ANDROID_HOME=.../Sdk
+export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865
+cargo apk build -p rih-android
+adb install -r target/debug/apk/rih-android.apk
+adb shell am start -n dev.rih.android/android.app.NativeActivity
+adb logcat -s rih:*
+```
+
+`cargo apk run -p rih-android` builds, installs, starts and streams logcat in one step.
+
+## NDK r29 note
+
+NDK r29 removed `libnativewindow`; its `ANativeWindow_*` symbols live in
+`libandroid`. `crates/rih-android/build.rs` writes an empty `libnativewindow.a`
+into `OUT_DIR` and adds it to the link search path so the `-lnativewindow`
+link flag from `ndk-sys` still resolves.
+
+## Not implemented yet
+
+- Gradle sample project and JNI text/IME input (soft keyboard, `TextInputState`).
+- TalkBack accessibility bridge.
+- Real-device acceptance, arm64 emulator run, lifecycle/save-state polish.
+- Multi-touch gestures (only the primary pointer is mapped today).
