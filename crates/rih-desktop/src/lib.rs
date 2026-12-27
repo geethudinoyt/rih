@@ -1967,4 +1967,23 @@ mod tests {
         assert!(physical_to_logical_size(0, 60, 1.5).is_none());
         assert!(physical_to_logical_size(100, 0, 1.5).is_none());
     }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "writes to the Windows system clipboard; run explicitly with --ignored"]
+    fn system_clipboard_round_trips_text() {
+        let mut clipboard = arboard::Clipboard::new().expect("open the Windows clipboard");
+        let previous = clipboard.get_text().ok();
+        let probe = format!("rih clipboard probe {}", std::process::id());
+        clipboard
+            .set_text(probe.clone())
+            .expect("write to the Windows clipboard");
+        assert_eq!(
+            clipboard.get_text().expect("read from the Windows clipboard"),
+            probe
+        );
+        if let Some(previous) = previous {
+            let _ = clipboard.set_text(previous);
+        }
+    }
 }
