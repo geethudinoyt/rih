@@ -103,7 +103,7 @@
         <div class="subbar-row"><div class="name">Mobile backends (Android/iOS)<span class="meta">Android prototype runs on API 34 emulator (ANativeWindow, touch, back); iOS not started</span></div><div class="bar pending"><span style="width:30%"></span></div><div class="pct">30%</div></div>
         <div class="subbar-row"><div class="name">Release / admin / publishing<span class="meta">release policy, CI/admin, publish flow, support commitments</span></div><div class="bar pending"><span style="width:30%"></span></div><div class="pct">30%</div></div>
       </div>
-      <p class="muted" style="margin-top:14px;">Overall 57% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
+      <p class="muted" style="margin-top:14px;">Overall 58% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
     </div>
 
     <div class="grid">
@@ -132,8 +132,8 @@
       <div class="card">
         <h2>Not started / pending (must be shown)</h2>
         <ul>
-          <li><span class="pill warn">Scaffold</span> Android backend/sample crate added (ndk + ANativeWindow not implemented).</li>
-          <li><span class="pill warn">Scaffold</span> iOS backend/sample crate added (UIWindow + CAMetalLayer not implemented).</li>
+          <li><span class="pill warn">Prototype</span> Android backend: cargo-apk APK runs on API 34 emulator (ANativeWindow RGBA_8888, touch counter, Back exits); Gradle sample, IME text input and TalkBack bridge pending.</li>
+          <li><span class="pill pending">Not started</span> iOS backend/sample (UIWindow + CAMetalLayer not implemented; scaffold crate only).</li>
           <li><span class="pill pending">Not started</span> TalkBack/VoiceOver mobile accessibility bridges.</li>
           <li><span class="pill warn">Scaffold</span> macOS .app packaging script added (unsigned; not run on macOS).</li>
           <li><span class="pill warn">Scaffold</span> Linux AppImage script added (unsigned; not run on Linux).</li>
