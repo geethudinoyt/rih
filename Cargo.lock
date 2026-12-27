@@ -2642,7 +2642,7 @@ dependencies = [
 
 [[package]]
 name = "rih-cli"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "rih-text",
  "windows-sys 0.61.2",

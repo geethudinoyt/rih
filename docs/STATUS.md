@@ -26,6 +26,18 @@
 - **Packaging:** `cargo xtask dist` (`4ca2d02`) builds the release CLI and the
   Windows MSI; the MSI extracts and `rih.exe --version` prints `rih 0.1.0-alpha.1`.
 
+## Installed CLI end-to-end (2026-12-28)
+
+- `rih-cli 0.1.0-alpha.1` on crates.io could be installed but `rih new` failed
+  outside the repository ("the RIH workspace crates are missing beside this
+  CLI"). Fixed in `rih-cli 0.1.0-alpha.2`: an installed CLI scaffolds registry
+  versions (`rih = "0.1.0-alpha.1"`, `rih-desktop = "0.1.0-alpha.1"`), while a
+  checkout still scaffolds relative path dependencies.
+- Verified from crates.io: `cargo install rih-cli --version 0.1.0-alpha.2` →
+  `rih --version` prints `rih 0.1.0-alpha.2`; `rih new demoapp` writes
+  `Cargo.toml` with the registry versions; `cargo check` inside `demoapp`
+  compiles the published `rih` + `rih-desktop` crates (33.5 s).
+
 ## Android Gradle sample (2026-12-28)
 
 - `crates/rih-android/sample`: Gradle 8.14.3 wrapper + AGP 8.7.3 app module that

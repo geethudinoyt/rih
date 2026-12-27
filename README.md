@@ -38,6 +38,15 @@ With Rust and Cargo installed, inspect the CLI commands with:
 cargo run -p rih-cli -- --help
 ```
 
+Or install the CLI from crates.io and scaffold an app with it (the generated
+project depends on the published `rih` / `rih-desktop` crates):
+
+```sh
+cargo install rih-cli --version 0.1.0-alpha.2
+rih new myapp
+cd myapp && cargo run
+```
+
 To run the desktop example, use a host with a supported windowing environment:
 
 ```sh

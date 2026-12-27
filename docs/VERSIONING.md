@@ -9,9 +9,13 @@ deprecated. Short on purpose: this is a promise, not a roadmap.
 - Published to crates.io at `0.1.0-alpha.1`: `rih-core`, `rih-layout`,
   `rih-text`, `rih-render` (docs.rs builds all four), `rih-widgets`,
   `rih-studio`, `rih-gpu`, `rih-web`, `rih-desktop`, `rih` (umbrella), and
-  `rih-cli` (so `cargo install rih-cli` works; templates are packaged via
-  `templates/Cargo.toml.tmpl`). Not published: `rih-android`, `rih-ios`
-  (prototype / scaffold).
+  `rih-cli` (templates are packaged via `templates/Cargo.toml.tmpl`). Not
+  published: `rih-android`, `rih-ios` (prototype / scaffold).
+- `rih-cli` has a standalone patch release `0.1.0-alpha.2` (libraries remain
+  `0.1.0-alpha.1`): it fixes `rih new` for a CLI installed with
+  `cargo install rih-cli` (scaffolds `rih = "0.1.0-alpha.1"` /
+  `rih-desktop = "0.1.0-alpha.1"` instead of requiring the repository beside
+  the binary).
 - While the major version is `0`, anything may change between minor versions
   (standard Cargo semver: `0.x.y` is a breaking series). Pre-release suffixes
   (`-alpha.N`) mark that nothing is stable yet.

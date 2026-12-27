@@ -77,9 +77,9 @@
       </div>
       <div class="card overall">
         <h2>Overall project progress (production-ready target)</h2>
-        <div class="value">68%</div>
+        <div class="value">69%</div>
         <p class="muted">Weighted estimate across engine, backends, Studio, tooling, accessibility, mobile, packaging, and real acceptance evidence. This is not a production certification.</p>
-        <div class="bar"><span style="width:68%"></span></div>
+        <div class="bar"><span style="width:69%"></span></div>
         <div class="legend">
           <span><span class="dot" style="background:#34d399"></span>Complete/verified</span>
           <span><span class="dot" style="background:#fbbf24"></span>In progress / partial</span>
@@ -101,9 +101,9 @@
         <div class="subbar-row"><div class="name">CLI / docs / developer workflow<span class="meta">CLI, docs, examples, gates, status tracking</span></div><div class="bar warn"><span style="width:74%"></span></div><div class="pct">74%</div></div>
         <div class="subbar-row"><div class="name">Packaging / signing / distribution<span class="meta">Windows MSI + Linux AppImage + macOS .app/.dmg verified (unsigned); signing/notarization not started</span></div><div class="bar pending"><span style="width:60%"></span></div><div class="pct">60%</div></div>
         <div class="subbar-row"><div class="name">Mobile backends (Android/iOS)<span class="meta">Android prototype + Gradle sample run on API 34 emulator (ANativeWindow, touch, IME, caret); arm64/TalkBack pending; iOS not started</span></div><div class="bar pending"><span style="width:42%"></span></div><div class="pct">42%</div></div>
-        <div class="subbar-row"><div class="name">Release / admin / publishing<span class="meta">11 crates on crates.io (incl. rih-cli) + GitHub Release with MSI/AppImage/dmg + optional signing hooks wired; certificates not available</span></div><div class="bar pending"><span style="width:65%"></span></div><div class="pct">65%</div></div>
+        <div class="subbar-row"><div class="name">Release / admin / publishing<span class="meta">11 crates on crates.io (rih-cli alpha.2 fixes installed scaffolding) + GitHub Release + optional signing hooks; certificates not available</span></div><div class="bar pending"><span style="width:70%"></span></div><div class="pct">70%</div></div>
       </div>
-      <p class="muted" style="margin-top:14px;">Overall 68% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
+      <p class="muted" style="margin-top:14px;">Overall 69% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
     </div>
 
     <div class="grid">
@@ -126,7 +126,7 @@
           <li>Web IME composition browser integration test.</li>
           <li>Gallery smoke and framebuffer failure-path tests.</li>
           <li>Docs: support matrix, versioning, readiness, status, backlog, mobile decision.</li>
-          <li>crates.io: 11 crates 0.1.0-alpha.1 published (core four, widgets, studio, gpu, web, desktop, rih, rih-cli); docs.rs built for the core four and rih.</li>
+          <li>crates.io: 11 crates published (core four, widgets, studio, gpu, web, desktop, rih at 0.1.0-alpha.1; rih-cli at 0.1.0-alpha.2); docs.rs built for the core four and rih; cargo install rih-cli + rih new + cargo check verified.</li>
           <li>Web automated accessibility audit (CDP): AX names + Tab order pass; canvas aria-label fixed from first run; docs/WEB_A11Y_AUDIT.md.</li>
           <li>Optional CI signing hooks: Windows signtool + macOS Developer ID codesign/notarytool gated on repo secrets (untested, no certificates yet). Studio Editor::set_text undoable + inspector TEXT row.</li>
           <li>GitHub Release v0.1.0-alpha.1: tag-triggered workflow attaches Windows MSI, Linux AppImage, macOS dmg + app zip (unsigned).</li>
@@ -186,6 +186,11 @@ Web first paint (Chrome 159 headless via CDP, localhost)
 cargo xtask dist / msiexec extract
 => MSI produced (516,096 bytes), extract exit 0
 => rih.exe --version -> rih 0.1.0-alpha.1
+
+Installed CLI end-to-end (crates.io, rih-cli 0.1.0-alpha.2)
+=> cargo install rih-cli --version 0.1.0-alpha.2 -> rih --version = rih 0.1.0-alpha.2
+=> rih new demoapp -> Cargo.toml with rih = "0.1.0-alpha.1" + rih-desktop = "0.1.0-alpha.1"
+=> cargo check inside demoapp -> Finished dev profile in 33.5 s (published crates compile as dependencies)
 
 GitHub Release v0.1.0-alpha.1 (tag-triggered, run 52162340713)
 => assets: RIH-v0.1.0-alpha.1-x86_64.msi (516,096 B), -x86_64.AppImage (1,382,904 B), -macos.dmg (647,230 B), -macos.app.zip (307,145 B)
