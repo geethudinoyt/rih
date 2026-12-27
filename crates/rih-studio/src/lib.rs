@@ -21,6 +21,9 @@ pub struct DesignNode {
     pub children: Vec<DesignNode>,
     /// Optional artboard geometry in logical pixels.
     pub bounds: Option<DesignBounds>,
+    /// Optional label/content text (Text content, Button label, placeholder...).
+    /// Added in schema v3; older documents decode it as `None`.
+    pub text: Option<String>,
 }
 
 /// Logical-pixel geometry of a design node on the artboard.
@@ -63,8 +66,8 @@ impl fmt::Debug for DesignNode {
                 Step::Node(node) => {
                     write!(
                         formatter,
-                        "DesignNode {{ id: {:?}, kind: {:?}, bounds: {:?}, children: [",
-                        node.id, node.kind, node.bounds
+                        "DesignNode {{ id: {:?}, kind: {:?}, bounds: {:?}, text: {:?}, children: [",
+                        node.id, node.kind, node.bounds, node.text
                     )?;
                     pending.push(Step::Text("] }"));
                     for (index, child) in node.children.iter().enumerate().rev() {
@@ -87,16 +90,22 @@ impl Clone for DesignNode {
         let mut pending = vec![(self, None::<usize>)];
         while let Some((node, parent_index)) = pending.pop() {
             let index = records.len();
-            records.push((node.id.clone(), node.kind.clone(), node.bounds));
+            records.push((
+                node.id.clone(),
+                node.kind.clone(),
+                node.bounds,
+                node.text.clone(),
+            ));
             parents.push(parent_index);
             pending.extend(node.children.iter().rev().map(|child| (child, Some(index))));
         }
 
         let mut assembled: Vec<Option<Self>> = records
             .into_iter()
-            .map(|(id, kind, bounds)| {
+            .map(|(id, kind, bounds, text)| {
                 let mut node = Self::new(id, kind);
                 node.bounds = bounds;
+                node.text = text;
                 Some(node)
             })
             .collect();
@@ -128,6 +137,7 @@ impl PartialEq for DesignNode {
                 || left.kind != right.kind
                 || left.children.len() != right.children.len()
                 || left.bounds != right.bounds
+                || left.text != right.text
             {
                 return false;
             }
@@ -156,6 +166,7 @@ impl DesignNode {
             kind: kind.into(),
             children: Vec::new(),
             bounds: None,
+            text: None,
         }
     }
 
@@ -397,8 +408,16 @@ pub fn codegen(root: &DesignNode) -> String {
         out.push_str("        ..LayoutStyle::default()\n    });\n");
 
         let widget = match node.kind.as_str() {
-            "Text" => format!("Text::new({:?}, {:?})", node.id, node.id),
-            "Button" => format!("Button::new({:?}, {:?})", node.id, node.id),
+            "Text" => format!(
+                "Text::new({:?}, {:?})",
+                node.id,
+                node.text.as_deref().unwrap_or(&node.id)
+            ),
+            "Button" => format!(
+                "Button::new({:?}, {:?})",
+                node.id,
+                node.text.as_deref().unwrap_or(&node.id)
+            ),
             "Card" => format!("Card::new({:?})", node.id),
             _ => format!("Container::new({:?})", node.id),
         };
@@ -667,13 +686,36 @@ mod tests {
     }
 
     #[test]
+    fn codegen_uses_node_text_as_the_label_when_present() {
+        let mut root = DesignNode::new("root", "Column");
+        root.bounds = Some(DesignBounds {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        });
+        let mut save = DesignNode::new("save", "Button");
+        save.text = Some("Save changes".to_string());
+        save.bounds = Some(DesignBounds {
+            x: 8.0,
+            y: 8.0,
+            width: 120.0,
+            height: 32.0,
+        });
+        root.children.push(save);
+
+        let code = root.to_rust();
+        assert!(code.contains("Button::new(\"save\", \"Save changes\")"));
+    }
+
+    #[test]
     fn debug_output_matches_the_derived_format() {
         let mut root = DesignNode::new("root", "Column");
         root.children.push(DesignNode::new("a", "Button"));
         root.children.push(DesignNode::new("b", "Text"));
         assert_eq!(
             format!("{root:?}"),
-            "DesignNode { id: \"root\", kind: \"Column\", bounds: None, children: [DesignNode { id: \"a\", kind: \"Button\", bounds: None, children: [] }, DesignNode { id: \"b\", kind: \"Text\", bounds: None, children: [] }] }"
+            "DesignNode { id: \"root\", kind: \"Column\", bounds: None, text: None, children: [DesignNode { id: \"a\", kind: \"Button\", bounds: None, text: None, children: [] }, DesignNode { id: \"b\", kind: \"Text\", bounds: None, text: None, children: [] }] }"
         );
     }
 
@@ -692,7 +734,7 @@ mod tests {
         // Debug formatting must also survive the depth (the derived impl would recurse).
         let rendered = format!("{root:?}");
         assert!(rendered.starts_with(
-            "DesignNode { id: \"node-0\", kind: \"Container\", bounds: None, children: ["
+            "DesignNode { id: \"node-0\", kind: \"Container\", bounds: None, text: None, children: ["
         ));
         assert!(rendered.contains("node-99999"));
 
