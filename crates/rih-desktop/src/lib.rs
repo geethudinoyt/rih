@@ -1979,7 +1979,9 @@ mod tests {
             .set_text(probe.clone())
             .expect("write to the Windows clipboard");
         assert_eq!(
-            clipboard.get_text().expect("read from the Windows clipboard"),
+            clipboard
+                .get_text()
+                .expect("read from the Windows clipboard"),
             probe
         );
         if let Some(previous) = previous {

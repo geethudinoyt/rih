@@ -128,9 +128,10 @@ does not corrupt the frame; all 8 desktop gates ticked with evidence links.
 
 - [x] Decision doc: softbuffer cannot present on Android/iOS. Choose (wgpu) and
       write down the cost (`docs/MOBILE_DECISION.md`).
-- [~] Android: `ndk` + `ANativeWindow`, touch, back button (prototype verified on API 34 x86_64 emulator via `cargo apk build`: `android_main` renders a RIH `UiApp` into `ANativeWindow`, touch updates the counter, Back exits; Gradle sample and JNI text/IME still open).
+- [~] Android: `ndk` + `ANativeWindow`, touch, back button, IME text/caret (verified on API 34 x86_64 emulator: `cargo apk` and the Gradle sample; arm64 device run still open).
 - [ ] iOS: `UIWindow` + `CAMetalLayer`, touch, safe areas, Xcode sample.
-- [ ] TalkBack + VoiceOver bridges.
+- [~] TalkBack bridge: semantic-tree JSON snapshot + Java `AccessibilityNodeProvider` (`RihActivity`/`RihNodeProvider`) apply Click/Focus/SetText/Scroll back in `UiApp`; verified on the emulator via `uiautomator dump` and `AccessibilityBridgeTest` (`UiAutomation`, OK 1 test, 10/10 reruns). Real TalkBack speech walkthrough, focus order and live regions still open.
+- [ ] VoiceOver bridge (iOS).
 - [x] Honest effort note: 6-12 months, not a sprint (`docs/MOBILE_DECISION.md`).
 
 ---

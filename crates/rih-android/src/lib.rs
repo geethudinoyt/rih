@@ -6,6 +6,9 @@
 //! text input into the `UiApp`. On other targets it builds as a portable crate
 //! (status API, pure input helpers and tests).
 
+pub mod accessibility;
+pub mod bridge;
+
 /// Android keycodes used for non-text editing keys (raw `AKEYCODE_*` values).
 const KEYCODE_DPAD_UP: u32 = 19;
 const KEYCODE_DPAD_DOWN: u32 = 20;

@@ -77,9 +77,9 @@
       </div>
       <div class="card overall">
         <h2>Overall project progress (production-ready target)</h2>
-        <div class="value">70%</div>
+        <div class="value">72%</div>
         <p class="muted">Weighted estimate across engine, backends, Studio, tooling, accessibility, mobile, packaging, and real acceptance evidence. This is not a production certification.</p>
-        <div class="bar"><span style="width:70%"></span></div>
+        <div class="bar"><span style="width:72%"></span></div>
         <div class="legend">
           <span><span class="dot" style="background:#34d399"></span>Complete/verified</span>
           <span><span class="dot" style="background:#fbbf24"></span>In progress / partial</span>
@@ -100,10 +100,10 @@
         <div class="subbar-row"><div class="name">Studio / editor<span class="meta">design tree, editor GUI, live preview, codegen, migration fixture</span></div><div class="bar good"><span style="width:78%"></span></div><div class="pct">78%</div></div>
         <div class="subbar-row"><div class="name">CLI / docs / developer workflow<span class="meta">CLI, docs, examples, gates, status tracking</span></div><div class="bar warn"><span style="width:74%"></span></div><div class="pct">74%</div></div>
         <div class="subbar-row"><div class="name">Packaging / signing / distribution<span class="meta">Windows MSI + Linux AppImage + macOS .app/.dmg verified (unsigned); signing/notarization not started</span></div><div class="bar pending"><span style="width:60%"></span></div><div class="pct">60%</div></div>
-        <div class="subbar-row"><div class="name">Mobile backends (Android/iOS)<span class="meta">Android prototype + Gradle sample run on API 34 emulator (ANativeWindow, touch, IME, caret); arm64/TalkBack pending; iOS not started</span></div><div class="bar pending"><span style="width:42%"></span></div><div class="pct">42%</div></div>
+        <div class="subbar-row"><div class="name">Mobile backends (Android/iOS)<span class="meta">Android prototype + Gradle sample + accessibility bridge (UiAutomation / uiautomator verified) on API 34 emulator; arm64 and real TalkBack device walkthrough pending; iOS not started</span></div><div class="bar pending"><span style="width:50%"></span></div><div class="pct">50%</div></div>
         <div class="subbar-row"><div class="name">Release / admin / publishing<span class="meta">11 crates on crates.io (rih-cli alpha.2 fixes installed scaffolding) + GitHub Release + optional signing hooks; certificates not available</span></div><div class="bar pending"><span style="width:70%"></span></div><div class="pct">70%</div></div>
       </div>
-      <p class="muted" style="margin-top:14px;">Overall 70% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
+      <p class="muted" style="margin-top:14px;">Overall 72% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
     </div>
 
     <div class="grid">
@@ -132,14 +132,15 @@
           <li>GitHub Release v0.1.0-alpha.1: tag-triggered workflow attaches Windows MSI, Linux AppImage, macOS dmg + app zip (unsigned).</li>
           <li>Studio three-screen form app (form_app): screens from a Studio v3 document, Next/Back/Submit, typed + checkbox state; 3 tests + headless PNGs.</li>
           <li>Android prototype: APK built with cargo-apk + NDK 29, runs on API 34 emulator, renders via ANativeWindow, touch updates counter, Back exits, soft-keyboard IME + hardware-key text input edits a TextField; Gradle sample (AGP 8.7.3 + cargo-ndk) builds app-debug.apk and runs on the emulator.</li>
+          <li>Android accessibility bridge (Gradle sample, Java shim): semantic-tree JSON snapshot + AccessibilityNodeProvider (RihActivity / RihNodeProvider) exposes Button/EditText/TextView nodes with roles, values and bounds; ACTION_CLICK/FOCUS/SET_TEXT/scroll applied to UiApp. Verified on API 34 emulator: uiautomator dump shows the RIH nodes; AccessibilityBridgeTest via UiAutomation passes (Click -> Taps: 1, SetText("Ada") -> field Ada + echo Hello, Ada!, Focus -> focused), 10/10 reruns after fixing a field-reset-on-rebuild bug.</li>
         </ul>
       </div>
       <div class="card">
         <h2>Not started / pending (must be shown)</h2>
         <ul>
-          <li><span class="pill warn">Prototype</span> Android backend: cargo-apk APK runs on API 34 emulator (ANativeWindow RGBA_8888, touch counter, Back exits); Gradle sample, IME text input and TalkBack bridge pending.</li>
+          <li><span class="pill warn">Prototype</span> Android backend: cargo-apk and Gradle sample APKs run on API 34 emulator (ANativeWindow RGBA_8888, touch counter, IME text/caret, Back exit); accessibility node provider verified via uiautomator dump + UiAutomation test; arm64 device/emulator run and a real TalkBack speech walkthrough (AOSP emulator has no TalkBack) + real-device acceptance pending. The cargo-apk APK packages no Java, so TalkBack support needs the Gradle sample / Java shim.</li>
           <li><span class="pill pending">Not started</span> iOS backend/sample (UIWindow + CAMetalLayer not implemented; scaffold crate only).</li>
-          <li><span class="pill pending">Not started</span> TalkBack/VoiceOver mobile accessibility bridges.</li>
+          <li><span class="pill pending">Not started</span> VoiceOver (iOS) accessibility bridge; <span class="pill warn">Partial</span> TalkBack bridge implemented and emulator-verified via UiAutomation (not real TalkBack speech).</li>
           <li><span class="pill good">Verified (unsigned)</span> macOS .app + .dmg built and hdiutil-verified in CI run 52148949207; signing/notarization still needs Apple credentials.</li>
           <li><span class="pill warn">Scaffold</span> Linux AppImage script added (unsigned; not run on Linux).</li>
           <li><span class="pill pending">Pending</span> Signing/release publishing flow.</li>
@@ -220,8 +221,10 @@ Linux AppImage (GitHub Actions, ubuntu-latest, run 52148949207)
 => artifact rih-linux-appimage uploaded
 
 Android Gradle sample (crates/rih-android/sample)
-=> Gradle 8.14.3 + AGP 8.7.3 + cargo-ndk 4.1.2 + JDK 21 -> BUILD SUCCESSFUL, app-debug.apk 588,634 B
+=> Gradle 8.14.3 + AGP 8.7.3 + cargo-ndk 4.1.2 + JDK 21 -> BUILD SUCCESSFUL, app-debug.apk ~1.2 MB (with Java shim)
 => installed on API 34 emulator: render 1080x1920, present R8G8B8A8_UNORM; tap TAP ME -> TAPS: 1
+=> accessibility: uiautomator dump -> RIH nodes (Button "Tap me", EditText "Name", TextView "Taps: 0", "Hello, stranger!")
+=> am instrument AccessibilityBridgeTest (UiAutomation) -> OK (1 test): ACTION_CLICK -> Taps: 1; ACTION_SET_TEXT("Ada") -> field Ada, echo Hello, Ada!; ACTION_FOCUS -> focused; 10/10 reruns
 
 Android emulator (API 34, x86_64)
 => cargo apk build -p rih-android -> signed APK

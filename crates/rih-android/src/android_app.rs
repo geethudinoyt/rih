@@ -23,7 +23,7 @@ use rih_core::{
     Color, Event, KeyEvent, Modifiers, Point, PointerButton, PointerEvent, PointerKind, Size,
 };
 use rih_layout::{AlignItems, Edges, FlexDirection, LayoutStyle};
-use rih_render::{Brush, Framebuffer, Rasterizer};
+use rih_render::{Brush, Framebuffer, Rasterizer, SemanticAction};
 use rih_widgets::{Button, Container, Dynamic, Text, TextField, Tokens, UiApp, Widget};
 
 const NAME_FIELD_ID: &str = "name";
@@ -67,7 +67,10 @@ fn build_ui(model: Rc<RefCell<Model>>, inset_left: f32, inset_top: f32) -> UiApp
         });
 
     let name_model = Rc::clone(&model);
-    let name_field = TextField::new(NAME_FIELD_ID, "")
+    // Rebuilding the UI (for example when the content-rect insets arrive after
+    // the first frame) must keep the current field text instead of resetting it.
+    let initial_name = model.borrow().name.clone();
+    let name_field = TextField::new(NAME_FIELD_ID, initial_name)
         .with_tokens(tokens)
         .with_placeholder("Type your name")
         .with_accessible_label("Name")
@@ -137,6 +140,9 @@ fn render(ui: &mut UiApp, window: &NativeWindow) -> Result<(), String> {
     let height = u32::try_from(window.height()).unwrap_or(0).max(1);
     log::info!("rih: render {width}x{height}");
     let frame = ui.render_frame(Size::new(width as f32, height as f32));
+    if crate::bridge::publish_snapshot(&frame.semantic_root) {
+        crate::bridge::notify_snapshot_changed();
+    }
     let mut framebuffer = Framebuffer::try_new(width, height).map_err(|e| e.to_string())?;
     framebuffer.clear(Color::from_hex(0x0B1020));
     Rasterizer::new().rasterize(&frame.display_list, &mut framebuffer);
@@ -263,6 +269,25 @@ pub fn run(app: AndroidApp) {
     let mut soft_input_shown = false;
 
     loop {
+        // Apply accessibility actions queued by the Java accessibility shim.
+        for request in crate::bridge::take_actions() {
+            let applied = match request.action {
+                SemanticAction::SetValue => {
+                    let value = request.value.as_deref().unwrap_or_default();
+                    ui.set_value(&request.id, value)
+                }
+                action => ui.perform_action(&request.id, action),
+            };
+            log::info!(
+                "rih: a11y {:?} on {} -> {applied}",
+                request.action,
+                request.id
+            );
+            if applied {
+                redraw = true;
+            }
+        }
+
         app.poll_events(Some(Duration::from_millis(16)), |event| match event {
             PollEvent::Main(MainEvent::InitWindow { .. }) => {
                 log::info!("rih: window initialized");

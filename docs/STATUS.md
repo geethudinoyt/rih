@@ -42,9 +42,18 @@
 
 - `crates/rih-android/sample`: Gradle 8.14.3 wrapper + AGP 8.7.3 app module that
   packages `librih_android.so` built by `cargo ndk -t x86_64` (JDK 21, NDK 29).
-  `gradlew assembleDebug` → BUILD SUCCESSFUL, `app-debug.apk` 588,634 B.
+  `gradlew assembleDebug` → BUILD SUCCESSFUL, `app-debug.apk` ≈ 1.2 MB with the
+  Java accessibility shim (`dev.rih.android.RihActivity` + `RihNodeProvider`).
   Installed on API 34 x86_64 emulator: renders (`present 1080x1920
   R8G8B8A8_UNORM`) and touch works (`TAPS: 1` after tapping TAP ME).
+- **Accessibility bridge emulator-verified (2026-12-27 UTC):** `uiautomator
+  dump` shows the RIH semantic nodes (Button `Tap me`, EditText `Name`, texts
+  `Taps: 0`, `Hello, stranger!`). `AccessibilityBridgeTest` via `UiAutomation`:
+  `ACTION_CLICK` → `Taps: 1`, `ACTION_SET_TEXT("Ada")` → field `Ada` + echo
+  `Hello, Ada!`, `ACTION_FOCUS` → focused; `OK (1 test)`, 10/10 reruns after
+  fixing a real UI-rebuild bug (field no longer resets to empty on inset
+  rebuild). Real TalkBack speech walkthrough remains open (AOSP emulator has no
+  TalkBack); `docs/ANDROID_BACKEND.md`.
   arm64 device/emulator run is still open (needs arm64 hardware/emulator).
 
 ## GitHub Release v0.1.0-alpha.1 (2026-12-27)
@@ -88,8 +97,10 @@
   Content-rect inset keeps the UI below the status bar. Text input: focusing a
   `TextField` shows the soft keyboard, Gboard taps + `adb shell input text`
   commit text (field `RiOio`, echo `HELLO, RIOIO!`), `KEYCODE_DEL` deletes,
-  blurring hides the keyboard. No Gradle sample, TalkBack bridge or real-device
-  acceptance yet.
+  blurring hides the keyboard. Gradle sample and accessibility bridge are
+  verified separately (above); real-device acceptance is still open, and the
+  `cargo apk` prototype APK packages no Java so it exposes no accessibility
+  provider.
 
 ## Verified on Windows (not just claimed)
 
