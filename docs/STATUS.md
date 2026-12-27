@@ -33,8 +33,11 @@
   `android_main` renders a RIH `UiApp` through the software rasterizer into
   `ANativeWindow` (RGBA_8888), touch taps increment the counter (screenshot
   shows `TAPS: 3`), Back logs `back pressed, closing` and exits the loop.
-  Content-rect inset keeps the UI below the status bar. No Gradle sample,
-  text/IME, TalkBack bridge or real-device acceptance yet.
+  Content-rect inset keeps the UI below the status bar. Text input: focusing a
+  `TextField` shows the soft keyboard, Gboard taps + `adb shell input text`
+  commit text (field `RiOio`, echo `HELLO, RIOIO!`), `KEYCODE_DEL` deletes,
+  blurring hides the keyboard. No Gradle sample, TalkBack bridge or real-device
+  acceptance yet.
 
 ## Verified on Windows (not just claimed)
 

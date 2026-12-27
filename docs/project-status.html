@@ -77,9 +77,9 @@
       </div>
       <div class="card overall">
         <h2>Overall project progress (production-ready target)</h2>
-        <div class="value">58%</div>
+        <div class="value">59%</div>
         <p class="muted">Weighted estimate across engine, backends, Studio, tooling, accessibility, mobile, packaging, and real acceptance evidence. This is not a production certification.</p>
-        <div class="bar"><span style="width:58%"></span></div>
+        <div class="bar"><span style="width:59%"></span></div>
         <div class="legend">
           <span><span class="dot" style="background:#34d399"></span>Complete/verified</span>
           <span><span class="dot" style="background:#fbbf24"></span>In progress / partial</span>
@@ -100,10 +100,10 @@
         <div class="subbar-row"><div class="name">Studio / editor<span class="meta">design tree, editor GUI, live preview, codegen, migration fixture</span></div><div class="bar good"><span style="width:78%"></span></div><div class="pct">78%</div></div>
         <div class="subbar-row"><div class="name">CLI / docs / developer workflow<span class="meta">CLI, docs, examples, gates, status tracking</span></div><div class="bar warn"><span style="width:74%"></span></div><div class="pct">74%</div></div>
         <div class="subbar-row"><div class="name">Packaging / signing / distribution<span class="meta">Windows MSI verified; macOS/Linux packaging scripts added (unsigned, not run on macOS/Linux)</span></div><div class="bar pending"><span style="width:40%"></span></div><div class="pct">40%</div></div>
-        <div class="subbar-row"><div class="name">Mobile backends (Android/iOS)<span class="meta">Android prototype runs on API 34 emulator (ANativeWindow, touch, back); iOS not started</span></div><div class="bar pending"><span style="width:30%"></span></div><div class="pct">30%</div></div>
+        <div class="subbar-row"><div class="name">Mobile backends (Android/iOS)<span class="meta">Android prototype runs on API 34 emulator (ANativeWindow, touch, back, IME text input); iOS not started</span></div><div class="bar pending"><span style="width:36%"></span></div><div class="pct">36%</div></div>
         <div class="subbar-row"><div class="name">Release / admin / publishing<span class="meta">release policy, CI/admin, publish flow, support commitments</span></div><div class="bar pending"><span style="width:30%"></span></div><div class="pct">30%</div></div>
       </div>
-      <p class="muted" style="margin-top:14px;">Overall 58% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
+      <p class="muted" style="margin-top:14px;">Overall 59% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
     </div>
 
     <div class="grid">
@@ -126,7 +126,7 @@
           <li>Web IME composition browser integration test.</li>
           <li>Gallery smoke and framebuffer failure-path tests.</li>
           <li>Docs: support matrix, versioning, readiness, status, backlog, mobile decision.</li>
-          <li>Android prototype: APK built with cargo-apk + NDK 29, runs on API 34 emulator, renders via ANativeWindow, touch updates counter, Back exits.</li>
+          <li>Android prototype: APK built with cargo-apk + NDK 29, runs on API 34 emulator, renders via ANativeWindow, touch updates counter, Back exits, soft-keyboard IME + hardware-key text input edits a TextField.</li>
         </ul>
       </div>
       <div class="card">
@@ -177,6 +177,7 @@ Android emulator (API 34, x86_64)
 => adb install + am start -> logcat: android_main started / window initialized / present 1080x2400 R8G8B8A8_UNORM
 => 3 taps on button -> screenshot shows TAPS: 3
 => Back key -> back pressed, closing / exiting android_main
+=> tap TextField -> soft keyboard shown; Gboard taps + input text edit field (RiOio), echo HELLO, RIOIO!; KEYCODE_DEL deletes; blur hides keyboard
 
 GitHub Actions CI (run 52140700967)
 => 9/9 jobs green: check-and-test, desktop builds (macOS/Windows), CLI e2e, Chrome+Firefox web smoke, Xvfb native smoke, renderer benchmark

@@ -14,6 +14,13 @@ the software rasterizer and presents it through `ANativeWindow`.
   the button increments the counter (screenshot evidence: `TAPS: 3`).
 - Back key logs `back pressed, closing` and exits the event loop.
 - The content rect inset keeps the UI below the status bar.
+- Text input: tapping the `TextField` focuses it and shows the soft keyboard
+  (`set_ime_editor_info` + `show_soft_input`); typing on Gboard commits text
+  (`InputEvent::TextEvent` / `KeyCharacterMap` key events) into the field and
+  the echo label updates; `Backspace` deletes; tapping the button blurs the
+  field and hides the keyboard. Emulator evidence: field shows `RIO` from
+  `adb shell input text "Rio"`, Gboard `i`/`o` taps extend it, `KEYCODE_DEL`
+  removes a character.
 
 ## Build and run
 
@@ -40,7 +47,8 @@ link flag from `ndk-sys` still resolves.
 
 ## Not implemented yet
 
-- Gradle sample project and JNI text/IME input (soft keyboard, `TextInputState`).
+- Gradle sample project (APK is produced with `cargo-apk`).
 - TalkBack accessibility bridge.
 - Real-device acceptance, arm64 emulator run, lifecycle/save-state polish.
 - Multi-touch gestures (only the primary pointer is mapped today).
+- Caret movement from the soft keyboard (cursor is kept at the end of the text).
