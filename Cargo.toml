@@ -25,10 +25,10 @@ repository = "https://github.com/geethudinoyt/rih"
 authors = ["Ruthvik <geethudinoyt@users.noreply.github.com>"]
 
 [workspace.dependencies]
-rih-core = { path = "crates/rih-core" }
-rih-text = { path = "crates/rih-text", default-features = false }
-rih-layout = { path = "crates/rih-layout" }
-rih-render = { path = "crates/rih-render" }
-rih-widgets = { path = "crates/rih-widgets", default-features = false }
+rih-core = { version = "0.1.0-alpha.1", path = "crates/rih-core" }
+rih-text = { version = "0.1.0-alpha.1", path = "crates/rih-text", default-features = false }
+rih-layout = { version = "0.1.0-alpha.1", path = "crates/rih-layout" }
+rih-render = { version = "0.1.0-alpha.1", path = "crates/rih-render" }
+rih-widgets = { version = "0.1.0-alpha.1", path = "crates/rih-widgets", default-features = false }
 
 
