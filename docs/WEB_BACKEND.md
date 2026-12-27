@@ -101,7 +101,7 @@ Run this checklist against the actual embedding application, not just the standa
 
 Record failures and fix them before describing the bridge as supported; this checklist is a project acceptance aid, not a conformance certification.
 
-For automated evidence on the standalone wasm demo, [`WEB_A11Y_AUDIT.md`](WEB_A11Y_AUDIT.md) records a Chrome DevTools Protocol pass over the accessibility tree and initial Tab order (`tools/web-a11y-audit.mjs`). It checks accessible names and Tab reachability only; it does not complete the manual checklist above or replace screen-reader acceptance.
+For automated evidence on the standalone wasm demo, [`WEB_A11Y_AUDIT.md`](WEB_A11Y_AUDIT.md) records a Chrome DevTools Protocol pass over the accessibility tree and initial Tab order (`tools/web-a11y-audit.mjs`), synthetic keyboard-operation checks (`tools/web-keyboard-check.mjs`: Enter/Space activation, typing, Backspace, Shift+Tab) and an axe-core 4.10.2 rule scan (`tools/web-axe-audit.mjs`: 0 violations, 32 passes). These do not complete the manual checklist above or replace screen-reader acceptance.
 
 ## Text input and IME
 

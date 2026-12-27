@@ -96,13 +96,36 @@ Each Tab press changed `document.activeElement`; steps 5-8 repeated the cycle be
 - A throwaway temp page with an unnamed `<button>` and `<input type="text">` (plus a canvas, matching the readiness markers) made the script exit `1` with `failedHardChecks: ["button-has-accessible-name", "textbox-has-accessible-name"]`.
 - With no Chrome listening on the configured port, the script exited `2` with a "Cannot reach Chrome DevTools" error.
 
+## Keyboard operation checks (`tools/web-keyboard-check.mjs`)
+
+Run against the same demo after the tree audit (Chrome 159 headless over CDP, localhost; run timestamp `2026-12-27T22:41:09.286Z` UTC): **exit 0, 8/8 hard checks pass, `failedHardChecks: []`**.
+
+| Check | Result | Detail |
+| --- | --- | --- |
+| `tab-reaches-button` | PASS | after 2 Tabs: `<button>` aria-label `Change the card accent color` (`accent-toggle`) |
+| `enter-activates-button` | PASS | Enter on the focused button toggled the accent: canvas data-URL hash changed |
+| `space-activates-button` | PASS | Space toggled it back to the original frame |
+| `tab-reaches-text-input` | PASS | next Tab: `<input>` aria-label `Demo text entry` (`demo-text`) |
+| `typing-updates-text-input` | PASS | `Input.insertText("hello")` → `input.value == "hello"` |
+| `backspace-edits-text-input` | PASS | Backspace → `input.value == "hell"` |
+| `bridge-receives-set-value` | PASS | console log `RIH text input demo-text: hello` observed |
+| `shift-tab-moves-back-to-button` | PASS | Shift+Tab from the input returns focus to the button |
+
+These are synthetic keyboard events sent over CDP to a headless browser — not a human walkthrough.
+
+## Rule-based WCAG scan (`tools/web-axe-audit.mjs`)
+
+axe-core 4.10.2 injected into the same page (run timestamp `2026-12-27T22:41:39.083Z` UTC): **exit 0 — 0 violations, 0 incomplete, 32 passes**.
+
+This is an automated rule-based scan of the standalone demo only. It does not cover canvas pixels, manual screen-reader use, or an embedding application.
+
 ## Not covered (manual acceptance remains open)
 
 **Not covered: manual keyboard-only walkthrough and screen-reader (NVDA/Narrator/VoiceOver) passes remain open.** Specifically, this audit does not cover:
 
 - Any real screen reader (NVDA, Windows Narrator, JAWS, VoiceOver, TalkBack, Orca): announcements, reading order, role/value/description speech, browse/cursor modes, and live updates were not exercised or listened to. The AX tree flags above are not screen-reader acceptance.
-- Manual keyboard-only operation: Enter/Space activation of the button (and whether the canvas card color actually toggles), typing/deletion/selection/caret/paste/emoji in the text input, Shift+Tab, focus after dynamic updates, and human judgment of focus visibility or contrast. Only Tab order and computed outline styles were measured.
+- A human keyboard-only walkthrough: the Enter/Space activation, typing, Backspace and Shift+Tab results above come from synthetic CDP events; text selection, caret movement, paste, emoji input, focus after dynamic updates, and human judgment of focus visibility or contrast were not exercised.
 - 200% zoom, Windows high-contrast/forced-colors mode, reduced-motion, touch/mobile viewports, and page reflow.
 - Browsers other than Chrome 159 headless on Windows 11 (Edge, Firefox, Safari) and any embedding application other than the standalone `web_demo`.
-- Automated rule-based conformance scanning (for example axe-core or a WCAG audit) and the software-rendered canvas pixels themselves.
+- Rule-based engines other than axe-core 4.10.2, and the software-rendered canvas pixels themselves.
 - `PRODUCTION_READINESS.md` support status and the manual checklist in `WEB_BACKEND.md` are unchanged by this automated pass.
