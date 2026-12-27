@@ -43,6 +43,11 @@ enum Edit {
         previous: Option<DesignBounds>,
         next: Option<DesignBounds>,
     },
+    SetText {
+        id: String,
+        previous: Option<String>,
+        next: Option<String>,
+    },
 }
 
 impl Edit {
@@ -68,6 +73,11 @@ impl Edit {
                     node.bounds = *next;
                 }
             }
+            Self::SetText { id, next, .. } => {
+                if let Some(node) = root.find_mut(id) {
+                    node.text.clone_from(next);
+                }
+            }
         }
     }
 
@@ -91,6 +101,11 @@ impl Edit {
             Self::SetBounds { id, previous, .. } => {
                 if let Some(node) = root.find_mut(id) {
                     node.bounds = *previous;
+                }
+            }
+            Self::SetText { id, previous, .. } => {
+                if let Some(node) = root.find_mut(id) {
+                    node.text.clone_from(previous);
                 }
             }
         }
@@ -300,6 +315,28 @@ impl Editor {
             id: id.to_string(),
             previous,
             next: bounds,
+        });
+        Ok(())
+    }
+
+    /// Sets a node's text (label or content), or clears it with `None`.
+    ///
+    /// An empty string is normalized to `None`, so clearing through `Some("")`
+    /// removes the label. Setting the same value records no history.
+    pub fn set_text(&mut self, id: &str, text: Option<&str>) -> Result<(), DesignMutationError> {
+        let next = text.filter(|text| !text.is_empty()).map(str::to_string);
+        let Some(node) = self.root.find_mut(id) else {
+            return Err(DesignMutationError::NodeNotFound { id: id.to_string() });
+        };
+        let previous = node.text.clone();
+        if previous == next {
+            return Ok(());
+        }
+        node.text = next.clone();
+        self.record(Edit::SetText {
+            id: id.to_string(),
+            previous,
+            next,
         });
         Ok(())
     }
@@ -658,6 +695,92 @@ mod tests {
                 height: 40.0
             })
         );
+    }
+
+    #[test]
+    fn set_text_applies_and_undo_redo_restore_exact_values() {
+        let mut editor = sample();
+        assert_eq!(editor.root().find("panel").unwrap().text, None);
+
+        editor.set_text("panel", Some("Panel title")).unwrap();
+        assert_eq!(
+            editor.root().find("panel").unwrap().text.as_deref(),
+            Some("Panel title")
+        );
+
+        editor.set_text("panel", Some("Renamed")).unwrap();
+        assert_eq!(
+            editor.root().find("panel").unwrap().text.as_deref(),
+            Some("Renamed")
+        );
+
+        assert!(editor.undo());
+        assert_eq!(
+            editor.root().find("panel").unwrap().text.as_deref(),
+            Some("Panel title")
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.root().find("panel").unwrap().text, None);
+        assert!(!editor.can_undo());
+
+        assert!(editor.redo());
+        assert_eq!(
+            editor.root().find("panel").unwrap().text.as_deref(),
+            Some("Panel title")
+        );
+        assert!(editor.redo());
+        assert_eq!(
+            editor.root().find("panel").unwrap().text.as_deref(),
+            Some("Renamed")
+        );
+    }
+
+    #[test]
+    fn clearing_text_with_an_empty_string_yields_none() {
+        let mut editor = sample();
+        editor.set_text("panel", Some("Label")).unwrap();
+        editor.set_text("panel", Some("")).unwrap();
+        assert_eq!(editor.root().find("panel").unwrap().text, None);
+        assert!(editor.undo());
+        assert_eq!(
+            editor.root().find("panel").unwrap().text.as_deref(),
+            Some("Label")
+        );
+        editor.set_text("panel", None).unwrap();
+        assert_eq!(editor.root().find("panel").unwrap().text, None);
+    }
+
+    #[test]
+    fn setting_the_same_text_records_no_history() {
+        let mut editor = sample();
+        editor.set_text("panel", None).unwrap();
+        assert!(!editor.can_undo(), "None to None is a no-op");
+
+        let mut editor = sample();
+        editor.set_text("panel", Some("Same")).unwrap();
+        assert!(editor.can_undo());
+        editor.undo();
+        assert!(!editor.can_undo());
+        // Re-setting the restored previous value is still a no-op.
+        editor.set_text("panel", None).unwrap();
+        assert!(
+            !editor.can_undo(),
+            "None to None after undo records nothing"
+        );
+
+        let mut fresh = sample();
+        fresh.set_text("panel", Some("")).unwrap();
+        assert!(!fresh.can_undo(), "empty string normalizes to None (no-op)");
+    }
+
+    #[test]
+    fn set_text_unknown_node_is_not_found() {
+        let mut editor = sample();
+        assert!(matches!(
+            editor.set_text("missing", Some("Label")),
+            Err(DesignMutationError::NodeNotFound { .. })
+        ));
+        assert!(!editor.can_undo(), "rejected edit records no history");
     }
 
     #[test]

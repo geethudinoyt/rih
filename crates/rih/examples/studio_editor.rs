@@ -859,6 +859,7 @@ impl Widget for Inspector {
                 let node = model.editor.root().find(id);
                 let kind = node.map(|node| node.kind.clone()).unwrap_or_default();
                 let stored = node.and_then(|node| node.bounds);
+                let label_text = node.and_then(|node| node.text.clone());
                 push_text(
                     list,
                     Point::new(left, bounds.min_y() + 52.0),
@@ -872,6 +873,29 @@ impl Widget for Inspector {
                     &kind,
                     11.0,
                     tokens.text_muted,
+                );
+                let text_label_x = left + 80.0;
+                push_text(
+                    list,
+                    Point::new(text_label_x, bounds.min_y() + 78.0),
+                    "TEXT",
+                    10.0,
+                    tokens.text_muted,
+                );
+                let text_x = left + 112.0;
+                let raw_text = label_text.as_deref().unwrap_or("-");
+                let shown_text = fit_text(raw_text, 11.0, bounds.max_x() - 12.0 - text_x);
+                let text_color = if label_text.is_some() {
+                    tokens.text
+                } else {
+                    tokens.text_muted
+                };
+                push_text(
+                    list,
+                    Point::new(text_x, bounds.min_y() + 78.0),
+                    &shown_text,
+                    11.0,
+                    text_color,
                 );
                 push_text(
                     list,
@@ -1572,6 +1596,38 @@ mod tests {
         assert!(
             content.find("card").is_some(),
             "the subtree comes back intact"
+        );
+    }
+
+    #[test]
+    fn set_text_round_trips_through_the_editor_model() {
+        let model = demo_model();
+        let mut model = model.borrow_mut();
+        assert!(model.editor.select("action"));
+        model.editor.set_text("action", Some("Save now")).unwrap();
+        assert_eq!(
+            model
+                .editor
+                .root()
+                .find("action")
+                .and_then(|node| node.text.as_deref()),
+            Some("Save now")
+        );
+        let json = model.editor.to_json_pretty().expect("serializes");
+        let reloaded = Editor::from_json(&json).expect("reloads");
+        assert_eq!(
+            reloaded
+                .root()
+                .find("action")
+                .and_then(|node| node.text.as_deref()),
+            Some("Save now")
+        );
+        assert!(model.editor.undo());
+        assert_eq!(model.editor.root().find("action").unwrap().text, None);
+        assert!(model.editor.redo());
+        assert_eq!(
+            model.editor.root().find("action").unwrap().text.as_deref(),
+            Some("Save now")
         );
     }
 
