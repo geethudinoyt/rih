@@ -56,6 +56,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the quality gate and commit co
 
 ## Project notes
 
+- [Production-readiness progress page](docs/project-status.html) (GitHub Pages source: `docs/index.html`)
+- [Progress update instructions](docs/PROGRESS_INSTRUCTIONS.md)
 - [Status](docs/STATUS.md)
 - [Backlog](docs/BACKLOG.md)
 - [Platform and performance targets](docs/TARGETS.md)

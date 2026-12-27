@@ -117,6 +117,147 @@ fn two_button_tree(focused_id: Option<&str>) -> SemanticNode {
 }
 
 #[wasm_bindgen_test]
+fn accessibility_dom_mirror_matches_semantic_bounds_within_one_pixel() {
+    let host: HtmlElement = document()
+        .create_element("div")
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    let style = host.style();
+    style.set_property("position", "relative").unwrap();
+    style.set_property("left", "0px").unwrap();
+    style.set_property("top", "0px").unwrap();
+    style.set_property("margin", "0px").unwrap();
+    document().body().unwrap().append_child(&host).unwrap();
+
+    let mut bridge = AccessibilityDomBridge::attach(&host, |_, _, _| {});
+    let sample = accessible_sample("query text");
+    bridge.sync(&sample).unwrap();
+
+    let host_rect = host.get_bounding_client_rect();
+    for node in [&sample.children[0], &sample.children[1]] {
+        let element = document()
+            .query_selector(&format!("[data-rih-semantic-id=\"{}\"]", node.id))
+            .unwrap()
+            .unwrap();
+        let rect = element.get_bounding_client_rect();
+        let left = rect.left() - host_rect.left();
+        let top = rect.top() - host_rect.top();
+        assert!(
+            (left - node.bounds.origin.x as f64).abs() <= 1.0,
+            "{} left {} vs {}",
+            node.id,
+            left,
+            node.bounds.origin.x
+        );
+        assert!(
+            (top - node.bounds.origin.y as f64).abs() <= 1.0,
+            "{} top {} vs {}",
+            node.id,
+            top,
+            node.bounds.origin.y
+        );
+        assert!(
+            (rect.width() - node.bounds.size.width as f64).abs() <= 1.0,
+            "{} width {} vs {}",
+            node.id,
+            rect.width(),
+            node.bounds.size.width
+        );
+        assert!(
+            (rect.height() - node.bounds.size.height as f64).abs() <= 1.0,
+            "{} height {} vs {}",
+            node.id,
+            rect.height(),
+            node.bounds.size.height
+        );
+    }
+}
+
+#[wasm_bindgen_test]
+fn textarea_sync_preserves_utf8_selection_and_focus() {
+    let textarea: HtmlTextAreaElement = document()
+        .create_element("textarea")
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    document().body().unwrap().append_child(&textarea).unwrap();
+
+    let value = "aébc";
+    let selection = TextSelection {
+        anchor: 1,
+        focus: 3,
+    };
+    sync_textarea_state(&textarea, value, selection, true).unwrap();
+
+    assert_eq!(textarea.value(), value);
+    let selection = textarea_selection(&textarea).unwrap();
+    assert_eq!(selection.anchor, 1);
+    assert_eq!(selection.focus, 3);
+    assert!(document()
+        .active_element()
+        .unwrap()
+        .is_same_node(Some(textarea.unchecked_ref())));
+}
+
+#[wasm_bindgen_test]
+fn accessibility_dom_mirror_matches_semantic_bounds_at_common_scales() {
+    let host: HtmlElement = document()
+        .create_element("div")
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    let style = host.style();
+    style.set_property("position", "relative").unwrap();
+    style.set_property("left", "0px").unwrap();
+    style.set_property("top", "0px").unwrap();
+    document().body().unwrap().append_child(&host).unwrap();
+
+    let mut bridge = AccessibilityDomBridge::attach(&host, |_, _, _| {});
+    for scale_percent in [100_u32, 125, 150] {
+        let scale = scale_percent as f32 / 100.0;
+        let mut root = SemanticNode::new("root", SemanticRole::Container, Rect::ZERO);
+        let mut button = SemanticNode::new(
+            "scaled",
+            SemanticRole::Button,
+            Rect::new(10.0 * scale, 20.0 * scale, 80.0 * scale, 30.0 * scale),
+        );
+        button.label = Some("Scaled".to_owned());
+        button
+            .actions
+            .extend([SemanticAction::Click, SemanticAction::Focus]);
+        root.children.push(button);
+        bridge.sync(&root).unwrap();
+
+        let element = document()
+            .query_selector("[data-rih-semantic-id='scaled']")
+            .unwrap()
+            .unwrap();
+        let host_rect = host.get_bounding_client_rect();
+        let rect = element.get_bounding_client_rect();
+        let left = rect.left() - host_rect.left();
+        let top = rect.top() - host_rect.top();
+        assert!(
+            (left - (10.0 * scale) as f64).abs() <= 1.0,
+            "left {scale_percent}%"
+        );
+        assert!(
+            (top - (20.0 * scale) as f64).abs() <= 1.0,
+            "top {scale_percent}%"
+        );
+        assert!(
+            (rect.width() - (80.0 * scale) as f64).abs() <= 1.0,
+            "width {scale_percent}%"
+        );
+        assert!(
+            (rect.height() - (30.0 * scale) as f64).abs() <= 1.0,
+            "height {scale_percent}%"
+        );
+    }
+    document().body().unwrap().remove_child(&host).unwrap();
+}
+
+#[wasm_bindgen_test]
 fn accessibility_dom_bridge_reorders_existing_nodes_without_recreating_them() {
     let host = document().create_element("div").unwrap();
     document().body().unwrap().append_child(&host).unwrap();
@@ -1103,6 +1244,60 @@ fn detailed_textarea_listener_observes_caret_moves_and_stops_when_inactive() {
         .unwrap();
     assert_eq!(events.borrow().len(), count);
     document().body().unwrap().remove_child(&other).unwrap();
+    document().body().unwrap().remove_child(&textarea).unwrap();
+}
+
+#[wasm_bindgen_test]
+fn textarea_composition_events_emit_preedit_and_commit() {
+    let textarea: HtmlTextAreaElement = document()
+        .create_element("textarea")
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    document().body().unwrap().append_child(&textarea).unwrap();
+    textarea.focus().unwrap();
+
+    let events = Rc::new(RefCell::new(Vec::<Event>::new()));
+    let received = Rc::clone(&events);
+    let _listeners = TextInputListeners::attach(&textarea, move |event| {
+        received.borrow_mut().push(event);
+    })
+    .unwrap();
+
+    let start = CompositionEvent::new("compositionstart").unwrap();
+    textarea
+        .dispatch_event(&web_sys::Event::from(start))
+        .unwrap();
+
+    let update_init = CompositionEventInit::new();
+    update_init.set_data("ka");
+    let update =
+        CompositionEvent::new_with_event_init_dict("compositionupdate", &update_init).unwrap();
+    textarea
+        .dispatch_event(&web_sys::Event::from(update))
+        .unwrap();
+
+    let end_init = CompositionEventInit::new();
+    end_init.set_data("ka");
+    let end = CompositionEvent::new_with_event_init_dict("compositionend", &end_init).unwrap();
+    textarea.dispatch_event(&web_sys::Event::from(end)).unwrap();
+
+    let input_init = InputEventInit::new();
+    input_init.set_data(Some("ka"));
+    input_init.set_input_type("insertCompositionText");
+    let input = InputEvent::new_with_event_init_dict("input", &input_init).unwrap();
+    textarea.dispatch_event(&input).unwrap();
+
+    assert_eq!(
+        *events.borrow(),
+        vec![
+            Event::ImePreedit(String::new()),
+            Event::ImePreedit("ka".to_string()),
+            Event::ImePreedit(String::new()),
+            Event::TextInput("ka".to_string()),
+        ]
+    );
+
     document().body().unwrap().remove_child(&textarea).unwrap();
 }
 

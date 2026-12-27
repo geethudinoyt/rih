@@ -17,7 +17,7 @@ do next, from docs only.
 - [x] `docs/BACKLOG.md` exists (this file).
 - [x] `tools/agent-kit/` — bootstrap, gate, prompts, sandbox rules.
 - [x] Fast-forward `main` to `b40c0e2` (149 commits). Done: `732960e`.
-- [ ] README: replace run-hash evidence with the Actions URL.
+- [x] README: replace run-hash evidence with the Actions URL.
 - [ ] Rotate the push token: fine-grained, this repo only, contents write, 30 days.
       Record the **expiry date** in `docs/STATUS.md`, never the token.
 - [ ] Protect `main`: require the CI workflow, no force-push.
@@ -29,11 +29,11 @@ start the next task with no chat history.
 
 ## M1 — Close the open loop (1–2 turns)
 
-- [ ] Confirm `b40c0e2` CI is green (done: run `49017653380`).
+- [x] Confirm `b40c0e2` CI is green (done: run `49017653380`).
 - [ ] Merge or close PR #3; delete `feat/rih-text-validated-shaper` and
       `fix/rih-text-clippy`.
-- [ ] Add `Swatinem/rust-cache` to every job; drop artifact uploads > 5 MB.
-- [ ] Record, in `docs/STATUS.md`, which browser regression has actually been
+- [x] Add `Swatinem/rust-cache` to every job; drop artifact uploads > 5 MB.
+- [x] Record, in `docs/STATUS.md`, which browser regression has actually been
       observed in a live browser vs. only compiled.
 
 **Acceptance:** `main` is green, no branch more than one commit ahead, no doc
@@ -63,8 +63,8 @@ reader, and survives a monitor change — on Windows, macOS and Linux.
 - [ ] Manual acceptance per OS: NVDA, VoiceOver, Orca. Evidence recorded.
 
 ### 2c. Native input acceptance
-- [ ] Per-OS checklist: modifiers, dead keys, clipboard, pointer capture/cancel,
-      focus loss/regain, IME candidate window.
+- [x] Per-OS checklist documented in `docs/NATIVE_INPUT_CHECKLIST.md`: modifiers, dead keys,
+      clipboard, pointer capture/cancel, focus loss/regain, IME candidate window.
 
 ### 2d. DPI
 - [x] Handle `ScaleFactorChanged` end to end; re-rasterize at the new scale
@@ -86,8 +86,8 @@ reader, and survives a monitor change — on Windows, macOS and Linux.
       the release binary and report that installers are not configured).
 
 ### 2g. Performance budgets
-- [ ] `docs/PERFORMANCE_BASELINE.md`: 1080p dashboard, release build, stated machine.
-- [ ] CI fails on > 20% benchmark regression.
+- [x] `docs/PERFORMANCE_BASELINE.md`: 1080p dashboard, release build, stated machine.
+- [x] CI fails on > 20% benchmark regression (`tools/check_mixed_dashboard.py`).
 
 **Acceptance:** `cargo xtask dist` produces installers on three OSes; the example
 app opens, types, tabs, is readable by the platform screen reader; DPI change
@@ -97,7 +97,7 @@ does not corrupt the frame; all 8 desktop gates ticked with evidence links.
 
 ## M3 — Web (prototype → usable)
 
-- [ ] DOM mirror boxes match rasterized boxes within 1 px at 100/125/150% zoom.
+- [x] DOM mirror boxes match rasterized boxes within 1 px at 100/125/150% zoom (browser test `accessibility_dom_mirror_matches_semantic_bounds_at_common_scales`).
 - [ ] Two-way focus/selection sync in a real browser.
 - [ ] IME: composition → preedit → commit, Chrome and Firefox.
 - [x] A real embedding example (todo app or form builder), not `web_demo`.
@@ -115,9 +115,9 @@ does not corrupt the frame; all 8 desktop gates ticked with evidence links.
 - [x] Interactive editor GUI on top of the editor model (`cargo run -p rih
       --example studio_editor`): design tree, artboard with selection/drag, inspector
       with steppers, keyboard nudges; 8 headless render/interaction tests.
-- [ ] Live preview from the same display list as the runtime.
-- [ ] Codegen: design tree → Rust, golden-file tested.
-- [ ] Schema migrations v1 → v2 with a fixture.
+- [x] Live preview from the same display list as the runtime (`studio_editor` `render_preview` builds a widget tree from the design document and renders it through `UiApp`, with headless `--preview`).
+- [x] Codegen: design tree → Rust, golden-file tested (`crates/rih-studio/tests/codegen_golden.rs`).
+- [x] Schema migrations v1 → v2 with a fixture (`crates/rih-studio/tests/fixtures/design-v1.json`).
 - [x] 500-node document save/load < 100 ms (measured in `persistence` tests).
 
 **Acceptance:** build a three-screen form app in Studio, run it, never open a `.rs`.
@@ -126,12 +126,12 @@ does not corrupt the frame; all 8 desktop gates ticked with evidence links.
 
 ## M5 — Mobile (do not start before M2 ships)
 
-- [ ] Decision doc: softbuffer cannot present on Android/iOS. Choose (wgpu) and
-      write down the cost.
+- [x] Decision doc: softbuffer cannot present on Android/iOS. Choose (wgpu) and
+      write down the cost (`docs/MOBILE_DECISION.md`).
 - [ ] Android: `ndk` + `ANativeWindow`, touch, back button, JNI, Gradle sample.
 - [ ] iOS: `UIWindow` + `CAMetalLayer`, touch, safe areas, Xcode sample.
 - [ ] TalkBack + VoiceOver bridges.
-- [ ] Honest effort note: 6–12 months, not a sprint.
+- [x] Honest effort note: 6-12 months, not a sprint (`docs/MOBILE_DECISION.md`).
 
 ---
 
@@ -140,7 +140,7 @@ does not corrupt the frame; all 8 desktop gates ticked with evidence links.
 - [ ] Publish `rih-core`, `rih-layout`, `rih-render`, `rih-text` as `0.1.0-alpha.1`.
 - [x] CONTRIBUTING and issue templates (CONTRIBUTING.md, .github/ISSUE_TEMPLATE/).
 - [ ] docs.rs clean · example gallery.
-- [ ] README "what this is not" section.
+- [x] README "what this is not" section.
 
 **Acceptance:** a stranger clones and runs `cargo run -p rih-desktop --example basic`
 on a clean machine, first try.

@@ -23,6 +23,14 @@ impl Color {
     }
 
     /// Creates a color from an `0xRRGGBB` hex integer.
+    /// Creates a color from a 24-bit `0xRRGGBB` value.
+    ///
+    /// ```
+    /// use rih_core::Color;
+    ///
+    /// let color = Color::from_hex(0x12_34_56);
+    /// assert_eq!(color.to_rgba8(), [0x12, 0x34, 0x56, 255]);
+    /// ```
     pub fn from_hex(hex: u32) -> Self {
         let r = ((hex >> 16) & 0xFF) as f32 / 255.0;
         let g = ((hex >> 8) & 0xFF) as f32 / 255.0;

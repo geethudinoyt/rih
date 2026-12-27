@@ -32,6 +32,16 @@ impl<T: std::fmt::Debug> std::fmt::Debug for Signal<T> {
 }
 
 impl<T> Signal<T> {
+    /// Creates a new signal.
+    ///
+    /// ```
+    /// use rih_core::Signal;
+    ///
+    /// let signal = Signal::new(42_i32);
+    /// assert_eq!(signal.get(), 42);
+    /// signal.set(7);
+    /// assert_eq!(signal.get(), 7);
+    /// ```
     pub fn new(value: T) -> Self {
         Self {
             inner: Rc::new(RefCell::new(SignalInner {

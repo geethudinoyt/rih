@@ -21,7 +21,7 @@ semver/deprecation promise are in [`VERSIONING.md`](VERSIONING.md).
 | Renderer performance budget | CI `renderer-benchmark`: mixed dashboard benchmark fails on > 20% regression against `crates/rih-render/benches/mixed_dashboard_baseline_ms.txt` | One machine class; other GPUs and HiDPI surfaces are unmeasured |
 | CLI project scaffolding | CI `cli-new-e2e` on Ubuntu and Windows: `rih new demo` then `cargo check` in the generated project | `rih run`, `--watch` and orphan cleanup are verified manually on Windows only (`docs/CLI.md`) |
 | Music app example (`ytdlp_app`) | 40 tests; six screens render headless; seek, cache and cancel self-tests pass on real downloads (Windows) | Playback heard on real audio is unverified; playing CPU is unmeasured |
-| Studio design tree and persistence | Unit tests for the editor model, schema v1/v2 persistence and migration, and 100k-depth stack safety | No interactive editor GUI, live preview, or codegen |
+| Studio design tree and persistence | Unit tests for the editor model, schema v1/v2 persistence and migration, a v1→v2 migration fixture, 100k-depth stack safety, an interactive editor GUI with a runtime-display-list live preview (`studio_editor`), and golden-file-tested Rust codegen | None for the prototype scope |
 | Android / iOS | None | No native backend; no support claim |
 
 ## API and release policy status

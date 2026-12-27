@@ -367,6 +367,21 @@ impl Editor {
         self.root.to_json_pretty()
     }
 
+    /// Generates Rust source for the current design tree.
+    pub fn to_rust(&self) -> String {
+        self.root.to_rust()
+    }
+
+    /// Alias for [`Editor::to_rust`].
+    pub fn codegen(&self) -> String {
+        self.to_rust()
+    }
+
+    /// Alias for [`Editor::to_rust`].
+    pub fn generate_rust(&self) -> String {
+        self.to_rust()
+    }
+
     fn record(&mut self, edit: Edit) {
         self.redo_stack.clear();
         self.undo_stack.push(edit);

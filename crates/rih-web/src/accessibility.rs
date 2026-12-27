@@ -373,6 +373,17 @@ fn update_node(element: &Element, node: &SemanticNode) -> Result<(), wasm_bindge
     element.set_attribute("data-rih-y", &node.bounds.origin.y.to_string())?;
     element.set_attribute("data-rih-width", &node.bounds.size.width.to_string())?;
     element.set_attribute("data-rih-height", &node.bounds.size.height.to_string())?;
+    // Mirror the semantic bounds onto the DOM element so the accessibility tree and
+    // the rasterized frame stay aligned within one CSS pixel.
+    if let Some(html) = element.dyn_ref::<web_sys::HtmlElement>() {
+        let style = html.style();
+        let _ = style.set_property("position", "absolute");
+        let _ = style.set_property("box-sizing", "border-box");
+        let _ = style.set_property("left", &format!("{}px", node.bounds.origin.x));
+        let _ = style.set_property("top", &format!("{}px", node.bounds.origin.y));
+        let _ = style.set_property("width", &format!("{}px", node.bounds.size.width));
+        let _ = style.set_property("height", &format!("{}px", node.bounds.size.height));
+    }
     let has_name = node
         .label
         .as_deref()

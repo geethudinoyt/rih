@@ -55,6 +55,16 @@ impl Framebuffer {
     }
 
     /// Fallible framebuffer allocation with checked pixel-buffer sizing.
+    ///
+    /// ```
+    /// use rih_render::Framebuffer;
+    ///
+    /// let framebuffer = Framebuffer::try_new(4, 3).unwrap();
+    /// assert_eq!(framebuffer.width, 4);
+    /// assert_eq!(framebuffer.height, 3);
+    /// assert_eq!(framebuffer.pixels.len(), 4 * 3 * 4);
+    /// assert!(Framebuffer::try_new(u32::MAX, u32::MAX).is_err());
+    /// ```
     pub fn try_new(width: u32, height: u32) -> Result<Self, FramebufferError> {
         let len = usize::try_from(width)
             .ok()
@@ -4584,5 +4594,20 @@ mod tests {
             .0
             .iter()
             .all(|pixel| *pixel == [0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn framebuffer_rejects_invalid_and_overflowing_sizes() {
+        assert_eq!(Framebuffer::try_new(0, 10).unwrap().pixels.len(), 0);
+        // The maximum u32 dimensions overflow the byte count on this platform.
+        assert!(matches!(
+            Framebuffer::try_new(u32::MAX, u32::MAX),
+            Err(FramebufferError::SizeOverflow)
+        ));
+        // A zero dimension is accepted but allocates no pixels.
+        let zero = Framebuffer::try_new(0, 0).unwrap();
+        assert_eq!(zero.width, 0);
+        assert_eq!(zero.height, 0);
+        assert!(zero.pixels.is_empty());
     }
 }

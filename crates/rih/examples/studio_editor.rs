@@ -1146,6 +1146,83 @@ fn render_app(model: &Shared) -> (Framebuffer, SemanticNode) {
     (framebuffer, frame.semantic_root)
 }
 
+/// Builds a root widget from the design document using RIH's runtime widgets, so the
+/// preview is produced by the exact same `UiApp`/display-list path as a shipped app.
+fn build_preview(model: &Shared) -> Container {
+    let tokens = tokens();
+    let mut root = Container::new("preview-root").with_style(LayoutStyle {
+        width: Some(W),
+        height: Some(H),
+        ..LayoutStyle::default()
+    });
+    root = root.with_background(Brush::Solid(tokens.background));
+
+    // Design nodes carry absolute artboard bounds, so every previewed node becomes
+    // an absolutely positioned runtime widget. Paint order follows the design tree.
+    for node in tree_nodes(model.borrow().editor.root()) {
+        let Some(bounds) = node.bounds else {
+            continue;
+        };
+        let style = LayoutStyle {
+            absolute: true,
+            width: Some(bounds.width.max(0.0)),
+            height: Some(bounds.height.max(0.0)),
+            margin: Edges {
+                top: bounds.y,
+                left: bounds.x,
+                right: 0.0,
+                bottom: 0.0,
+            },
+            ..LayoutStyle::default()
+        };
+        let mut wrapper = Container::new(format!("{}_preview", node.id)).with_style(style);
+        wrapper = wrapper.with_background(Brush::Solid(with_alpha(kind_color(&node.kind), 0.12)));
+        wrapper = wrapper.with_radius(BorderRadius::all(8.0));
+        wrapper.border = Some(Border {
+            width: 1.0,
+            color: with_alpha(kind_color(&node.kind), 0.7),
+        });
+
+        match node.kind.as_str() {
+            "Text" => {
+                wrapper = wrapper.with_child(
+                    Text::new(node.id.clone(), node.id.clone())
+                        .with_size(12.0)
+                        .with_tokens(tokens),
+                );
+            }
+            "Button" => {
+                wrapper = wrapper
+                    .with_child(Button::new(node.id.clone(), node.id.clone()).with_tokens(tokens));
+            }
+            "Card" => {
+                wrapper = wrapper.with_child(Card::new(node.id.clone()).with_tokens(tokens));
+            }
+            _ => {}
+        }
+        root = root.with_child(wrapper);
+    }
+    root
+}
+
+/// Renders the live preview into a framebuffer without a window, using the runtime
+/// display list.
+fn render_preview(model: &Shared) -> (Framebuffer, SemanticNode) {
+    let mut app = UiApp::new(build_preview(model));
+    let size = Size::new(W, H);
+    let frame = app.render_frame(size);
+    let mut framebuffer = Framebuffer::new(size.width as u32, size.height as u32);
+    framebuffer.clear(tokens().background);
+    Rasterizer::new().rasterize(&frame.display_list, &mut framebuffer);
+    (framebuffer, frame.semantic_root)
+}
+
+/// Alias kept for callers that name the feature "live preview".
+#[allow(dead_code)]
+fn render_live_preview(model: &Shared) -> (Framebuffer, SemanticNode) {
+    render_preview(model)
+}
+
 fn write_png(path: &str, framebuffer: &Framebuffer) -> Result<(), Box<dyn std::error::Error>> {
     let file = std::fs::File::create(path)?;
     let mut encoder = png::Encoder::new(
@@ -1182,12 +1259,17 @@ fn run_window() -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(index) = args.iter().position(|arg| arg == "--headless") {
+        let preview = args.iter().any(|arg| arg == "--preview");
         let target = args
             .get(index + 1)
             .cloned()
             .unwrap_or_else(|| "target/studio-editor.png".to_string());
         let model = demo_model();
-        let (framebuffer, _) = render_app(&model);
+        let (framebuffer, _) = if preview {
+            render_preview(&model)
+        } else {
+            render_app(&model)
+        };
         write_png(&target, &framebuffer)?;
         println!("wrote {target}");
         return Ok(());
@@ -1457,5 +1539,30 @@ mod tests {
         let json = model.editor.to_json_pretty().expect("serializes");
         let reloaded = Editor::from_json(&json).expect("reloads");
         assert_eq!(*reloaded.root(), *model.editor.root());
+    }
+
+    #[test]
+    fn the_live_preview_renders_through_the_runtime_display_list() {
+        let model = demo_model();
+        let (framebuffer, semantics) = render_preview(&model);
+        assert_eq!(framebuffer.width, W as u32);
+        assert_eq!(framebuffer.height, H as u32);
+        // The preview is a real UiApp frame, so it carries a semantic root and
+        // paints at least one runtime widget surface.
+        assert_eq!(semantics.id, "preview-root");
+        let non_background = framebuffer
+            .pixels
+            .chunks(4)
+            .filter(|pixel| pixel[3] > 0 && (pixel[0], pixel[1], pixel[2]) != (0, 0, 0))
+            .count();
+        assert!(non_background > 0, "the preview paints runtime content");
+    }
+
+    #[test]
+    fn render_live_preview_matches_render_preview() {
+        let model = demo_model();
+        let (left, _) = render_preview(&model);
+        let (right, _) = render_live_preview(&model);
+        assert_eq!(left.pixels, right.pixels);
     }
 }

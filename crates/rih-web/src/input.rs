@@ -14,6 +14,16 @@ pub struct CssRect {
 /// Maps a CSS-pixel client coordinate into the canvas's logical coordinate space.
 ///
 /// Returns `None` for zero-sized canvas boxes, invalid dimensions, or non-finite coordinates.
+///
+/// ```
+/// use rih_web::input::{css_to_canvas_logical, CssRect};
+/// use rih_core::Point;
+///
+/// let rect = CssRect { left: 10.0, top: 20.0, width: 100.0, height: 50.0 };
+/// let point = css_to_canvas_logical((60.0, 45.0), rect, (200.0, 100.0)).unwrap();
+/// assert_eq!(point, Point::new(100.0, 50.0));
+/// assert!(css_to_canvas_logical((0.0, 0.0), CssRect { left: 0.0, top: 0.0, width: 0.0, height: 10.0 }, (10.0, 10.0)).is_none());
+/// ```
 pub fn css_to_canvas_logical(
     client: (f64, f64),
     rect: CssRect,
@@ -52,6 +62,14 @@ pub fn css_to_canvas_logical(
 ///
 /// Positive fractional dimensions are rounded to the nearest pixel; zero CSS dimensions remain
 /// zero. Invalid scales and dimensions that exceed `u32` are rejected.
+///
+/// ```
+/// use rih_web::input::canvas_pixel_size;
+///
+/// assert_eq!(canvas_pixel_size(100.0, 50.0, 2.0), Some((200, 100)));
+/// assert_eq!(canvas_pixel_size(0.0, 50.0, 2.0), Some((0, 100)));
+/// assert!(canvas_pixel_size(10.0, 10.0, 0.0).is_none());
+/// ```
 pub fn canvas_pixel_size(
     css_width: f64,
     css_height: f64,
@@ -195,6 +213,14 @@ pub enum TextAreaEvent {
 }
 
 /// Converts a UTF-8 byte offset on a character boundary into a DOM UTF-16 code-unit offset.
+/// Converts a UTF-8 byte offset into a UTF-16 code-unit offset.
+///
+/// ```
+/// use rih_web::input::utf8_byte_offset_to_utf16;
+///
+/// assert_eq!(utf8_byte_offset_to_utf16("aé", 1), Some(1));
+/// assert_eq!(utf8_byte_offset_to_utf16("aé", 3), Some(2));
+/// ```
 pub fn utf8_byte_offset_to_utf16(text: &str, byte_offset: usize) -> Option<u32> {
     if byte_offset > text.len() || !text.is_char_boundary(byte_offset) {
         return None;
@@ -205,6 +231,14 @@ pub fn utf8_byte_offset_to_utf16(text: &str, byte_offset: usize) -> Option<u32> 
 /// Converts a DOM UTF-16 code-unit offset into a UTF-8 byte offset.
 ///
 /// Returns `None` for offsets inside a surrogate pair or beyond the string.
+/// Converts a UTF-16 code-unit offset into a UTF-8 byte offset.
+///
+/// ```
+/// use rih_web::input::utf16_offset_to_utf8_byte;
+///
+/// assert_eq!(utf16_offset_to_utf8_byte("aé", 2), Some(3));
+/// assert!(utf16_offset_to_utf8_byte("aé", 5).is_none());
+/// ```
 pub fn utf16_offset_to_utf8_byte(text: &str, utf16_offset: u32) -> Option<usize> {
     let mut units = 0u32;
     for (byte_offset, character) in text.char_indices() {
@@ -220,6 +254,14 @@ pub fn utf16_offset_to_utf8_byte(text: &str, utf16_offset: u32) -> Option<usize>
 }
 
 /// Maps a committed browser input event, suppressing provisional IME updates.
+///
+/// ```
+/// use rih_core::Event;
+/// use rih_web::input::map_text_input;
+///
+/// assert_eq!(map_text_input(Some("abc".to_string()), false), Some(Event::TextInput("abc".to_string())));
+/// assert!(map_text_input(Some("abc".to_string()), true).is_none());
+/// ```
 pub fn map_text_input(data: Option<String>, is_composing: bool) -> Option<Event> {
     if is_composing {
         return None;
@@ -230,6 +272,16 @@ pub fn map_text_input(data: Option<String>, is_composing: bool) -> Option<Event>
 /// Maps a browser composition phase into the core preedit event.
 ///
 /// Commit text is delivered separately by the corresponding non-composing `input` event.
+///
+/// ```
+/// use rih_core::Event;
+/// use rih_web::input::map_composition_event;
+///
+/// assert_eq!(map_composition_event("compositionstart", None), Some(Event::ImePreedit(String::new())));
+/// assert_eq!(map_composition_event("compositionupdate", Some("ka".to_string())), Some(Event::ImePreedit("ka".to_string())));
+/// assert_eq!(map_composition_event("compositionend", Some("ka".to_string())), Some(Event::ImePreedit(String::new())));
+/// assert!(map_composition_event("unknown", None).is_none());
+/// ```
 pub fn map_composition_event(event_type: &str, data: Option<String>) -> Option<Event> {
     match event_type {
         "compositionstart" => Some(Event::ImePreedit(String::new())),
@@ -240,6 +292,16 @@ pub fn map_composition_event(event_type: &str, data: Option<String>) -> Option<E
 }
 
 /// Converts DOM modifier flags to the common event representation.
+/// Maps browser modifier-key booleans into RIH [`Modifiers`].
+///
+/// ```
+/// use rih_web::input::map_modifiers;
+///
+/// let modifiers = map_modifiers(true, false, true, false);
+/// assert!(modifiers.shift);
+/// assert!(modifiers.alt);
+/// assert!(!modifiers.ctrl);
+/// ```
 pub fn map_modifiers(shift: bool, ctrl: bool, alt: bool, meta: bool) -> Modifiers {
     Modifiers {
         shift,
@@ -1184,6 +1246,27 @@ mod tests {
                 repeat: true,
                 modifiers,
             })
+        );
+    }
+
+    #[test]
+    fn ime_composition_maps_to_preedit_and_commits_separately() {
+        assert_eq!(
+            map_composition_event("compositionstart", None),
+            Some(Event::ImePreedit(String::new()))
+        );
+        assert_eq!(
+            map_composition_event("compositionupdate", Some("ka".to_string())),
+            Some(Event::ImePreedit("ka".to_string()))
+        );
+        assert_eq!(
+            map_composition_event("compositionend", Some("ka".to_string())),
+            Some(Event::ImePreedit(String::new()))
+        );
+        assert!(map_text_input(Some("ka".to_string()), true).is_none());
+        assert_eq!(
+            map_text_input(Some("ka".to_string()), false),
+            Some(Event::TextInput("ka".to_string()))
         );
     }
 }

@@ -58,6 +58,57 @@ mod sdk_prelude_tests {
     }
 }
 
+#[cfg(test)]
+mod widget_gallery_tests {
+    use super::prelude::*;
+    use rih_core::Size;
+    use rih_render::{Framebuffer, Rasterizer};
+
+    #[test]
+    fn widget_gallery_renders_a_non_empty_frame() {
+        let tokens = Tokens::dark();
+        let root = Container::new("gallery")
+            .with_background(tokens.background)
+            .with_style(LayoutStyle {
+                direction: FlexDirection::Column,
+                align_items: AlignItems::Stretch,
+                padding: Edges::all(tokens.space_m),
+                gap: tokens.space_s,
+                ..LayoutStyle::default()
+            })
+            .with_child(Text::new("title", "RIH widget gallery").with_size(tokens.text_title))
+            .with_child(Button::new("button", "Button").with_tokens(tokens))
+            .with_child(Checkbox::new("checkbox", "Checkbox"))
+            .with_child(Switch::new("switch"))
+            .with_child(ProgressBar::new("progress", 0.5))
+            .with_child(Badge::new("badge", "Badge"))
+            .with_child(Chip::new("chip", "Chip"))
+            .with_child(Card::new("card").with_tokens(tokens))
+            .with_child(Divider::horizontal("divider"))
+            .with_child(Spinner::new("spinner"))
+            .with_child(Avatar::new("avatar", "AB"))
+            .with_child(Tabs::new("tabs", ["One", "Two"]))
+            .with_child(Scrollable::new("scroll"))
+            .with_child(ListItem::new("list-item", "Item"))
+            .with_child(Link::new("link", "Link"))
+            .with_child(TextField::new("field", "text").with_accessible_label("field"));
+
+        let mut app = UiApp::new(root);
+        let frame = app.render_frame(Size::new(640.0, 480.0));
+        let mut framebuffer = Framebuffer::new(640, 480);
+        framebuffer.clear(tokens.background);
+        Rasterizer::new().rasterize(&frame.display_list, &mut framebuffer);
+
+        let non_background = framebuffer
+            .pixels
+            .chunks(4)
+            .filter(|pixel| *pixel != tokens.background.to_rgba8())
+            .count();
+        assert!(non_background > 1000, "gallery paints widgets");
+        assert!(!frame.semantic_root.children.is_empty());
+    }
+}
+
 #[cfg(all(test, feature = "cosmic-text"))]
 mod text_pipeline_tests {
     use std::sync::Arc;

@@ -43,6 +43,10 @@
   on local branch `ci/alsa-headers` (installs `libasound2-dev`) but **cannot be
   pushed**: the GitHub token lacks the `workflow` scope. User action:
   `gh auth refresh -s workflow`, then push that branch.
+- Browser regressions: no live-browser regression was named in this session; the
+  web suite was executed in real headless Chrome (26/26 passing, including IME
+  composition and DOM-bounds alignment). Firefox CI coverage exists in workflow
+  config but was not rerun locally (no local Firefox/driver installed).
 - Screen-reader acceptance, manual macOS/Linux runtime checks and multi-monitor
   DPI changes need hardware or people beyond this machine.
 - Playback heard on real audio is unverified; playing CPU is unmeasured.
@@ -51,7 +55,7 @@
 
 - Push `ci/alsa-headers` once the workflow scope is granted; confirm 9/9 green.
 - Music app UI polish (user feedback: "UI is unfinished") - needs specifics per screen.
-- Studio: live preview from the runtime display list, then codegen (M4).
+- Studio: live preview from the runtime display list landed (`studio_editor` `render_preview`/`--preview`); basic Rust codegen landed (`DesignNode::to_rust`, `Editor::to_rust`).
 - Packaging: sign the MSI or add MSIX; macOS `.app`/`.dmg` and Linux AppImage
   installers remain (backlog 2f).
 
