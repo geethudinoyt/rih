@@ -26,6 +26,15 @@
 - **Packaging:** `cargo xtask dist` (`4ca2d02`) builds the release CLI and the
   Windows MSI; the MSI extracts and `rih.exe --version` prints `rih 0.1.0-alpha.1`.
 
+## Android Gradle sample (2026-12-28)
+
+- `crates/rih-android/sample`: Gradle 8.14.3 wrapper + AGP 8.7.3 app module that
+  packages `librih_android.so` built by `cargo ndk -t x86_64` (JDK 21, NDK 29).
+  `gradlew assembleDebug` → BUILD SUCCESSFUL, `app-debug.apk` 588,634 B.
+  Installed on API 34 x86_64 emulator: renders (`present 1080x1920
+  R8G8B8A8_UNORM`) and touch works (`TAPS: 1` after tapping TAP ME).
+  arm64 device/emulator run is still open (needs arm64 hardware/emulator).
+
 ## GitHub Release v0.1.0-alpha.1 (2026-12-27)
 
 - Tag `v0.1.0-alpha.1` pushed; workflow run `52162340713` built and released:

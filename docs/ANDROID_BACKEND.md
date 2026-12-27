@@ -44,6 +44,22 @@ adb logcat -s rih:*
 
 `cargo apk run -p rih-android` builds, installs, starts and streams logcat in one step.
 
+## Gradle sample (`crates/rih-android/sample`)
+
+The embedding reference for normal Android projects: a Gradle app module whose
+manifest declares `android.app.NativeActivity` (`android.app.lib_name =
+"rih_android"`, `android:hasCode="false"`). A Gradle `Exec` task runs
+`cargo ndk -t x86_64 -P 23 build -p rih-android --lib --release` into
+`app/src/main/jniLibs` before `preBuild`. Wrapper pins Gradle 8.14.3, AGP 8.7.3.
+
+- Run with JDK 17–24 (Gradle 8.14 does not run on JDK 25; tested with JDK 21).
+- `./crates/rih-android/sample/gradlew -p crates/rih-android/sample assembleDebug`
+  → `BUILD SUCCESSFUL` (34 tasks; `app-debug.apk` 588,634 bytes).
+- Installed on the API 34 x86_64 emulator: `render 1080x1920`,
+  `present ... R8G8B8A8_UNORM`; tapping `TAP ME` produced `TAPS: 1`.
+- Only `x86_64` is wired; add `aarch64`/`armv7` ABI filters for real devices.
+  An arm64 device/emulator run is still open (no arm64 target available here).
+
 ## NDK r29 note
 
 NDK r29 removed `libnativewindow`; its `ANativeWindow_*` symbols live in
@@ -53,7 +69,7 @@ link flag from `ndk-sys` still resolves.
 
 ## Not implemented yet
 
-- Gradle sample project (APK is produced with `cargo-apk`).
+- arm64 device/emulator run (Gradle sample is x86_64 only today).
 - TalkBack accessibility bridge.
 - Real-device acceptance, arm64 emulator run, lifecycle/save-state polish.
 - Multi-touch gestures (only the primary pointer is mapped today).
