@@ -106,6 +106,61 @@ four assets.
 Not done: Windows code signing (Authenticode certificate), Apple Developer ID
 signing + notarization. Artifacts are unsigned.
 
+## Signing hooks (CI, optional)
+
+`.github/workflows/package.yml` has optional signing/notarization steps gated on
+repository secrets. **Current state: no certificates are configured, so all of
+these secrets are unset, the signing steps are skipped, and artifacts remain
+unsigned exactly as described above.** These hooks are **untested paths**: no
+Windows or Apple certificates were available, so the steps have never been
+exercised in CI. Treat them as wiring, not verified releases.
+
+The secret values are mapped to job-level `env` variables and the steps use
+`if: ${{ env.<NAME> != '' }}`, because GitHub does not allow the `secrets`
+context directly in a step-level `if`.
+
+| Secret | Used by | What it does |
+| --- | --- | --- |
+| `WINDOWS_CERT_PFX_BASE64` | `windows-msi` → **Sign MSI and rih.exe (optional)** | Base64 of an Authenticode `.pfx` (code-signing cert + private key). When non-empty, the step decodes it to a file under `$RUNNER_TEMP`, finds `signtool.exe` under `Windows Kits\10\bin` (x64), and signs `target/wix/*.msi` and `target/release/rih.exe` (if present) with `signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256`. The temp `.pfx` is deleted in a `finally` block. Runs before **Upload MSI**, so the uploaded MSI is signed. |
+| `WINDOWS_CERT_PFX_PASSWORD` | `windows-msi` | Password for the `.pfx` (passed to `signtool /p`; omitted if empty). |
+| `MACOS_CERT_P12_BASE64` | `macos-app` → **Sign .app and rebuild .dmg (optional)** | Base64 of a Developer ID Application `.p12` (cert + private key). When non-empty, the step decodes it to `$RUNNER_TEMP/cert.p12`, creates a temporary keychain in `$RUNNER_TEMP`, imports the cert, lists identities for debugging, picks the first `Developer ID Application` identity, and runs `codesign --force --deep --options runtime --timestamp --sign <identity> target/release/RIH.app`. It then re-zips `RIH.app.zip` and rebuilds `target/release/RIH.dmg` over the signed app with `hdiutil create ... -ov` and verifies it with `hdiutil verify`. The cert file and temporary keychain are deleted on exit. Runs before **Upload macOS artifacts**. |
+| `MACOS_CERT_PASSWORD` | `macos-app` | Password for the `.p12` (used on `security import -P`). |
+| `MACOS_KEYCHAIN_PASSWORD` | `macos-app` | Arbitrary password for the temporary keychain created during the job. |
+| `APPLE_ID` | `macos-app` → **Notarize and staple .dmg (optional)** | Apple ID for `xcrun notarytool submit`. |
+| `APPLE_TEAM_ID` | `macos-app` | Apple Developer team ID for `notarytool submit --team-id`. |
+| `APPLE_APP_PASSWORD` | `macos-app` | App-specific password for the Apple ID (`notarytool submit --password`). |
+
+The notarization step runs only when the macOS cert secret **and** all three
+Apple credential secrets are set. It submits `target/release/RIH.dmg` with
+`xcrun notarytool submit ... --wait`, then runs `xcrun stapler staple` and
+`xcrun stapler validate` on the `.dmg`.
+
+Creating the base64 values:
+
+```powershell
+# Windows
+[Convert]::ToBase64String([IO.File]::ReadAllBytes('cert.pfx'))
+```
+
+```bash
+# macOS
+base64 -i cert.p12 | tr -d '\n'
+```
+
+Caveats while the hooks are untested:
+
+- Secrets are exposed only to `windows-msi` / `macos-app` job env; the unsigned
+  path (secrets unset) still builds and uploads ad-hoc signed macOS artifacts
+  and an unsigned MSI/AppImage as before.
+- Only the `.dmg` is submitted for notarization and stapled; the `.app.zip` is
+  rebuilt from the signed `.app` but is not itself stapled (Gatekeeper checks
+  the online ticket for zipped apps).
+- The `release` job's notes still say "Unsigned artifacts"; asset collection is
+  unchanged and picks up the signed/notarized files from the same artifact
+  paths.
+- If the secrets are only partially set (for example Apple credentials without
+  `MACOS_CERT_P12_BASE64`), the signing/notarization steps are skipped.
+
 ## CI status note
 
 GitHub-hosted macOS runners are occasionally unavailable ("The job was not

@@ -47,6 +47,15 @@ jobs:
 
   macos-app:
     runs-on: macos-latest
+    env:
+      # Optional signing/notarization secrets. All empty on the current repo,
+      # which keeps the unsigned ad-hoc build path unchanged.
+      MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+      MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      MACOS_KEYCHAIN_PASSWORD: ${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
     steps:
       - uses: actions/checkout@v5
       - name: Install Rust toolchain
@@ -58,6 +67,58 @@ jobs:
           bash tools/packaging/build-macos-app.sh
           ditto -c -k --keepParent target/release/RIH.app target/release/RIH.app.zip
           ls -l target/release/RIH.dmg target/release/RIH.app.zip
+      - name: Sign .app and rebuild .dmg (optional)
+        if: ${{ env.MACOS_CERT_P12_BASE64 != '' }}
+        run: |
+          set -euo pipefail
+          APP="target/release/RIH.app"
+          DMG="target/release/RIH.dmg"
+          ZIP="target/release/RIH.app.zip"
+          CERT="$RUNNER_TEMP/cert.p12"
+          KEYCHAIN="$RUNNER_TEMP/rih-signing.keychain-db"
+          cleanup() {
+            rm -f "$CERT"
+            security delete-keychain "$KEYCHAIN" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          printf '%s' "$MACOS_CERT_P12_BASE64" | tr -d '\n\r ' | openssl base64 -d -A -out "$CERT"
+          security create-keychain -p "$MACOS_KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$MACOS_KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$CERT" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$MACOS_KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+
+          echo "Code signing identities in temporary keychain:"
+          security find-identity -v -p codesigning "$KEYCHAIN"
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/Developer ID Application/ {print $2; exit}')"
+          if [ -z "$IDENTITY" ]; then
+            echo "No 'Developer ID Application' identity found in keychain" >&2
+            exit 1
+          fi
+          echo "Signing $APP with identity $IDENTITY"
+          codesign --force --deep --options runtime --timestamp --sign "$IDENTITY" "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+
+          # Refresh the zip so it wraps the signed .app, then rebuild the dmg over it.
+          rm -f "$ZIP" "$DMG"
+          ditto -c -k --keepParent "$APP" "$ZIP"
+          hdiutil create -volname "RIH" -srcfolder "$APP" -ov -format UDZO "$DMG"
+          hdiutil verify "$DMG"
+          ls -l "$DMG" "$ZIP"
+      - name: Notarize and staple .dmg (optional)
+        if: ${{ env.MACOS_CERT_P12_BASE64 != '' && env.APPLE_ID != '' && env.APPLE_TEAM_ID != '' && env.APPLE_APP_PASSWORD != '' }}
+        run: |
+          set -euo pipefail
+          DMG="target/release/RIH.dmg"
+          xcrun notarytool submit "$DMG" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" \
+            --wait
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -69,6 +130,11 @@ jobs:
 
   windows-msi:
     runs-on: windows-latest
+    env:
+      # Optional Authenticode signing secrets. Empty on the current repo, so
+      # the unsigned MSI build path is unchanged.
+      WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      WINDOWS_CERT_PFX_PASSWORD: ${{ secrets.WINDOWS_CERT_PFX_PASSWORD }}
     steps:
       - uses: actions/checkout@v5
       - name: Install Rust toolchain
@@ -94,6 +160,44 @@ jobs:
           $msi = Get-ChildItem target/wix -Filter '*.msi' | Select-Object -First 1
           if (-not $msi) { throw 'no MSI produced under target/wix' }
           $msi | Select-Object FullName, Length
+      - name: Sign MSI and rih.exe (optional)
+        if: ${{ env.WINDOWS_CERT_PFX_BASE64 != '' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pfx = Join-Path $env:RUNNER_TEMP 'rih-signing.pfx'
+          try {
+            $bytes = [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64)
+            [IO.File]::WriteAllBytes($pfx, $bytes)
+
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+              Where-Object { $_.FullName -match 'x64' } |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1
+            if (-not $signtool) { throw 'signtool.exe not found under Windows Kits\10\bin' }
+            Write-Host "Using $($signtool.FullName)"
+
+            $msis = @(Get-ChildItem -Path 'target/wix' -Filter '*.msi' -ErrorAction SilentlyContinue)
+            if ($msis.Count -eq 0) { throw 'no MSI found under target/wix to sign' }
+            $targets = @($msis | ForEach-Object { $_.FullName })
+            if (Test-Path 'target/release/rih.exe') {
+              $targets += (Resolve-Path 'target/release/rih.exe').Path
+            }
+
+            $signArgs = @('sign', '/fd', 'SHA256', '/f', $pfx)
+            if ($env:WINDOWS_CERT_PFX_PASSWORD) {
+              $signArgs += @('/p', $env:WINDOWS_CERT_PFX_PASSWORD)
+            }
+            $signArgs += @('/tr', 'http://timestamp.digicert.com', '/td', 'SHA256')
+
+            foreach ($file in $targets) {
+              & $signtool.FullName @signArgs $file
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed for $file (exit $LASTEXITCODE)" }
+              Write-Host "Signed $file"
+            }
+          } finally {
+            if (Test-Path $pfx) { Remove-Item $pfx -Force }
+          }
       - name: Upload MSI
         uses: actions/upload-artifact@v4
         with:
