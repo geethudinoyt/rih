@@ -86,6 +86,26 @@ credentials and are not done yet.
 
 The same workflow can be triggered manually (`workflow_dispatch`).
 
+## GitHub Release (tag-triggered, unsigned)
+
+Pushing a version tag (for example `v0.1.0-alpha.1`) runs the `release` job in
+`.github/workflows/package.yml` after the three package jobs succeed, and
+creates a GitHub Release with these assets:
+
+| Asset | Built on | Verified by the job |
+| --- | --- | --- |
+| `RIH-<tag>-x86_64.msi` | `windows-latest` (`cargo-wix` + WiX 3.14 + `cargo xtask dist`) | MSI exists under `target/wix` (516,096 bytes) |
+| `RIH-<tag>-x86_64.AppImage` | `ubuntu-latest` (appimagetool, no FUSE) | `--version` prints `rih 0.1.0-alpha.1` |
+| `RIH-<tag>-macos.dmg` + `RIH-<tag>-macos.app.zip` | `macos-latest` (`hdiutil`, ad-hoc codesign) | `hdiutil verify` VALID; `--version` prints `rih 0.1.0-alpha.1` |
+
+Verified run: `52162340713` on tag `v0.1.0-alpha.1` — jobs `linux-appimage`,
+`macos-app`, `windows-msi` and `release` all green; release
+<https://github.com/geethudinoyt/rih/releases/tag/v0.1.0-alpha.1> carries the
+four assets.
+
+Not done: Windows code signing (Authenticode certificate), Apple Developer ID
+signing + notarization. Artifacts are unsigned.
+
 ## CI status note
 
 GitHub-hosted macOS runners are occasionally unavailable ("The job was not

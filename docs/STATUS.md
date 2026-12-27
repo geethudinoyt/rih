@@ -26,6 +26,18 @@
 - **Packaging:** `cargo xtask dist` (`4ca2d02`) builds the release CLI and the
   Windows MSI; the MSI extracts and `rih.exe --version` prints `rih 0.1.0-alpha.1`.
 
+## GitHub Release v0.1.0-alpha.1 (2026-12-27)
+
+- Tag `v0.1.0-alpha.1` pushed; workflow run `52162340713` built and released:
+  Windows MSI (516,096 B), Linux AppImage (1,382,904 B), macOS dmg (647,230 B)
+  + app zip (307,145 B) — all unsigned. Release:
+  https://github.com/geethudinoyt/rih/releases/tag/v0.1.0-alpha.1
+- The release workflow also runs `windows-msi` on main path changes
+  (`cargo-wix` + WiX 3.14 + `cargo xtask dist`), verified green in run
+  `52161600486`.
+- 10 crates at `0.1.0-alpha.1` are on crates.io (see below). Windows code
+  signing and Apple notarization remain open (need certificates).
+
 ## Studio three-screen form app
 
 - `crates/rih/examples/form_app.rs` runs a three-screen form whose screens,
