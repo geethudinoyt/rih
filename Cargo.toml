@@ -24,9 +24,9 @@ authors = ["Ruthvik <geethudinoyt@users.noreply.github.com>"]
 
 [workspace.dependencies]
 rih-core = { path = "crates/rih-core" }
-rih-text = { path = "crates/rih-text" }
+rih-text = { path = "crates/rih-text", default-features = false }
 rih-layout = { path = "crates/rih-layout" }
 rih-render = { path = "crates/rih-render" }
-rih-widgets = { path = "crates/rih-widgets" }
+rih-widgets = { path = "crates/rih-widgets", default-features = false }
 
 
