@@ -12,6 +12,8 @@ members = [
     "crates/rih-desktop",
     "crates/rih-cli",
     "crates/rih-gpu",
+    "crates/rih-android",
+    "crates/rih-ios",
     "tools/xtask",
 ]
 

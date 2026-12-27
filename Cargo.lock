@@ -2598,6 +2598,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rih-android"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "ndk 0.9.0",
+ "ndk-context",
+ "raw-window-handle",
+ "rih-core",
+ "rih-render",
+ "rih-widgets",
+]
+
+[[package]]
 name = "rih-cli"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -2636,6 +2648,16 @@ dependencies = [
  "rih-render",
  "rih-text",
  "wgpu",
+]
+
+[[package]]
+name = "rih-ios"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "raw-window-handle",
+ "rih-core",
+ "rih-render",
+ "rih-widgets",
 ]
 
 [[package]]

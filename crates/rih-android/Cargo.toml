@@ -1,0 +1,18 @@
+[package]
+name = "rih-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Android backend scaffold for RIH (prototype)"
+
+[dependencies]
+rih-core.workspace = true
+rih-render.workspace = true
+rih-widgets.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk = "0.9"
+ndk-context = "0.1"
+raw-window-handle = "0.6"

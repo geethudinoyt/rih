@@ -77,9 +77,9 @@
       </div>
       <div class="card overall">
         <h2>Overall project progress (production-ready target)</h2>
-        <div class="value">56%</div>
+        <div class="value">57%</div>
         <p class="muted">Weighted estimate across engine, backends, Studio, tooling, accessibility, mobile, packaging, and real acceptance evidence. This is not a production certification.</p>
-        <div class="bar"><span style="width:56%"></span></div>
+        <div class="bar"><span style="width:57%"></span></div>
         <div class="legend">
           <span><span class="dot" style="background:#34d399"></span>Complete/verified</span>
           <span><span class="dot" style="background:#fbbf24"></span>In progress / partial</span>
@@ -99,11 +99,11 @@
         <div class="subbar-row"><div class="name">Web manual acceptance<span class="meta">keyboard-only/screen-reader pass, first-paint, real embedding acceptance</span></div><div class="bar pending"><span style="width:25%"></span></div><div class="pct">25%</div></div>
         <div class="subbar-row"><div class="name">Studio / editor<span class="meta">design tree, editor GUI, live preview, codegen, migration fixture</span></div><div class="bar good"><span style="width:78%"></span></div><div class="pct">78%</div></div>
         <div class="subbar-row"><div class="name">CLI / docs / developer workflow<span class="meta">CLI, docs, examples, gates, status tracking</span></div><div class="bar warn"><span style="width:74%"></span></div><div class="pct">74%</div></div>
-        <div class="subbar-row"><div class="name">Packaging / signing / distribution<span class="meta">Windows MSI verified; macOS/Linux packaging + signing not started/complete</span></div><div class="bar pending"><span style="width:35%"></span></div><div class="pct">35%</div></div>
-        <div class="subbar-row"><div class="name">Mobile backends (Android/iOS)<span class="meta">not started: native shells, touch, lifecycle, text/IME, a11y</span></div><div class="bar pending"><span style="width:5%"></span></div><div class="pct">5%</div></div>
+        <div class="subbar-row"><div class="name">Packaging / signing / distribution<span class="meta">Windows MSI verified; macOS/Linux packaging scripts added (unsigned, not run on macOS/Linux)</span></div><div class="bar pending"><span style="width:40%"></span></div><div class="pct">40%</div></div>
+        <div class="subbar-row"><div class="name">Mobile backends (Android/iOS)<span class="meta">scaffold crates added (rih-android/rih-ios); native shells/touch/IME/a11y not implemented</span></div><div class="bar pending"><span style="width:10%"></span></div><div class="pct">10%</div></div>
         <div class="subbar-row"><div class="name">Release / admin / publishing<span class="meta">release policy, CI/admin, publish flow, support commitments</span></div><div class="bar pending"><span style="width:30%"></span></div><div class="pct">30%</div></div>
       </div>
-      <p class="muted" style="margin-top:14px;">Overall 56% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
+      <p class="muted" style="margin-top:14px;">Overall 57% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
     </div>
 
     <div class="grid">
@@ -131,11 +131,11 @@
       <div class="card">
         <h2>Not started / pending (must be shown)</h2>
         <ul>
-          <li><span class="pill pending">Not started</span> Android native backend/sample (ndk + ANativeWindow).</li>
-          <li><span class="pill pending">Not started</span> iOS native backend/sample (UIWindow + CAMetalLayer).</li>
+          <li><span class="pill warn">Scaffold</span> Android backend/sample crate added (ndk + ANativeWindow not implemented).</li>
+          <li><span class="pill warn">Scaffold</span> iOS backend/sample crate added (UIWindow + CAMetalLayer not implemented).</li>
           <li><span class="pill pending">Not started</span> TalkBack/VoiceOver mobile accessibility bridges.</li>
-          <li><span class="pill pending">Not started</span> macOS .app/.dmg packaging pipeline.</li>
-          <li><span class="pill pending">Not started</span> Linux AppImage/Flatpak packaging pipeline.</li>
+          <li><span class="pill warn">Scaffold</span> macOS .app packaging script added (unsigned; not run on macOS).</li>
+          <li><span class="pill warn">Scaffold</span> Linux AppImage script added (unsigned; not run on Linux).</li>
           <li><span class="pill pending">Pending</span> Signing/release publishing flow.</li>
           <li><span class="pill pending">Manual</span> NVDA/VoiceOver/Orca screen-reader acceptance evidence.</li>
           <li><span class="pill pending">Manual</span> Per-OS keyboard/dead keys/clipboard/pointer/IME acceptance evidence.</li>
