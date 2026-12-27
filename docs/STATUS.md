@@ -3,7 +3,7 @@
 > The only file a new session reads first. Keep it ≤50 lines.
 > One fact per line, only facts with a commit, a run or a command behind them.
 
-**Updated:** 2026-12-23 · **Branch:** `main` · **HEAD:** `81f1728` · **Tree:** clean
+**Updated:** 2026-12-27 · **CI:** green (run 52140700967, 9/9) · **Branch:** main
 
 ## Where we are
 
@@ -48,11 +48,14 @@
 
 ## Known red / stale
 
-- CI run `51282723590`: 8 of 9 jobs green. `check-and-test` fails only at clippy
-  because Ubuntu lacks ALSA headers for the audio example. The fix is committed
-  on local branch `ci/alsa-headers` (installs `libasound2-dev`) but **cannot be
-  pushed**: the GitHub token lacks the `workflow` scope. User action:
-  `gh auth refresh -s workflow`, then push that branch.
+- **CI green: run `52140700967` — all 9 jobs pass** (`check-and-test`,
+  `desktop-cross-platform-build` macOS + Windows, `cli-new-e2e` Ubuntu + Windows,
+  `web-browser-smoke`, `web-firefox-smoke`, `native-desktop-smoke`,
+  `renderer-benchmark`). The `workflow` scope was granted, `libasound2-dev` is
+  installed in `check-and-test`, and the unix clippy/constant-assertion issues in
+  `rih-cli`, `rih-android`, `rih-ios` are fixed.
+- Branch protection on `main`: required checks `check-and-test` and
+  `native-desktop-smoke`; force-pushes and deletions blocked.
 - Browser regressions: no live-browser regression was named in this session; the
   web suite was executed in real headless Chrome (26/26 passing, including IME
   composition and DOM-bounds alignment). Firefox CI coverage exists in workflow
