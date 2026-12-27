@@ -21,7 +21,7 @@ platform**; they are not products:
 | `crates/rih/examples/form_app.rs` + `form_app.studio.json` | A three-screen form defined by a Studio document and run by a small runtime — no `.rs` edit to change fields or screens |
 | `crates/rih/examples/gallery.rs`, `music_preview.rs`, `hero.rs` | All widgets / text shaping / pixel regression render deterministically through the display list |
 | `crates/rih-web/examples/web_demo.rs` + `docs/web-demo/index.html` | The browser backend (Canvas 2D software rendering, DOM accessibility bridge, input/IME) |
-| `crates/rih-android` (`android_main`) | The Android backend (NativeActivity + `ANativeWindow` presentation, touch, Back, soft-keyboard/hardware-key text input) |
+| `crates/rih-android` (`android_main`) + `java/` shim + `sample/` | The Android backend (NativeActivity + `ANativeWindow` presentation, touch, Back, soft-keyboard/hardware-key text input, accessibility node provider for TalkBack/UiAutomation through `RihActivity` in the Gradle sample) |
 | `crates/rih-cli` + `rih new` template | The developer workflow: scaffold an app, run it, doctor, snapshot |
 | `crates/rih-cli/wix/main.wxs` + `tools/packaging/*` | Packaging/distribution of the CLI on Windows MSI, Linux AppImage, macOS `.app`/`.dmg` |
 
@@ -67,7 +67,7 @@ cargo run -p rih-desktop --example basic
 | `rih-web` | WebAssembly software-rendering and browser input adapters |
 | `rih-desktop` | Winit event loop and Softbuffer software presentation adapter |
 | `rih-cli` | Project scaffolding and run/watch commands |
-| `rih-android` | Android NativeActivity prototype (ANativeWindow software presentation, touch, Back; emulator-verified) |
+| `rih-android` | Android NativeActivity prototype (ANativeWindow software presentation, touch, IME, Java accessibility node provider; emulator-verified; arm64/real-device and real TalkBack walkthrough open) |
 | `rih-ios` | iOS backend scaffold (not implemented) |
 
 These are descriptions of repository code, not guarantees of API stability or

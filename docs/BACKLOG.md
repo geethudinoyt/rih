@@ -55,8 +55,12 @@ reader, and survives a monitor change — on Windows, macOS and Linux.
 - [x] Decide the bridge: `accesskit` (recommended) or hand-rolled; record the
       rejected alternative in `docs/ARCHITECTURE.md`.
 - [x] Publish the semantic tree: Windows UIA, macOS NSAccessibility, Linux AT-SPI
-      (through `accesskit_winit`; tree mapping unit-tested, platform delivery not
-      manually accepted).
+      (through `accesskit_winit`; tree mapping unit-tested).
+- [~] Platform delivery automated check: Windows UI Automation verified end to end
+      (`tools/windows-uia-smoke.ps1`: Edit `Message` + Button `Click or press Enter`
+      exposed; InvokePattern and ValuePattern reach `UiApp`); also fixed the `basic`
+      example panicking because its TextField had no accessible label. macOS
+      NSAccessibility and Linux AT-SPI delivery are not yet checked outside unit tests.
 - [x] Focus and live value changes propagate to the bridge: the tree republishes
       every frame with the focused node, and screen-reader actions route back into
       `UiApp` (Click, Focus, SetValue, Scroll).

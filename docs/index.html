@@ -77,9 +77,9 @@
       </div>
       <div class="card overall">
         <h2>Overall project progress (production-ready target)</h2>
-        <div class="value">72%</div>
+        <div class="value">73%</div>
         <p class="muted">Weighted estimate across engine, backends, Studio, tooling, accessibility, mobile, packaging, and real acceptance evidence. This is not a production certification.</p>
-        <div class="bar"><span style="width:72%"></span></div>
+        <div class="bar"><span style="width:73%"></span></div>
         <div class="legend">
           <span><span class="dot" style="background:#34d399"></span>Complete/verified</span>
           <span><span class="dot" style="background:#fbbf24"></span>In progress / partial</span>
@@ -93,7 +93,7 @@
       <div class="subbars">
         <div class="subbar-row"><div class="name">Core engine & rendering<span class="meta">layout, render, text contracts, GPU/software paths, perf gate</span></div><div class="bar good"><span style="width:92%"></span></div><div class="pct">92%</div></div>
         <div class="subbar-row"><div class="name">Widget runtime & semantics<span class="meta">widgets, focus, events, semantic tree, accessibility primitives</span></div><div class="bar good"><span style="width:86%"></span></div><div class="pct">86%</div></div>
-        <div class="subbar-row"><div class="name">Desktop backend implementation<span class="meta">Windows/Linux/macOS runtime paths implemented and smoke-tested</span></div><div class="bar warn"><span style="width:72%"></span></div><div class="pct">72%</div></div>
+        <div class="subbar-row"><div class="name">Desktop backend implementation<span class="meta">Windows/Linux/macOS runtime paths implemented and smoke-tested; Windows AccessKit UIA delivery verified end-to-end (Invoke/SetValue reach UiApp)</span></div><div class="bar warn"><span style="width:76%"></span></div><div class="pct">76%</div></div>
         <div class="subbar-row"><div class="name">Desktop manual acceptance<span class="meta">per-OS keyboard/dead keys/clipboard/pointer/IME/DPI evidence (manual)</span></div><div class="bar pending"><span style="width:20%"></span></div><div class="pct">20%</div></div>
         <div class="subbar-row"><div class="name">Web backend implementation<span class="meta">canvas, input, resize, DOM bridge, browser tests, automated CDP accessibility audit</span></div><div class="bar warn"><span style="width:80%"></span></div><div class="pct">80%</div></div>
         <div class="subbar-row"><div class="name">Web manual acceptance<span class="meta">automated keyboard operation + axe scan done; human keyboard/screen-reader pass and embedding acceptance pending</span></div><div class="bar pending"><span style="width:40%"></span></div><div class="pct">40%</div></div>
@@ -103,7 +103,7 @@
         <div class="subbar-row"><div class="name">Mobile backends (Android/iOS)<span class="meta">Android prototype + Gradle sample + accessibility bridge (UiAutomation / uiautomator verified) on API 34 emulator; arm64 and real TalkBack device walkthrough pending; iOS not started</span></div><div class="bar pending"><span style="width:50%"></span></div><div class="pct">50%</div></div>
         <div class="subbar-row"><div class="name">Release / admin / publishing<span class="meta">11 crates on crates.io (rih-cli alpha.2 fixes installed scaffolding) + GitHub Release + optional signing hooks; certificates not available</span></div><div class="bar pending"><span style="width:70%"></span></div><div class="pct">70%</div></div>
       </div>
-      <p class="muted" style="margin-top:14px;">Overall 72% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
+      <p class="muted" style="margin-top:14px;">Overall 73% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
     </div>
 
     <div class="grid">
@@ -131,6 +131,7 @@
           <li>Optional CI signing hooks: Windows signtool + macOS Developer ID codesign/notarytool gated on repo secrets (untested, no certificates yet). Studio Editor::set_text undoable + inspector TEXT row.</li>
           <li>GitHub Release v0.1.0-alpha.1: tag-triggered workflow attaches Windows MSI, Linux AppImage, macOS dmg + app zip (unsigned).</li>
           <li>Studio three-screen form app (form_app): screens from a Studio v3 document, Next/Back/Submit, typed + checkbox state; 3 tests + headless PNGs.</li>
+          <li>Windows desktop accessibility (UIA, automated): tools/windows-uia-smoke.ps1 finds Edit "Message" + Button "Click or press Enter" via Windows UI Automation; InvokePattern prints "RIH desktop button activated", ValuePattern.SetValue("Ada") prints "message: Ada"; fixed the basic example panicking on a missing accessible label. Manual NVDA/Narrator pass still open.</li>
           <li>Android prototype: APK built with cargo-apk + NDK 29, runs on API 34 emulator, renders via ANativeWindow, touch updates counter, Back exits, soft-keyboard IME + hardware-key text input edits a TextField; Gradle sample (AGP 8.7.3 + cargo-ndk) builds app-debug.apk and runs on the emulator.</li>
           <li>Android accessibility bridge (Gradle sample, Java shim): semantic-tree JSON snapshot + AccessibilityNodeProvider (RihActivity / RihNodeProvider) exposes Button/EditText/TextView nodes with roles, values and bounds; ACTION_CLICK/FOCUS/SET_TEXT/scroll applied to UiApp. Verified on API 34 emulator: uiautomator dump shows the RIH nodes; AccessibilityBridgeTest via UiAutomation passes (Click -> Taps: 1, SetText("Ada") -> field Ada + echo Hello, Ada!, Focus -> focused), 10/10 reruns after fixing a field-reset-on-rebuild bug.</li>
         </ul>
@@ -238,7 +239,13 @@ GitHub Actions CI (run 52140700967)
 
 Windows native runtime smoke (local)
 => software smoke EXIT:0
-=> RIH_SMOKE_GPU=1 wgpu smoke EXIT:0</pre>
+=> RIH_SMOKE_GPU=1 wgpu smoke EXIT:0
+
+Windows UI Automation check (local, tools/windows-uia-smoke.ps1)
+=> UIA tree: Edit "Message" [ValuePattern] + Button "Click or press Enter" [InvokePattern]
+=> InvokePattern.Invoke() -> stdout "RIH desktop button activated"
+=> ValuePattern.SetValue("Ada") -> stdout "message: Ada"; PASS
+=> fixed basic example panicking on missing accessible label</pre>
       </div>
       <div class="card">
         <h2>Instructions (required for every agent/person)</h2>

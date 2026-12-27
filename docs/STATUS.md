@@ -56,6 +56,17 @@
   TalkBack); `docs/ANDROID_BACKEND.md`.
   arm64 device/emulator run is still open (needs arm64 hardware/emulator).
 
+## Windows UI Automation check (2026-12-27 UTC)
+
+- `tools/windows-uia-smoke.ps1` against `cargo build -p rih-desktop --example
+  basic`: UIA tree exposes `Edit` `Message` and `Button` `Click or press Enter`
+  with bounds; `InvokePattern.Invoke()` → stdout `RIH desktop button activated`;
+  `ValuePattern.SetValue("Ada")` → stdout `message: Ada`; exit 0.
+- Fixed `basic` example: it panicked on first frame (`semantic control has no
+  accessible name: message`); now `.with_accessible_label("Message")`.
+- Automated API evidence only; manual NVDA/Narrator/VoiceOver/Orca passes and
+  macOS/Linux platform AT delivery remain open (`docs/NATIVE_INPUT_CHECKLIST.md`).
+
 ## GitHub Release v0.1.0-alpha.1 (2026-12-27)
 
 - Tag `v0.1.0-alpha.1` pushed; workflow run `52162340713` built and released:

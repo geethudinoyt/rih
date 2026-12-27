@@ -10,6 +10,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .with_child(
             TextField::new("message", "")
                 .with_placeholder("Type a message")
+                .with_accessible_label("Message")
                 .on_change(|value| println!("message: {value}")),
         )
         .with_child(Button::new("hello", "Click or press Enter").on_click(|| {

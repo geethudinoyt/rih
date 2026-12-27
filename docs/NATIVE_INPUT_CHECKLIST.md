@@ -46,6 +46,35 @@ to the Linux/Xvfb smoke test; everything here is evidence to be filled in, not a
 - [ ] Candidate window follows the caret position.
 - [ ] Commit and cancel paths update `TextField` exactly once.
 
+## Automated screen-reader API check (Windows, not a manual pass)
+
+`tools/windows-uia-smoke.ps1` drives the AccessKit bridge through Windows UI
+Automation from a separate process (the API NVDA/Narrator use). Run on Windows 11
+(2026-12-27 UTC) against `cargo build -p rih-desktop --example basic`:
+
+```
+node: ControlType.Edit name='Message' rect=[277,311,240,40] patterns=[ValuePatternIdentifiers.Pattern]
+node: ControlType.Button name='Click or press Enter' rect=[517,311,120,40] patterns=[InvokePatternIdentifiers.Pattern]
+stdout: RIH desktop button activated | message: Ada
+PASS: UIA exposed the RIH window, Edit 'Message' and Button 'Click or press Enter'; InvokePattern + ValuePattern reached UiApp
+```
+
+- The UIA tree exposes the TextField as `Edit` named `Message` and the Button as
+  `Button` named `Click or press Enter` with matching bounds.
+- `InvokePattern.Invoke()` on the button prints `RIH desktop button activated`
+  (the button's `on_click` ran through AccessKit → `DesktopRunner` → `UiApp`).
+- `ValuePattern.SetValue("Ada")` on the edit prints `message: Ada` (the
+  TextField's `on_change` ran).
+- While preparing this check the `basic` example was found to panic on its
+  first frame (`semantic control has no accessible name: message`) because its
+  TextField had no accessible label; the example now sets
+  `.with_accessible_label("Message")`.
+
+This is automated evidence for the Windows platform adapter only. It does not
+replace a human NVDA/Narrator pass (speech, browse mode, live announcements),
+and macOS NSAccessibility / Linux AT-SPI delivery still lacks an equivalent
+end-to-end check.
+
 ## Evidence
 
 Record the OS version, compositor/window system, input method, and tester for each
