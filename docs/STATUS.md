@@ -26,6 +26,14 @@
 - **Packaging:** `cargo xtask dist` (`4ca2d02`) builds the release CLI and the
   Windows MSI; the MSI extracts and `rih.exe --version` prints `rih 0.1.0-alpha.1`.
 
+## Published on crates.io (2026-12-27)
+
+- `rih-core`, `rih-layout`, `rih-text`, `rih-render` `0.1.0-alpha.1` are live on
+  crates.io (crates.io API shows all four; docs.rs built all four doc pages).
+- Workspace path deps carry `version = "0.1.0-alpha.1"` (`6c2d145`).
+- Not yet published: `rih`, `rih-widgets`, `rih-studio`, `rih-web`,
+  `rih-desktop`, `rih-gpu`, `rih-cli`, `rih-android`, `rih-ios`.
+
 ## Android prototype (emulator-verified)
 
 - `rih-android` builds an APK via `cargo apk build -p rih-android` (cargo-apk

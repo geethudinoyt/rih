@@ -77,9 +77,9 @@
       </div>
       <div class="card overall">
         <h2>Overall project progress (production-ready target)</h2>
-        <div class="value">61%</div>
+        <div class="value">62%</div>
         <p class="muted">Weighted estimate across engine, backends, Studio, tooling, accessibility, mobile, packaging, and real acceptance evidence. This is not a production certification.</p>
-        <div class="bar"><span style="width:61%"></span></div>
+        <div class="bar"><span style="width:62%"></span></div>
         <div class="legend">
           <span><span class="dot" style="background:#34d399"></span>Complete/verified</span>
           <span><span class="dot" style="background:#fbbf24"></span>In progress / partial</span>
@@ -101,9 +101,9 @@
         <div class="subbar-row"><div class="name">CLI / docs / developer workflow<span class="meta">CLI, docs, examples, gates, status tracking</span></div><div class="bar warn"><span style="width:74%"></span></div><div class="pct">74%</div></div>
         <div class="subbar-row"><div class="name">Packaging / signing / distribution<span class="meta">Windows MSI + Linux AppImage + macOS .app/.dmg verified (unsigned); signing/notarization not started</span></div><div class="bar pending"><span style="width:60%"></span></div><div class="pct">60%</div></div>
         <div class="subbar-row"><div class="name">Mobile backends (Android/iOS)<span class="meta">Android prototype runs on API 34 emulator (ANativeWindow, touch, back, IME text input); iOS not started</span></div><div class="bar pending"><span style="width:36%"></span></div><div class="pct">36%</div></div>
-        <div class="subbar-row"><div class="name">Release / admin / publishing<span class="meta">release policy, CI/admin, publish flow, support commitments</span></div><div class="bar pending"><span style="width:30%"></span></div><div class="pct">30%</div></div>
+        <div class="subbar-row"><div class="name">Release / admin / publishing<span class="meta">4 core crates published 0.1.0-alpha.1 on crates.io; signing and GitHub release flow still open</span></div><div class="bar pending"><span style="width:45%"></span></div><div class="pct">45%</div></div>
       </div>
-      <p class="muted" style="margin-top:14px;">Overall 61% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
+      <p class="muted" style="margin-top:14px;">Overall 62% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
     </div>
 
     <div class="grid">
@@ -126,6 +126,7 @@
           <li>Web IME composition browser integration test.</li>
           <li>Gallery smoke and framebuffer failure-path tests.</li>
           <li>Docs: support matrix, versioning, readiness, status, backlog, mobile decision.</li>
+          <li>crates.io: rih-core, rih-layout, rih-text, rih-render 0.1.0-alpha.1 published; docs.rs built.</li>
           <li>Android prototype: APK built with cargo-apk + NDK 29, runs on API 34 emulator, renders via ANativeWindow, touch updates counter, Back exits, soft-keyboard IME + hardware-key text input edits a TextField.</li>
         </ul>
       </div>
@@ -176,6 +177,10 @@ Web first paint (Chrome 159 headless via CDP, localhost)
 cargo xtask dist / msiexec extract
 => MSI produced (516,096 bytes), extract exit 0
 => rih.exe --version -> rih 0.1.0-alpha.1
+
+crates.io (2026-12-27)
+=> rih-core, rih-layout, rih-text, rih-render 0.1.0-alpha.1 published
+=> docs.rs built docs pages for all four crates
 
 macOS .app/.dmg (GitHub Actions, macos-latest, run 52148949207 rerun)
 => RIH.app/Contents/MacOS/rih --version -> rih 0.1.0-alpha.1

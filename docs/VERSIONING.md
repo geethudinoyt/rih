@@ -6,6 +6,9 @@ deprecated. Short on purpose: this is a promise, not a roadmap.
 ## Versioning
 
 - The workspace ships as one version: currently `0.1.0-alpha.1`.
+- Published to crates.io (2026-12-27): `rih-core`, `rih-layout`, `rih-text`,
+  `rih-render` at `0.1.0-alpha.1` (docs.rs builds all four). The remaining
+  crates are not published yet.
 - While the major version is `0`, anything may change between minor versions
   (standard Cargo semver: `0.x.y` is a breaking series). Pre-release suffixes
   (`-alpha.N`) mark that nothing is stable yet.
