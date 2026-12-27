@@ -29,9 +29,9 @@
 ## Published on crates.io (2026-12-27)
 
 - `rih-core`, `rih-layout`, `rih-text`, `rih-render`, `rih-widgets`,
-  `rih-studio`, `rih-gpu`, `rih-web` `0.1.0-alpha.1` are live on crates.io
-  (docs.rs built the four core crates). crates.io rate-limits new crates
-  (~one batch per 10 minutes), so `rih-desktop`, `rih` (umbrella), `rih-cli`,
+  `rih-studio`, `rih-gpu`, `rih-web`, `rih-desktop` `0.1.0-alpha.1` are live on
+  crates.io (docs.rs built the four core crates). crates.io rate-limits new
+  crates (~one per 10-minute window), so `rih` (umbrella), `rih-cli`,
   `rih-android`, `rih-ios` are paced behind it.
 - Workspace path deps carry `version = "0.1.0-alpha.1"` (`6c2d145`).
 
