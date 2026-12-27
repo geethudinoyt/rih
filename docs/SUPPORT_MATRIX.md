@@ -22,7 +22,8 @@ semver/deprecation promise are in [`VERSIONING.md`](VERSIONING.md).
 | CLI project scaffolding | CI `cli-new-e2e` on Ubuntu and Windows: `rih new demo` then `cargo check` in the generated project | `rih run`, `--watch` and orphan cleanup are verified manually on Windows only (`docs/CLI.md`) |
 | Music app example (`ytdlp_app`) | 40 tests; six screens render headless; seek, cache and cancel self-tests pass on real downloads (Windows) | Playback heard on real audio is unverified; playing CPU is unmeasured |
 | Studio design tree and persistence | Unit tests for the editor model, schema v1/v2 persistence and migration, a v1→v2 migration fixture, 100k-depth stack safety, an interactive editor GUI with a runtime-display-list live preview (`studio_editor`), and golden-file-tested Rust codegen | None for the prototype scope |
-| Android / iOS | None | No native backend; no support claim |
+| Android (prototype) | `rih-android` builds an APK via cargo-apk + NDK 29 and runs on the API 34 x86_64 emulator: `ANativeWindow` RGBA_8888 software presentation, touch pointer events into `UiApp`, Back key exits, content-rect insets | No Gradle sample, no text/IME, no TalkBack bridge, no real-device acceptance; not a support claim |
+| iOS | `rih-ios` scaffold crate only | No macOS/Xcode/iOS backend; no support claim |
 
 ## API and release policy status
 

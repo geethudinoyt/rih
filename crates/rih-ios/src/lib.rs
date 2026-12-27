@@ -29,7 +29,9 @@ mod tests {
     use super::*;
     #[test]
     fn status_is_scaffold() {
-        assert!(!STATUS.window);
-        assert!(status_line().contains("scaffold"));
+        let status = STATUS;
+        let line = status_line();
+        assert!(!status.window);
+        assert!(line.contains("scaffold"));
     }
 }

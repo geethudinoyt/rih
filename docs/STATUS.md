@@ -26,6 +26,16 @@
 - **Packaging:** `cargo xtask dist` (`4ca2d02`) builds the release CLI and the
   Windows MSI; the MSI extracts and `rih.exe --version` prints `rih 0.1.0-alpha.1`.
 
+## Android prototype (emulator-verified)
+
+- `rih-android` builds an APK via `cargo apk build -p rih-android` (cargo-apk
+  0.10, NDK 29, x86_64-linux-android) and runs on the API 34 emulator:
+  `android_main` renders a RIH `UiApp` through the software rasterizer into
+  `ANativeWindow` (RGBA_8888), touch taps increment the counter (screenshot
+  shows `TAPS: 3`), Back logs `back pressed, closing` and exits the loop.
+  Content-rect inset keeps the UI below the status bar. No Gradle sample,
+  text/IME, TalkBack bridge or real-device acceptance yet.
+
 ## Verified on Windows (not just claimed)
 
 - Full gate green: fmt, clippy `-D warnings`, workspace tests.

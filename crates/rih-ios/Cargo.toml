@@ -8,9 +8,6 @@ authors.workspace = true
 description = "iOS backend scaffold for RIH (prototype)"
 
 [dependencies]
-rih-core.workspace = true
-rih-render.workspace = true
-rih-widgets.workspace = true
 
 [target.'cfg(target_os = "ios")'.dependencies]
 raw-window-handle = "0.6"

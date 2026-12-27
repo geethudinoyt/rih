@@ -5,14 +5,34 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Android backend scaffold for RIH (prototype)"
+description = "Android backend for RIH (prototype)"
 
-[dependencies]
-rih-core.workspace = true
-rih-render.workspace = true
-rih-widgets.workspace = true
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[package.metadata.android]
+package = "dev.rih.android"
+apk_name = "rih-android"
+build_targets = ["x86_64-linux-android"]
+
+[package.metadata.android.sdk]
+min_sdk_version = 23
+target_sdk_version = 34
+
+[package.metadata.android.application]
+label = "RIH"
+
+[package.metadata.android.application.activity]
+label = "RIH"
 
 [target.'cfg(target_os = "android")'.dependencies]
-ndk = "0.9"
+rih-core.workspace = true
+rih-layout.workspace = true
+rih-render.workspace = true
+rih-widgets.workspace = true
+android-activity = { version = "0.6", features = ["native-activity"] }
+ndk = { version = "0.9", features = ["nativewindow"] }
 ndk-context = "0.1"
 raw-window-handle = "0.6"
+log = "0.4"
+android_logger = "0.14"

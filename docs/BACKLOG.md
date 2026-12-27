@@ -128,7 +128,7 @@ does not corrupt the frame; all 8 desktop gates ticked with evidence links.
 
 - [x] Decision doc: softbuffer cannot present on Android/iOS. Choose (wgpu) and
       write down the cost (`docs/MOBILE_DECISION.md`).
-- [ ] Android: `ndk` + `ANativeWindow`, touch, back button, JNI, Gradle sample.
+- [~] Android: `ndk` + `ANativeWindow`, touch, back button (prototype verified on API 34 x86_64 emulator via `cargo apk build`: `android_main` renders a RIH `UiApp` into `ANativeWindow`, touch updates the counter, Back exits; Gradle sample and JNI text/IME still open).
 - [ ] iOS: `UIWindow` + `CAMetalLayer`, touch, safe areas, Xcode sample.
 - [ ] TalkBack + VoiceOver bridges.
 - [x] Honest effort note: 6-12 months, not a sprint (`docs/MOBILE_DECISION.md`).

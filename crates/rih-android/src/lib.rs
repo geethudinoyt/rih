@@ -1,7 +1,9 @@
-//! Android backend scaffold for RIH.
+﻿//! Android backend for RIH (prototype).
 //!
-//! This crate is a prototype scaffold: it defines the integration points for an
-//! `ndk` + `ANativeWindow` host. It is not a complete Android backend yet.
+//! On Android this crate exports the NativeActivity entry point `android_main`,
+//! which renders a small RIH widget tree into an `ANativeWindow` via the
+//! software rasterizer and routes touch/back input into the `UiApp`.
+//! On other targets it builds as a portable scaffold (status API + tests).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AndroidBackendStatus {
@@ -12,6 +14,7 @@ pub struct AndroidBackendStatus {
 }
 
 /// Current scaffold status (not a production support claim).
+#[cfg(not(target_os = "android"))]
 pub const STATUS: AndroidBackendStatus = AndroidBackendStatus {
     window: false,
     touch_input: false,
@@ -20,16 +23,36 @@ pub const STATUS: AndroidBackendStatus = AndroidBackendStatus {
 };
 
 /// Returns a human-readable status line for diagnostics.
+#[cfg(not(target_os = "android"))]
 pub fn status_line() -> &'static str {
     "rih-android: scaffold only (ANativeWindow/touch/back/accessibility not implemented)"
+}
+
+#[cfg(target_os = "android")]
+mod android_app;
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub fn android_main(app: android_activity::AndroidApp) {
+    let _ = android_logger::init_once(
+        android_logger::Config::default()
+            .with_max_level(log::LevelFilter::Info)
+            .with_tag("rih"),
+    );
+    log::info!("rih: android_main started");
+    android_app::run(app);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
+    #[cfg(not(target_os = "android"))]
     fn status_is_scaffold() {
-        assert!(!STATUS.window);
-        assert!(status_line().contains("scaffold"));
+        let status = STATUS;
+        let line = status_line();
+        assert!(!status.window);
+        assert!(line.contains("scaffold"));
     }
 }

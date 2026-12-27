@@ -36,6 +36,8 @@ cargo run -p rih-desktop --example basic
 | `rih-web` | WebAssembly software-rendering and browser input adapters |
 | `rih-desktop` | Winit event loop and Softbuffer software presentation adapter |
 | `rih-cli` | Project scaffolding and run/watch commands |
+| `rih-android` | Android NativeActivity prototype (ANativeWindow software presentation, touch, Back; emulator-verified) |
+| `rih-ios` | iOS backend scaffold (not implemented) |
 
 These are descriptions of repository code, not guarantees of API stability or
 complete support on any operating system or browser. The WebAssembly and Studio
