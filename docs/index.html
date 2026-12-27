@@ -166,7 +166,12 @@ cargo doc --workspace --no-deps
 => Generated ...\rih\target\doc\rih\index.html and 11 other files
 
 web_demo (release, wasm32) size
-=> raw 1.20 MB (1,261,630 bytes), gzip 292 KB (298,897 bytes)
+=> cargo wasm raw 1.20 MB (1,261,630 bytes), gzip 292 KB (298,897 bytes)
+=> wasm-bindgen output: web_demo_bg.wasm 285,024 bytes raw / 96,728 bytes gzip + web_demo.js 27,355 bytes
+
+Web first paint (Chrome 159 headless via CDP, localhost)
+=> first-contentful-paint 72 ms cold, then 32 / 24 / 28 ms; navigation load 69 ms cold
+=> budget: wasm < 2 MB gzip and first paint < 1 s both hold on this machine
 
 cargo xtask dist / msiexec extract
 => MSI produced (516,096 bytes), extract exit 0
