@@ -213,6 +213,29 @@ fn pointer_event(id: u64, position: Point, down: bool, modifiers: Modifiers) -> 
     }
 }
 
+/// Moves the focused text field's caret to `caret_chars` characters into
+/// `committed`. `UiApp::set_value` leaves the caret at the end, so for any
+/// earlier position we press Home then ArrowRight that many times.
+fn place_caret(ui: &mut UiApp, committed: &str, caret_chars: usize) {
+    let total = committed.chars().count();
+    let caret = caret_chars.min(total);
+    if caret == total {
+        return;
+    }
+    let key = |name: &str| {
+        Event::Key(KeyEvent {
+            key: name.to_string(),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        })
+    };
+    ui.dispatch_event(&key("Home"));
+    for _ in 0..caret {
+        ui.dispatch_event(&key("ArrowRight"));
+    }
+}
+
 /// A hardware key capture used to map printable characters after the input
 /// iterator has released its borrow of the app.
 struct PendingKey {
@@ -282,34 +305,59 @@ pub fn run(app: AndroidApp) {
             Ok(mut iterator) => loop {
                 let read = iterator.next(|event| match event {
                     InputEvent::MotionEvent(motion) => {
-                        let pointer = motion.pointer_at_index(motion.pointer_index());
-                        let position = Point::new(pointer.x(), pointer.y());
-                        let id = u64::try_from(pointer.pointer_id()).unwrap_or(0);
                         let mods = modifiers(motion.meta_state());
                         let action = motion.action();
-                        log::info!("rih: touch {action:?} at ({}, {})", position.x, position.y);
-                        let event = match action {
+                        let phase = match action {
                             MotionAction::Down | MotionAction::PointerDown => {
-                                Some(Event::PointerDown(pointer_event(id, position, true, mods)))
+                                Some(crate::TouchPhase::Down)
                             }
                             MotionAction::Move | MotionAction::HoverMove => {
-                                Some(Event::PointerMove(pointer_event(id, position, false, mods)))
+                                Some(crate::TouchPhase::Move)
                             }
                             MotionAction::Up | MotionAction::PointerUp => {
-                                Some(Event::PointerUp(pointer_event(id, position, true, mods)))
+                                Some(crate::TouchPhase::Up)
                             }
-                            MotionAction::Cancel => Some(Event::PointerCancel(pointer_event(
-                                id, position, false, mods,
-                            ))),
+                            MotionAction::Cancel => Some(crate::TouchPhase::Cancel),
                             _ => None,
                         };
-                        if let Some(event) = event {
-                            ui.dispatch_event(&event);
-                            redraw = true;
-                            InputStatus::Handled
-                        } else {
-                            InputStatus::Unhandled
+                        let Some(phase) = phase else {
+                            return InputStatus::Unhandled;
+                        };
+                        let pointers: Vec<(i32, f32, f32)> = motion
+                            .pointers()
+                            .map(|pointer| (pointer.pointer_id(), pointer.x(), pointer.y()))
+                            .collect();
+                        let samples =
+                            crate::motion_samples(phase, &pointers, motion.pointer_index());
+                        log::info!(
+                            "rih: touch {action:?} pointers={} samples={}",
+                            pointers.len(),
+                            samples.len()
+                        );
+                        if samples.is_empty() {
+                            return InputStatus::Unhandled;
                         }
+                        for (sample_phase, pointer_id, x, y) in samples {
+                            let id = u64::try_from(pointer_id).unwrap_or(0);
+                            let position = Point::new(x, y);
+                            let event = match sample_phase {
+                                crate::TouchPhase::Down => {
+                                    Event::PointerDown(pointer_event(id, position, true, mods))
+                                }
+                                crate::TouchPhase::Move => {
+                                    Event::PointerMove(pointer_event(id, position, false, mods))
+                                }
+                                crate::TouchPhase::Up => {
+                                    Event::PointerUp(pointer_event(id, position, true, mods))
+                                }
+                                crate::TouchPhase::Cancel => {
+                                    Event::PointerCancel(pointer_event(id, position, false, mods))
+                                }
+                            };
+                            ui.dispatch_event(&event);
+                        }
+                        redraw = true;
+                        InputStatus::Handled
                     }
                     InputEvent::KeyEvent(key) => {
                         let code = key.key_code();
@@ -339,14 +387,16 @@ pub fn run(app: AndroidApp) {
                         InputStatus::Handled
                     }
                     InputEvent::TextEvent(state) => {
-                        let (committed, composing) = crate::split_ime_text(
+                        let (committed, composing, caret) = crate::split_ime_text(
                             &state.text,
                             state.compose_region.map(|span| (span.start, span.end)),
+                            state.selection.start,
                         );
                         log::info!(
-                            "rih: text event committed={committed:?} composing={composing:?}"
+                            "rih: text event committed={committed:?} composing={composing:?} caret={caret}"
                         );
                         ui.set_value(NAME_FIELD_ID, &committed);
+                        place_caret(&mut ui, &committed, caret);
                         ui.dispatch_event(&Event::ImePreedit(composing));
                         redraw = true;
                         InputStatus::Handled

@@ -11,7 +11,13 @@ the software rasterizer and presents it through `ANativeWindow`.
   hint), rasters to a framebuffer and copies it into the window buffer
   (`R8G8B8A8_UNORM`, RGB565 fallback).
 - Touch motion events become `Event::PointerDown/PointerMove/PointerUp`; tapping
-  the button increments the counter (screenshot evidence: `TAPS: 3`).
+  the button increments the counter (screenshot evidence: `TAPS: 3`). Multi-touch
+  is mapped per pointer id (`motion_samples`: move/cancel report every active
+  pointer, down/up report the pointer at the event's action index).
+- IME caret: `split_ime_text` returns the caret position; when the IME reports a
+  caret before the end of the committed text the field is moved there with
+  Home + ArrowRight. Hardware arrow keys (`AKEYCODE_DPAD_LEFT/RIGHT`) move the
+  caret too: emulator `RIO` + 2× DPAD_LEFT + `x` produced `RxIO`.
 - Back key logs `back pressed, closing` and exits the event loop.
 - The content rect inset keeps the UI below the status bar.
 - Text input: tapping the `TextField` focuses it and shows the soft keyboard
