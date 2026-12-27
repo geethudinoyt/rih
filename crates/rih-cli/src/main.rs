@@ -554,6 +554,8 @@ fn spawn_cargo(project: &Path, release: bool, cargo: &OsStr) -> Result<ChildGuar
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    // `child` is only mutated on Windows (job-object error/cleanup paths).
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut child = command
         .spawn()
         .map_err(|error| format!("cannot start cargo: {error}"))?;
