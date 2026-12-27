@@ -8,6 +8,11 @@ on:
       - 'tools/packaging/**'
       - 'crates/rih-cli/**'
       - '.github/workflows/package.yml'
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -61,3 +66,66 @@ jobs:
             target/release/RIH.dmg
             target/release/RIH.app.zip
           if-no-files-found: error
+
+  windows-msi:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Install cargo-wix
+        run: cargo install cargo-wix --locked
+      - name: Install WiX 3 toolset
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'wix314-binaries.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'wix314'
+          Invoke-WebRequest -Uri 'https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip' -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          "RIH_WIX_BIN=$dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Get-ChildItem $dir -Filter '*.exe' | Select-Object -ExpandProperty Name
+      - name: Build MSI with cargo xtask dist
+        run: cargo xtask dist
+      - name: Verify MSI output
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem target/wix -Filter '*.msi' | Select-Object -First 1
+          if (-not $msi) { throw 'no MSI produced under target/wix' }
+          $msi | Select-Object FullName, Length
+      - name: Upload MSI
+        uses: actions/upload-artifact@v4
+        with:
+          name: rih-windows-msi
+          path: target/wix/*.msi
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux-appimage, macos-app, windows-msi]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download packaged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Collect release files
+        run: |
+          mkdir -p release
+          cp dist/rih-linux-appimage/RIH-x86_64.AppImage release/RIH-${GITHUB_REF_NAME}-x86_64.AppImage
+          cp dist/rih-macos-app/RIH.dmg release/RIH-${GITHUB_REF_NAME}-macos.dmg
+          cp dist/rih-macos-app/RIH.app.zip release/RIH-${GITHUB_REF_NAME}-macos.app.zip
+          cp dist/rih-windows-msi/*.msi release/RIH-${GITHUB_REF_NAME}-x86_64.msi
+          ls -l release
+      - name: Create GitHub release and attach artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" release/* \
+            --title "RIH ${GITHUB_REF_NAME}" \
+            --notes "Unsigned artifacts for ${GITHUB_REF_NAME}: Windows MSI, Linux AppImage, macOS .dmg + .app.zip. Core crates are on crates.io at the same version." \
+            --repo "${GITHUB_REPOSITORY}"
