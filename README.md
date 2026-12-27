@@ -8,6 +8,27 @@ desktop and WebAssembly adapters, a design-tree prototype, and developer CLI
 commands. The project is not production-ready; the [support matrix](docs/SUPPORT_MATRIX.md)
 records current verification coverage and known gaps.
 
+## Framework first: why there are small demo "apps" in the repo
+
+RIH is a **library/framework**, not an application. Users depend on the
+`rih-*` crates and `rih new <name>` generates their own app. The tiny apps in
+this repository are **test harnesses that prove the framework works on each
+platform**; they are not products:
+
+| Harness | What it proves |
+| --- | --- |
+| `crates/rih/examples/studio_editor.rs` | The built-in Studio editor (tree, artboard, inspector, live preview, Export to Rust) built on `rih-widgets` |
+| `crates/rih/examples/gallery.rs`, `music_preview.rs`, `hero.rs` | All widgets / text shaping / pixel regression render deterministically through the display list |
+| `crates/rih-web/examples/web_demo.rs` + `docs/web-demo/index.html` | The browser backend (Canvas 2D software rendering, DOM accessibility bridge, input/IME) |
+| `crates/rih-android` (`android_main`) | The Android backend (NativeActivity + `ANativeWindow` presentation, touch, Back, soft-keyboard/hardware-key text input) |
+| `crates/rih-cli` + `rih new` template | The developer workflow: scaffold an app, run it, doctor, snapshot |
+| `crates/rih-cli/wix/main.wxs` + `tools/packaging/*` | Packaging/distribution of the CLI on Windows MSI, Linux AppImage, macOS `.app`/`.dmg` |
+
+When the docs say "Android backend", "web backend" or "desktop backend" they
+mean **crates other people's RIH apps compile against**, not separate products.
+A demo is only promoted to "works on platform X" when the corresponding backend
+crate builds and the harness runs there with recorded evidence.
+
 ## Try the repository
 
 With Rust and Cargo installed, inspect the CLI commands with:
