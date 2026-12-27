@@ -44,6 +44,10 @@ const CARGO_TEMPLATE: &str = include_str!("../templates/Cargo.toml.tmpl");
 const MAIN_TEMPLATE: &str = include_str!("../templates/main.rs");
 const GITIGNORE_TEMPLATE: &str = include_str!("../templates/.gitignore.tmpl");
 const README_TEMPLATE: &str = include_str!("../templates/README.md");
+/// Version of the published `rih` / `rih-desktop` crates that an installed
+/// `rih-cli` (for example `cargo install rih-cli`) scaffolds against when the
+/// RIH workspace is not sitting beside the binary.
+const PUBLISHED_RIH_VERSION: &str = "0.1.0-alpha.1";
 const KEYWORDS: &[&str] = &[
     "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn",
     "else", "enum", "extern", "false", "final", "fn", "for", "if", "impl", "in", "let", "loop",
@@ -941,8 +945,8 @@ fn run_new(args: &[OsString]) -> Result<(), String> {
         Some(parent) => parent.join(&name),
         None => PathBuf::from(&name),
     };
-    let workspace = workspace_root()?;
-    create_project(&name, &target, &workspace)?;
+    let workspace = workspace_root();
+    create_project(&name, &target, workspace.as_deref())?;
     println!("Created `{name}` at {}", target.display());
     Ok(())
 }
@@ -968,20 +972,21 @@ fn validate_project_name(name: &str) -> Result<(), String> {
     }
 }
 
-fn workspace_root() -> Result<PathBuf, String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let root = root
-        .canonicalize()
-        .map_err(|error| format!("cannot locate the RIH workspace: {error}"))?;
-    if !root.join("crates/rih/Cargo.toml").is_file()
-        || !root.join("crates/rih-desktop/Cargo.toml").is_file()
-    {
-        return Err("the RIH workspace crates are missing beside this CLI".to_string());
-    }
-    Ok(root)
+/// Locates the RIH workspace when this binary runs from a repository checkout
+/// (or `cargo run -p rih-cli`). Returns `None` for an installed binary
+/// (`cargo install rih-cli`), where scaffolding switches to registry versions.
+fn workspace_root() -> Option<PathBuf> {
+    find_workspace(Path::new(env!("CARGO_MANIFEST_DIR")))
 }
 
-fn create_project(name: &str, target: &Path, workspace: &Path) -> Result<(), String> {
+fn find_workspace(manifest_dir: &Path) -> Option<PathBuf> {
+    let root = manifest_dir.join("../..").canonicalize().ok()?;
+    (root.join("crates/rih/Cargo.toml").is_file()
+        && root.join("crates/rih-desktop/Cargo.toml").is_file())
+    .then_some(root)
+}
+
+fn create_project(name: &str, target: &Path, workspace: Option<&Path>) -> Result<(), String> {
     validate_project_name(name)?;
     if target.exists() {
         if !target.is_dir() {
@@ -1007,15 +1012,29 @@ fn create_project(name: &str, target: &Path, workspace: &Path) -> Result<(), Str
     let project_dir = target
         .canonicalize()
         .map_err(|error| format!("cannot resolve {}: {error}", target.display()))?;
-    let workspace = workspace
-        .canonicalize()
-        .map_err(|error| format!("cannot resolve RIH workspace: {error}"))?;
-    let rih_path = relative_path(&project_dir, &workspace.join("crates/rih"))?;
-    let desktop_path = relative_path(&project_dir, &workspace.join("crates/rih-desktop"))?;
+    // Inside a repository checkout use relative path dependencies; an installed
+    // CLI points at the published crate versions instead.
+    let (rih_dep, desktop_dep) = match workspace {
+        Some(workspace) => {
+            let workspace = workspace
+                .canonicalize()
+                .map_err(|error| format!("cannot resolve RIH workspace: {error}"))?;
+            let rih_path = relative_path(&project_dir, &workspace.join("crates/rih"))?;
+            let desktop_path = relative_path(&project_dir, &workspace.join("crates/rih-desktop"))?;
+            (
+                format!("{{ path = {} }}", toml_string(&rih_path)),
+                format!("{{ path = {} }}", toml_string(&desktop_path)),
+            )
+        }
+        None => (
+            toml_string(PUBLISHED_RIH_VERSION),
+            toml_string(PUBLISHED_RIH_VERSION),
+        ),
+    };
     let cargo = CARGO_TEMPLATE
         .replace("__RIH_PROJECT_NAME__", &toml_string(name))
-        .replace("__RIH_CRATE_PATH__", &toml_string(&rih_path))
-        .replace("__RIH_DESKTOP_PATH__", &toml_string(&desktop_path));
+        .replace("__RIH_DEP__", &rih_dep)
+        .replace("__RIH_DESKTOP_DEP__", &desktop_dep);
 
     write_file(&project_dir.join("Cargo.toml"), &cargo)?;
     write_file(&project_dir.join("src/main.rs"), MAIN_TEMPLATE)?;
@@ -1167,7 +1186,7 @@ mod tests {
         let project = temp.join("sample_app");
         fs::create_dir(&project).unwrap();
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        create_project("sample_app", &project, &workspace).unwrap();
+        create_project("sample_app", &project, Some(&workspace)).unwrap();
 
         assert_eq!(
             project_files(&project),
@@ -1218,13 +1237,43 @@ mod tests {
     }
 
     #[test]
+    fn installed_cli_scaffolds_against_registry_versions_without_a_workspace() {
+        let temp = temp_dir();
+        let project = temp.join("registry_app");
+        create_project("registry_app", &project, None).unwrap();
+        let manifest = fs::read_to_string(project.join("Cargo.toml")).unwrap();
+        assert_eq!(
+            section_value(&manifest, "dependencies", "rih"),
+            Some("\"0.1.0-alpha.1\""),
+            "installed CLI must use published crate versions: {manifest}"
+        );
+        assert_eq!(
+            section_value(&manifest, "dependencies", "rih-desktop"),
+            Some("\"0.1.0-alpha.1\"")
+        );
+        assert!(!manifest.contains("path ="));
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn find_workspace_returns_none_outside_a_checkout() {
+        let temp = temp_dir();
+        assert_eq!(find_workspace(&temp), None);
+        fs::remove_dir_all(temp).unwrap();
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(find_workspace(checkout).is_some());
+    }
+
+    #[test]
     fn invalid_crate_identifiers_are_rejected() {
         let temp = temp_dir();
         for name in ["", "bad-name", "9starts_with_digit", "has space", "fn", "_"] {
             assert!(!valid_crate_name(name), "accepted invalid name {name:?}");
-            assert!(create_project(name, &temp.join("output"), Path::new("."))
-                .unwrap_err()
-                .contains("invalid project name"));
+            assert!(
+                create_project(name, &temp.join("output"), Some(Path::new(".")))
+                    .unwrap_err()
+                    .contains("invalid project name")
+            );
         }
         fs::remove_dir_all(temp).unwrap();
     }
@@ -1237,7 +1286,7 @@ mod tests {
         fs::write(project.join("keep.txt"), "untouched").unwrap();
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 
-        let error = create_project("sample_app", &project, &workspace).unwrap_err();
+        let error = create_project("sample_app", &project, Some(&workspace)).unwrap_err();
 
         assert!(error.contains("non-empty directory"));
         assert_eq!(
@@ -1252,8 +1301,8 @@ mod tests {
     fn manifest_never_contains_a_verbatim_windows_prefix() {
         let temp = temp_dir();
         let project = temp.join("sample_app");
-        let workspace = workspace_root().unwrap();
-        create_project("sample_app", &project, &workspace).unwrap();
+        let workspace = workspace_root();
+        create_project("sample_app", &project, workspace.as_deref()).unwrap();
         let manifest = fs::read_to_string(project.join("Cargo.toml")).unwrap();
         assert!(
             !manifest.contains("//?"),
@@ -1282,8 +1331,8 @@ mod tests {
         let parent = temp.join("parent");
         fs::create_dir_all(&parent).unwrap();
         let project = parent.join("sample_app");
-        let workspace = workspace_root().unwrap();
-        create_project("sample_app", &project, &workspace).unwrap();
+        let workspace = workspace_root();
+        create_project("sample_app", &project, workspace.as_deref()).unwrap();
         assert!(project.join("Cargo.toml").is_file());
         assert!(!parent.join("Cargo.toml").exists());
         fs::remove_dir_all(temp).unwrap();

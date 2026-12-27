@@ -1,6 +1,8 @@
 [package]
 name = "rih-cli"
-version.workspace = true
+# Patch release of the CLI alone (0.1.0-alpha.2): alpha.1 could not scaffold a
+# project when installed from crates.io because it required the workspace beside it.
+version = "0.1.0-alpha.2"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
