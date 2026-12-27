@@ -40,9 +40,9 @@ const RUN_USAGE: &str = concat!(
 const DOCTOR_USAGE: &str = "Usage: rih doctor";
 const RENDER_USAGE: &str = "Usage: rih render --snapshot <file.png>";
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-const CARGO_TEMPLATE: &str = include_str!("../templates/Cargo.toml");
+const CARGO_TEMPLATE: &str = include_str!("../templates/Cargo.toml.tmpl");
 const MAIN_TEMPLATE: &str = include_str!("../templates/main.rs");
-const GITIGNORE_TEMPLATE: &str = include_str!("../templates/.gitignore");
+const GITIGNORE_TEMPLATE: &str = include_str!("../templates/.gitignore.tmpl");
 const README_TEMPLATE: &str = include_str!("../templates/README.md");
 const KEYWORDS: &[&str] = &[
     "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn",
