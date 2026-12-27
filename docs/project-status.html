@@ -77,9 +77,9 @@
       </div>
       <div class="card overall">
         <h2>Overall project progress (production-ready target)</h2>
-        <div class="value">67%</div>
+        <div class="value">68%</div>
         <p class="muted">Weighted estimate across engine, backends, Studio, tooling, accessibility, mobile, packaging, and real acceptance evidence. This is not a production certification.</p>
-        <div class="bar"><span style="width:67%"></span></div>
+        <div class="bar"><span style="width:68%"></span></div>
         <div class="legend">
           <span><span class="dot" style="background:#34d399"></span>Complete/verified</span>
           <span><span class="dot" style="background:#fbbf24"></span>In progress / partial</span>
@@ -95,7 +95,7 @@
         <div class="subbar-row"><div class="name">Widget runtime & semantics<span class="meta">widgets, focus, events, semantic tree, accessibility primitives</span></div><div class="bar good"><span style="width:86%"></span></div><div class="pct">86%</div></div>
         <div class="subbar-row"><div class="name">Desktop backend implementation<span class="meta">Windows/Linux/macOS runtime paths implemented and smoke-tested</span></div><div class="bar warn"><span style="width:72%"></span></div><div class="pct">72%</div></div>
         <div class="subbar-row"><div class="name">Desktop manual acceptance<span class="meta">per-OS keyboard/dead keys/clipboard/pointer/IME/DPI evidence (manual)</span></div><div class="bar pending"><span style="width:20%"></span></div><div class="pct">20%</div></div>
-        <div class="subbar-row"><div class="name">Web backend implementation<span class="meta">canvas, input, resize, DOM bridge, browser tests</span></div><div class="bar warn"><span style="width:76%"></span></div><div class="pct">76%</div></div>
+        <div class="subbar-row"><div class="name">Web backend implementation<span class="meta">canvas, input, resize, DOM bridge, browser tests, automated CDP accessibility audit</span></div><div class="bar warn"><span style="width:80%"></span></div><div class="pct">80%</div></div>
         <div class="subbar-row"><div class="name">Web manual acceptance<span class="meta">keyboard-only/screen-reader pass, first-paint, real embedding acceptance</span></div><div class="bar pending"><span style="width:25%"></span></div><div class="pct">25%</div></div>
         <div class="subbar-row"><div class="name">Studio / editor<span class="meta">design tree, editor GUI, live preview, codegen, migration fixture</span></div><div class="bar good"><span style="width:78%"></span></div><div class="pct">78%</div></div>
         <div class="subbar-row"><div class="name">CLI / docs / developer workflow<span class="meta">CLI, docs, examples, gates, status tracking</span></div><div class="bar warn"><span style="width:74%"></span></div><div class="pct">74%</div></div>
@@ -103,7 +103,7 @@
         <div class="subbar-row"><div class="name">Mobile backends (Android/iOS)<span class="meta">Android prototype + Gradle sample run on API 34 emulator (ANativeWindow, touch, IME, caret); arm64/TalkBack pending; iOS not started</span></div><div class="bar pending"><span style="width:42%"></span></div><div class="pct">42%</div></div>
         <div class="subbar-row"><div class="name">Release / admin / publishing<span class="meta">11 crates on crates.io (incl. rih-cli) + GitHub Release with MSI/AppImage/dmg + optional signing hooks wired; certificates not available</span></div><div class="bar pending"><span style="width:65%"></span></div><div class="pct">65%</div></div>
       </div>
-      <p class="muted" style="margin-top:14px;">Overall 67% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
+      <p class="muted" style="margin-top:14px;">Overall 68% is a weighted production-readiness estimate: implementation evidence counts, but manual acceptance, mobile, signing/publishing and real OS accessibility evidence remain required.</p>
     </div>
 
     <div class="grid">
@@ -127,6 +127,7 @@
           <li>Gallery smoke and framebuffer failure-path tests.</li>
           <li>Docs: support matrix, versioning, readiness, status, backlog, mobile decision.</li>
           <li>crates.io: 11 crates 0.1.0-alpha.1 published (core four, widgets, studio, gpu, web, desktop, rih, rih-cli); docs.rs built for the core four and rih.</li>
+          <li>Web automated accessibility audit (CDP): AX names + Tab order pass; canvas aria-label fixed from first run; docs/WEB_A11Y_AUDIT.md.</li>
           <li>Optional CI signing hooks: Windows signtool + macOS Developer ID codesign/notarytool gated on repo secrets (untested, no certificates yet). Studio Editor::set_text undoable + inspector TEXT row.</li>
           <li>GitHub Release v0.1.0-alpha.1: tag-triggered workflow attaches Windows MSI, Linux AppImage, macOS dmg + app zip (unsigned).</li>
           <li>Studio three-screen form app (form_app): screens from a Studio v3 document, Next/Back/Submit, typed + checkbox state; 3 tests + headless PNGs.</li>
@@ -172,6 +173,11 @@ cargo doc --workspace --no-deps
 web_demo (release, wasm32) size
 => cargo wasm raw 1.20 MB (1,261,630 bytes), gzip 292 KB (298,897 bytes)
 => wasm-bindgen output: web_demo_bg.wasm 285,024 bytes raw / 96,728 bytes gzip + web_demo.js 27,355 bytes
+
+Web automated accessibility audit (tools/web-a11y-audit.mjs, Chrome 159 headless via CDP)
+=> AX tree: button "Change the card accent color", textbox "Demo text entry", canvas "RIH web demo canvas"
+=> Tab order canvas -> button -> input; 5/5 hard checks + 2/2 informational checks pass (exit 0)
+=> canvas aria-label added after first run flagged it unnamed; manual keyboard/screen-reader pass still open
 
 Web first paint (Chrome 159 headless via CDP, localhost)
 => first-contentful-paint 72 ms cold, then 32 / 24 / 28 ms; navigation load 69 ms cold
